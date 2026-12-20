@@ -1,10 +1,15 @@
 class_name BallSwarmView
 extends RefCounted
 
-## 4-MultiMesh 50-ball renderer and return-only 3D telegraph view.
+## Four base MultiMeshes plus one shared batch per active shell type for the 50-ball renderer and return-only 3D telegraph view.
 ## Attaches BallCoreMM, BallOutlineMM, BallShadowMM, BallTrailMM, PrimaryBallLight,
 ## ReturnLandingZone, FirstHopMarker, ReturnArcPips, and SecondaryReturnDotsMM directly onto
 ## parent_arena to preserve scene-tree node paths.
+
+const Models := preload("res://scripts/view/projectile_models.gd")
+var _shell_batches: Array[MultiMesh] = []
+var _shell_counts := PackedInt32Array()
+var _hazard_meshes: Array[ArrayMesh] = []
 
 const MAX_BALLS: int = VoxelTypes.MAX_SIM_BALLS
 const MAX_ORBS: int = VoxelTypes.MAX_ORBS
@@ -13,6 +18,9 @@ const MAX_CORE_BEACONS: int = 16
 const BALL_TRAIL_LEN: int = 12
 const RETURN_ARC_PIPS: int = 16
 const MAX_SECONDARY_DOTS: int = 3
+const ELEM_POISON: int = 4
+const COL_OUTLINE_DEFAULT := Color(0.03, 0.04, 0.07)
+const COL_OUTLINE_POISON := Color(0.03, 0.16, 0.04)
 
 var _ball_core_mm: MultiMesh
 var _ball_core_inst: MultiMeshInstance3D
@@ -46,23 +54,34 @@ var _orb_nodes: Array[MeshInstance3D] = []
 var _orb_mats: Array[StandardMaterial3D] = []
 var _orb_elem_cache: PackedInt32Array = PackedInt32Array()
 var _hazard_nodes: Array[MeshInstance3D] = []
-var _hazard_mats: Array[StandardMaterial3D] = []
 var _hazard_parried_cache: PackedInt32Array = PackedInt32Array()
 var _core_halo_mm: MultiMesh
 var _core_halo_inst: MultiMeshInstance3D
 var _core_pillar_mm: MultiMesh
 var _core_pillar_inst: MultiMeshInstance3D
+var _called_shot_root: Node3D
+var _called_shot_ring: MeshInstance3D
+var _called_shot_mat: StandardMaterial3D
+var _called_shot_spire_mat: StandardMaterial3D
+var _called_shot_mode_cache: int = -1
+var _trail_time: float = 0.0
 
 
 func setup(parent_arena: Node3D) -> void:
 	_build_multiball_and_trail(parent_arena)
 	_build_return_telegraphs(parent_arena)
 	_build_core_beacons(parent_arena)
+	_build_called_shot_beacon(parent_arena)
 	_build_orbs_and_hazards(parent_arena)
 
 
 func reset() -> void:
 	_last_landing_tier = -1
+	_called_shot_mode_cache = -1
+	for batch: MultiMesh in _shell_batches:
+		batch.visible_instance_count = 0
+	for node: MeshInstance3D in _hazard_nodes:
+		node.visible = false
 	_ball_squash.fill(0.0)
 	_trail_heads.fill(0)
 	_trail_active_balls.fill(0)
@@ -79,6 +98,8 @@ func reset() -> void:
 	_secondary_dots_mm.visible_instance_count = 0
 	_core_halo_mm.visible_instance_count = 0
 	_core_pillar_mm.visible_instance_count = 0
+	if _called_shot_root != null:
+		_called_shot_root.visible = false
 
 
 func bump_squash(ball_id: int, amount: float) -> void:
@@ -87,6 +108,7 @@ func bump_squash(ball_id: int, amount: float) -> void:
 
 
 func update_balls_and_trails(sim: GameSim, dt: float) -> void:
+	_trail_time += dt
 	var balls_list: Array = sim.balls if not sim.balls.is_empty() else ([sim.ball] if sim.ball != null else [])
 	var frac: float = clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
 	var interp_ok: bool = (sim.phase == VoxelTypes.GamePhase.PLAYING and sim.hitstop_timer <= 0.0)
@@ -101,6 +123,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 	var trail_len_eff: int = 12 if active_total <= 5 else (8 if active_total <= 15 else (6 if active_total <= 30 else 4))
 	var inv_trail: float = 1.0 / float(trail_len_eff)
 
+	_shell_counts.fill(0)
 	var core_write: int = 0
 	var shadow_write: int = 0
 	var trail_write: int = 0
@@ -127,7 +150,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			var impact_sq: float = 1.0 - _ball_squash[b_idx] * 0.24
 			var z_sc: float = stretch * impact_sq * echo_sc
 			var xy_sc: float = (1.0 / sqrt(maxf(0.45, stretch * impact_sq))) * echo_sc
-			ball_basis = basis_align.scaled(Vector3(xy_sc, xy_sc, z_sc))
+			ball_basis = basis_align * Basis.from_scale(Vector3(xy_sc, xy_sc, z_sc))
 		elif echo_sc != 1.0:
 			ball_basis = Basis.IDENTITY * echo_sc
 
@@ -136,11 +159,21 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			b_col = Color(0.76, 0.52, 1.0)
 		var emit_pow: float = 4.2 if b.meteor else (3.4 if b.overcharged else (2.4 if b.is_split_echo else 2.8))
 
+		var is_poison_ball: bool = (b.element == ELEM_POISON and not b.meteor)
 		var xform := Transform3D(ball_basis, vis_pos)
-		_ball_core_mm.set_instance_transform(core_write, xform)
+		var core_xform: Transform3D = xform
+		if not is_poison_ball:
+			var kind := Models.kind_for(b)
+			_shell_batches[kind].set_instance_transform(_shell_counts[kind], xform)
+			_shell_counts[kind] += 1
+		else:
+			# Poison skips purple Kind.ECHO armor and scales core/outline to full silhouette.
+			core_xform = Transform3D(ball_basis * 1.24, vis_pos)
+		_ball_core_mm.set_instance_transform(core_write, core_xform)
 		_ball_core_mm.set_instance_color(core_write, b_col)
 		_ball_core_mm.set_instance_custom_data(core_write, Color(emit_pow, 0.0, 0.0, 0.0))
-		_ball_outline_mm.set_instance_transform(core_write, xform)
+		_ball_outline_mm.set_instance_transform(core_write, core_xform)
+		_ball_outline_mm.set_instance_color(core_write, COL_OUTLINE_POISON if is_poison_ball else COL_OUTLINE_DEFAULT)
 		core_write += 1
 
 		if not primary_light_set and (b.reserved_for_player or b_idx == 0):
@@ -171,18 +204,29 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			_trail_pos[base_off + head] = vis_pos
 
 			var sc_cap: float = (1.06 if b.meteor else 0.86) * echo_sc
+			var is_poison: bool = (b.element == ELEM_POISON and not b.meteor)
 			for k: int in range(trail_len_eff):
 				var r_idx: int = (head + k) % BALL_TRAIL_LEN
 				var f: float = 1.0 - float(k) * inv_trail
 				var sc: float = maxf(0.10, f * sc_cap)
-				_trail_mm.set_instance_transform(trail_write, Transform3D(Basis.IDENTITY * sc, _trail_pos[base_off + r_idx]))
-				_trail_mm.set_instance_color(trail_write, Color(b_col.r, b_col.g, b_col.b, f * 0.48))
+				var t_pos: Vector3 = _trail_pos[base_off + r_idx]
+				var t_col := Color(b_col.r, b_col.g, b_col.b, f * 0.48)
+				if is_poison:
+					var age_f: float = 1.0 - f
+					var bub: float = sin(_trail_time * 14.0 + float(b_idx) * 2.1 + float(k) * 1.35)
+					t_pos += Vector3(bub * 0.055 * age_f, age_f * 0.24 + absf(bub) * 0.05, 0.0)
+					sc *= (0.86 + 0.30 * absf(bub))
+					t_col = Color(lerpf(0.12, 0.36, f), lerpf(0.72, 1.0, f), lerpf(0.16, 0.42, f), f * 0.56)
+				_trail_mm.set_instance_transform(trail_write, Transform3D(Basis.IDENTITY * sc, t_pos))
+				_trail_mm.set_instance_color(trail_write, t_col)
 				trail_write += 1
 		else:
 			_trail_active_balls[b_idx] = 0
 
 	if not primary_light_set:
 		_primary_ball_light.visible = false
+	for kind: int in range(_shell_batches.size()):
+		_shell_batches[kind].visible_instance_count = _shell_counts[kind]
 	_ball_core_mm.visible_instance_count = core_write
 	_ball_outline_mm.visible_instance_count = core_write
 	_ball_shadow_mm.visible_instance_count = shadow_write
@@ -290,12 +334,38 @@ func _build_multiball_and_trail(parent_arena: Node3D) -> void:
 	_ball_squash.resize(MAX_BALLS)
 	_ball_squash.fill(0.0)
 
-	var big_aabb := AABB(Vector3(-28.0, -2.0, -68.0), Vector3(56.0, 30.0, 86.0))
+	var big_aabb := AABB(Vector3(-28.0, -2.0, -68.0), Vector3(56.0, 38.0, 86.0))
+	var shell_mat := StandardMaterial3D.new()
+	shell_mat.vertex_color_use_as_albedo = true
+	shell_mat.vertex_color_is_srgb = true
+	shell_mat.roughness = 0.48
+	shell_mat.emission_enabled = true
+	shell_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	shell_mat.emission = Color.WHITE
+	shell_mat.emission_energy_multiplier = 0.55
+	_shell_counts.resize(Models.Kind.MINE)
+	for kind: int in range(Models.LABELS.size()):
+		var model := Models.build(kind, shell_mat)
+		if kind >= Models.Kind.MINE:
+			_hazard_meshes.append(model)
+			continue
+		var batch := MultiMesh.new()
+		batch.transform_format = MultiMesh.TRANSFORM_3D
+		batch.mesh = model
+		batch.instance_count = MAX_BALLS
+		batch.visible_instance_count = 0
+		var inst := MultiMeshInstance3D.new()
+		inst.name = "BallShell" + Models.LABELS[kind]
+		inst.multimesh = batch
+		inst.custom_aabb = big_aabb
+		inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent_arena.add_child(inst)
+		_shell_batches.append(batch)
 
 	# 1. BallCoreMM (50 instanced HDR balls with per-ball color and emissive strength)
 	var core_sphere := SphereMesh.new()
-	core_sphere.radius = VoxelTypes.BALL_RADIUS
-	core_sphere.height = VoxelTypes.BALL_RADIUS * 2.0
+	core_sphere.radius = VoxelTypes.BALL_RADIUS * 0.74
+	core_sphere.height = core_sphere.radius * 2.0
 	core_sphere.radial_segments = 14
 	core_sphere.rings = 8
 
@@ -334,20 +404,22 @@ void fragment() {
 	_ball_core_inst.custom_aabb = big_aabb
 	parent_arena.add_child(_ball_core_inst)
 
-	# 2. BallOutlineMM (50 instanced 1.14x inverted-hull dark obsidian silhouettes)
+	# 2. BallOutlineMM (50 instanced inverted hulls behind the cutouts; obsidian default, dark acid for Poison)
 	var outline_sphere := SphereMesh.new()
-	outline_sphere.radius = VoxelTypes.BALL_RADIUS * 1.14
-	outline_sphere.height = VoxelTypes.BALL_RADIUS * 2.28
+	outline_sphere.radius = VoxelTypes.BALL_RADIUS * 0.81
+	outline_sphere.height = outline_sphere.radius * 2.0
 	outline_sphere.radial_segments = 12
 	outline_sphere.rings = 8
 	var outline_mat := StandardMaterial3D.new()
 	outline_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	outline_mat.cull_mode = BaseMaterial3D.CULL_FRONT
-	outline_mat.albedo_color = Color(0.03, 0.04, 0.07)
+	outline_mat.vertex_color_use_as_albedo = true
+	outline_mat.albedo_color = Color.WHITE
 	outline_sphere.material = outline_mat
 
 	_ball_outline_mm = MultiMesh.new()
 	_ball_outline_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_ball_outline_mm.use_colors = true
 	_ball_outline_mm.mesh = outline_sphere
 	_ball_outline_mm.instance_count = MAX_BALLS
 	_ball_outline_mm.visible_instance_count = 0
@@ -600,6 +672,117 @@ func _build_core_beacons(parent_arena: Node3D) -> void:
 	parent_arena.add_child(_core_pillar_inst)
 
 
+func _build_called_shot_beacon(parent_arena: Node3D) -> void:
+	_called_shot_root = Node3D.new()
+	_called_shot_root.name = "CalledShotBeacon"
+	_called_shot_root.visible = false
+	parent_arena.add_child(_called_shot_root)
+
+	_called_shot_mat = StandardMaterial3D.new()
+	_called_shot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_called_shot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_called_shot_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_called_shot_mat.no_depth_test = true
+	_called_shot_mat.albedo_color = Color(1.0, 0.86, 0.18, 0.90)
+
+	_called_shot_spire_mat = StandardMaterial3D.new()
+	_called_shot_spire_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_called_shot_spire_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_called_shot_spire_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_called_shot_spire_mat.albedo_color = Color(1.0, 0.86, 0.18, 0.34)
+
+	# 4 corner L-brackets framing the called-shot structural voxel facing +Z
+	var h_bar := BoxMesh.new()
+	h_bar.size = Vector3(0.32, 0.08, 0.08)
+	var v_bar := BoxMesh.new()
+	v_bar.size = Vector3(0.08, 0.32, 0.08)
+	for sx: float in [-1.0, 1.0]:
+		for sy: float in [-1.0, 1.0]:
+			var hb := MeshInstance3D.new()
+			hb.mesh = h_bar
+			hb.material_override = _called_shot_mat
+			hb.position = Vector3(sx * 0.42, sy * 0.54, 0.32)
+			hb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_called_shot_root.add_child(hb)
+
+			var vb := MeshInstance3D.new()
+			vb.mesh = v_bar
+			vb.material_override = _called_shot_mat
+			vb.position = Vector3(sx * 0.54, sy * 0.42, 0.32)
+			vb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_called_shot_root.add_child(vb)
+
+	# Inner rotating diamond reticle
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.34
+	ring.outer_radius = 0.42
+	ring.rings = 4
+	ring.ring_segments = 4
+	_called_shot_ring = MeshInstance3D.new()
+	_called_shot_ring.mesh = ring
+	_called_shot_ring.material_override = _called_shot_mat
+	_called_shot_ring.position = Vector3(0.0, 0.0, 0.34)
+	_called_shot_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_called_shot_root.add_child(_called_shot_ring)
+
+	# Thin vertical locator spire above target
+	var spire_box := BoxMesh.new()
+	spire_box.size = Vector3(0.11, 2.2, 0.11)
+	var spire := MeshInstance3D.new()
+	spire.mesh = spire_box
+	spire.material_override = _called_shot_spire_mat
+	spire.position = Vector3(0.0, 1.55, 0.0)
+	spire.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_called_shot_root.add_child(spire)
+
+
+func update_called_shot_beacon(grid: VoxelGrid, contract_snap: Dictionary, time_elapsed: float) -> void:
+	if _called_shot_root == null:
+		return
+	if grid == null or contract_snap.is_empty() or not grid.is_called_shot_target_intact():
+		if _called_shot_root.visible:
+			_called_shot_root.visible = false
+		return
+
+	var status: String = str(contract_snap.get("status", "none"))
+	var mode: int = 0 # 0 = hidden, 1 = offered, 2 = accepted
+	if status == "accepted" and str(contract_snap.get("active_contract_id", "")) == "called_shot":
+		mode = 2
+	elif status == "offered":
+		var offers_var: Variant = contract_snap.get("offers", [])
+		if offers_var is Array:
+			for off_v: Variant in (offers_var as Array):
+				if off_v is Dictionary and str((off_v as Dictionary).get("id", "")) == "called_shot":
+					mode = 1
+					break
+
+	if mode == 0:
+		if _called_shot_root.visible:
+			_called_shot_root.visible = false
+		return
+
+	var target_info: Dictionary = grid.get_called_shot_target()
+	if not bool(target_info.get("active", false)):
+		_called_shot_root.visible = false
+		return
+
+	_called_shot_root.visible = true
+	_called_shot_root.position = target_info.get("world_pos", Vector3.ZERO)
+	var pulse: float = 0.5 + 0.5 * sin(time_elapsed * (7.2 if mode == 2 else 4.8))
+	var sc: float = lerpf(0.94, 1.18, pulse)
+	_called_shot_root.scale = Vector3.ONE * sc
+	_called_shot_ring.rotation = Vector3(PI * 0.5, 0.0, time_elapsed * (2.6 if mode == 2 else 1.4))
+
+	if mode != _called_shot_mode_cache:
+		_called_shot_mode_cache = mode
+		if mode == 2:
+			_called_shot_mat.albedo_color = Color(0.24, 0.98, 1.0, 0.95)
+			_called_shot_spire_mat.albedo_color = Color(0.24, 0.98, 1.0, 0.36)
+		else:
+			_called_shot_mat.albedo_color = Color(1.0, 0.86, 0.18, 0.88)
+			_called_shot_spire_mat.albedo_color = Color(1.0, 0.86, 0.18, 0.28)
+
+
 func _build_orbs_and_hazards(parent_arena: Node3D) -> void:
 	_orb_elem_cache.resize(MAX_ORBS)
 	_orb_elem_cache.fill(-1)
@@ -641,35 +824,14 @@ func _build_orbs_and_hazards(parent_arena: Node3D) -> void:
 	_hazard_parried_cache.resize(MAX_HAZARDS)
 	_hazard_parried_cache.fill(-1)
 
-	var haz_box := BoxMesh.new()
-	haz_box.size = Vector3(0.56, 0.56, 0.56)
-	var haz_outline := BoxMesh.new()
-	haz_outline.size = Vector3(0.65, 0.65, 0.65)
-
 	for i: int in range(MAX_HAZARDS):
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.18, 0.06, 0.04)
-		mat.emission_enabled = true
-		mat.emission = Color(1.0, 0.34, 0.06)
-		mat.emission_energy_multiplier = 3.2
-		mat.roughness = 0.35
-
 		var mi := MeshInstance3D.new()
 		mi.name = "TurretHazard_%d" % i
-		mi.mesh = haz_box
-		mi.material_override = mat
+		mi.mesh = _hazard_meshes[0]
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.visible = false
-
-		var out := MeshInstance3D.new()
-		out.mesh = haz_outline
-		out.material_override = dark_hull
-		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.add_child(out)
-
 		parent_arena.add_child(mi)
 		_hazard_nodes.append(mi)
-		_hazard_mats.append(mat)
 
 
 func update_core_beacons(sim: GameSim, time_elapsed: float) -> void:
@@ -736,18 +898,13 @@ func update_orbs_and_hazards(sim: GameSim, time_elapsed: float) -> void:
 		if not active:
 			continue
 		_hazard_nodes[i].position = haz.prev_pos.lerp(haz.pos, frac)
-		_hazard_nodes[i].rotation = Vector3(time_elapsed * 7.5 + float(i), time_elapsed * 5.8, time_elapsed * 4.2)
+		var direction := haz.vel.normalized() if haz.vel.length_squared() > 0.0001 else Vector3.FORWARD
+		var up := Vector3.UP if absf(direction.y) < 0.96 else Vector3.RIGHT
+		_hazard_nodes[i].basis = Basis.looking_at(direction, up) * Basis(Vector3.BACK, time_elapsed * 2.5 + float(i))
 		var p_flag: int = 1 if haz.parried else 0
 		if p_flag != _hazard_parried_cache[i]:
 			_hazard_parried_cache[i] = p_flag
-			if haz.parried:
-				_hazard_mats[i].albedo_color = Color(0.85, 0.98, 1.0)
-				_hazard_mats[i].emission = Color(0.28, 0.95, 1.0)
-				_hazard_mats[i].emission_energy_multiplier = 3.8
-			else:
-				_hazard_mats[i].albedo_color = Color(0.20, 0.06, 0.04)
-				_hazard_mats[i].emission = Color(1.0, 0.34, 0.06)
-				_hazard_mats[i].emission_energy_multiplier = 3.2
+			_hazard_nodes[i].mesh = _hazard_meshes[p_flag]
 
 
 static func sample_ground_y_safe(grid: VoxelGrid, wx: float, wz: float, max_y: float) -> float:
@@ -766,5 +923,7 @@ static func ball_accent_color(elem: int, meteor: bool) -> Color:
 			return Color(0.42, 0.96, 1.0)
 		VoxelTypes.Element.LIGHTNING:
 			return Color(0.78, 0.40, 1.0)
+		ELEM_POISON:
+			return Color(0.22, 0.98, 0.34)
 		_:
 			return Color(0.32, 0.96, 1.0)

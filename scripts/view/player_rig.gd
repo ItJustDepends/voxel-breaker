@@ -13,6 +13,7 @@ const COL_DEFAULT := Color(0.28, 0.94, 1.0)
 const COL_FIRE := Color(1.0, 0.42, 0.08)
 const COL_FROST := Color(0.45, 0.94, 1.0)
 const COL_LIGHTNING := Color(0.76, 0.36, 1.0)
+const COL_POISON := Color(0.24, 0.96, 0.34)
 const COL_METEOR := Color(1.0, 0.80, 0.16)
 
 var _built: bool = false
@@ -451,9 +452,12 @@ func _build_skeleton_and_meshes() -> void:
 		for z: int in range(-1, 2):
 			if abs(y) + abs(z) <= 1:
 				bat_cells.append([0, y, z, col_brass, 3, 0])
-	# Spiral-wrapped leather grip (x=1..6)
+	# Spiral-wrapped leather grip (x=1..6) with alternating white grip-tape seam & brass ferrule
 	for x: int in range(1, 7):
+		var is_wrap_band: bool = (x == 2 or x == 4 or x == 6)
 		bat_cells.append([x, 0, 0, col_belt if (x & 1) == 0 else col_glove, 15, 0])
+		if is_wrap_band:
+			bat_cells.append([x, 0, 1 if (x % 4 == 0) else -1, col_wrap, 15, 0])
 	# Brass collar ring (x=7)
 	for y: int in range(-1, 2):
 		for z: int in range(-1, 2):
@@ -494,6 +498,27 @@ func _build_skeleton_and_meshes() -> void:
 	band_mi.position = Vector3(SUB_VOXEL * 17.0, 0.0, 0.0)
 	band_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_bat_arm_pivot.add_child(band_mi)
+
+	# Glowing longitudinal elemental barrel inlay strips (shows Fire/Frost/Lightning/Poison clearly)
+	var inlay_box_y := BoxMesh.new()
+	inlay_box_y.size = Vector3(SUB_VOXEL * 8.4, SUB_VOXEL * 3.22, SUB_VOXEL * 0.62)
+	var inlay_y := MeshInstance3D.new()
+	inlay_y.name = "BatElemInlayY"
+	inlay_y.mesh = inlay_box_y
+	inlay_y.material_override = _bat_band_mat
+	inlay_y.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
+	inlay_y.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_bat_arm_pivot.add_child(inlay_y)
+
+	var inlay_box_z := BoxMesh.new()
+	inlay_box_z.size = Vector3(SUB_VOXEL * 8.4, SUB_VOXEL * 0.62, SUB_VOXEL * 3.22)
+	var inlay_z := MeshInstance3D.new()
+	inlay_z.name = "BatElemInlayZ"
+	inlay_z.mesh = inlay_box_z
+	inlay_z.material_override = _bat_band_mat
+	inlay_z.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
+	inlay_z.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_bat_arm_pivot.add_child(inlay_z)
 
 	_bat_tip_marker = Node3D.new()
 	_bat_tip_marker.name = "BatTipMarker"
@@ -894,6 +919,8 @@ func _element_color(elem: int, meteor: bool, sweet_imminent: bool) -> Color:
 			return COL_FROST
 		VoxelTypes.Element.LIGHTNING:
 			return COL_LIGHTNING
+		4:
+			return COL_POISON
 		_:
 			return COL_DEFAULT
 

@@ -8,14 +8,14 @@ extends SceneTree
 ## - Permit int64 overflow clamping (1e30/1e120/INF/NAN) + logarithmic >100 permit softcap
 ## - exp_auto_advance (Turbo Advance), syn_superconduct_grid, exp_plot_tier_1/2/3 non-bypass
 ## - SaveManager v2 SHA-256 envelope + offline progress + clock-skew guard (isolated save path)
-## - IconFactory (all 40 procedural 32x32 icons) & all split modules (BalanceConfig, VoxelDestruction,
+## - IconFactory (all 46 procedural 32x32 icons) & all split modules (BalanceConfig, VoxelDestruction,
 ##   StagesEarly, StagesLate, AudioSynthBank, ArenaCamera, BallSwarmView, HudOverlays)
-## - Rust VoxelKernel 0.3.0 dynamic Tier 0..3 (64x32x80..96x48x128), 50-ball batch (0% overhead),
+## - Rust VoxelKernel 0.3.0 dynamic Tier 0..3 (64x48x80..96x64x128), 50-ball batch (0% overhead),
 ##   Split-Gates + >50 Overcharge, spatial crater & 80ms collapse coalescing
 ## - WorkerSim (10 crew + PLAYER_RESERVED + dive-save), Charge Swings, Bunt 0.65x, Golden Piñata, Zero Game Over
 ## - Anti-tunneling (120 vox/s + forecourt-outside-grid fat-ray DDA), ghost-edge, crater step-up + airborne no-snap
 ## - Elements + 3 Reactions, Tactical Bricks, Monumental Incremental Stages 0..8 + Legacy 0..4 + .vox
-## - 50-Ball Storm Peak Benchmark on Tier 3 Megaplot (96x48x128, 144 Chunks)
+## - 50-Ball Storm Peak Benchmark on Tier 3 Megaplot (96x64x128, 192 Chunks)
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
@@ -25,6 +25,7 @@ const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd"
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
 const ElementalResolverScript := preload("res://scripts/sim/elemental_resolver.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
 const StagesEarlyScript := preload("res://scripts/levels/stages_early.gd")
 const StagesLateScript := preload("res://scripts/levels/stages_late.gd")
@@ -61,6 +62,8 @@ func _init() -> void:
 	_test_teardown_crater_hardness_soot_and_collapse()
 	_test_elements_and_three_reactions()
 	_test_tactical_bricks_multiball_turret_and_parry()
+	_test_milestone3_backline_combo_clones_flyby_and_poison()
+	_test_demolition_contracts_section6_matrix()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -93,7 +96,9 @@ func _test_split_modules_and_icon_factory() -> void:
 	)
 
 	var all_ids: PackedStringArray = IconFactoryScript.get_all_icon_ids()
-	_assert(all_ids.size() == 40, "IconFactory exposes all 40 procedural icons (got %d)" % all_ids.size())
+	for icon_id: String in ["poison", "echo_clone", "contract_mine", "contract_parry", "contract_thermal", "contract_target"]:
+		_assert(all_ids.has(icon_id), "Workshop and contract icon registered: " + icon_id)
+	_assert(all_ids.size() == 46, "IconFactory exposes all 46 procedural icons (got %d)" % all_ids.size())
 	IconFactoryScript.clear_cache()
 	var t0: int = Time.get_ticks_usec()
 	var all_ok: bool = true
@@ -105,7 +110,7 @@ func _test_split_modules_and_icon_factory() -> void:
 	var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
 	var fallback_tex: ImageTexture = IconFactoryScript.get_icon("nonexistent_icon_id_probe")
 	_assert(all_ok and fallback_tex != null and fallback_tex.get_width() == 32,
-		"IconFactory builds all 40 32x32 ImageTextures + safe fallback cleanly (%.2f ms)" % elapsed_ms)
+		"IconFactory builds all 46 32x32 ImageTextures + safe fallback cleanly (%.2f ms)" % elapsed_ms)
 	IconFactoryScript.clear_cache()
 
 
@@ -145,7 +150,10 @@ func _test_bignum_formatting_and_geometric_series() -> void:
 # ==============================================================================
 func _test_economy_catalog_five_currencies_and_hardening() -> void:
 	var all_entries: Array[Dictionary] = EconomyCatalogScript.get_all_entries()
-	_assert(all_entries.size() == 59, "EconomyCatalog registers all 59 5-currency entries (got %d)" % all_entries.size())
+	for item_id: String in ["upg_echo_clone", "elem_poison_unlock", "elem_poison_corrosion"]:
+		var expected_tab := "BALLS_BAT" if item_id == "upg_echo_clone" else "ELEM"
+		_assert(EconomyCatalogScript.get_entry(item_id).get("tab", "") == expected_tab, "Workshop tab for " + item_id)
+	_assert(all_entries.size() == 62, "EconomyCatalog registers all 62 5-currency entries (got %d)" % all_entries.size())
 	_assert(EconomyCatalogScript.TABS.size() == 6, "EconomyCatalog exposes 6 crisp shop tabs (%d)" % EconomyCatalogScript.TABS.size())
 
 	var crew_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("CREW")
@@ -156,8 +164,8 @@ func _test_economy_catalog_five_currencies_and_hardening() -> void:
 	var asc_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("ASCEND")
 	_assert(
 		crew_tab.size() == 10
-		and balls_tab.size() == 13
-		and elem_tab.size() == 8
+		and balls_tab.size() == 14
+		and elem_tab.size() == 10
 		and exp_tab.size() == 6
 		and ref_tab.size() == 4
 		and asc_tab.size() == 18,
@@ -413,11 +421,20 @@ func _test_rust_kernel_030_tiers_and_palettes() -> void:
 		_assert(
 			grid.width == ew and grid.height == eh and grid.depth == ed
 			and grid.total_chunks == exp_chunks
+			and grid.total_chunks <= VoxelTypes.MAX_TOTAL_CHUNKS
+			and kernel.call(&"get_active_plot_bounds").get("grid_dims") == Vector3i(ew, eh, ed)
+			and grid.court_max.y > grid.height * grid.voxel_size
+			and (wb.get("court_max", Vector3.ZERO) as Vector3).is_equal_approx(spec["court_max"])
 			and grid.origin.is_equal_approx(exp_origin)
 			and (wb.get("origin", Vector3.ZERO) as Vector3).is_equal_approx(exp_origin),
 			"Plot Tier %d synced to BalanceConfig & Rust 0.3.0 (%dx%dx%d, %d chunks)"
 			% [t, grid.width, grid.height, grid.depth, grid.total_chunks]
 		)
+
+	# Verify actual ridge voxels above the previous 32/48-cell ceilings.
+	for sample: Array in [[1, 0, 31, 32, 13], [4, 2, 47, 53, 22], [5, 2, 47, 55, 23], [6, 3, 47, 56, 21]]:
+		StageBuilder.build_incremental_stage(sample[0], sample[1], 1, grid)
+		_assert(grid.get_mat(sample[2], sample[3], sample[4]) != 0, "Full ridge on stage %d" % sample[0])
 
 	grid.set_plot_tier(2)
 	var all_mats: Dictionary = VoxelPalettes.get_all_materials()
@@ -438,7 +455,7 @@ func _test_50_ball_rust_batch_split_gates_and_coalescing() -> void:
 	var cx_mid: int = grid.width / 2
 	grid.begin_bulk_edit()
 	grid.fill_box(0, 0, 0, grid.width - 1, 0, grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
-	# Full-width centered rebound wall on Tier 2 (96x48x112)
+	# Full-width centered rebound wall on Tier 2 (96x64x112)
 	grid.fill_box(8, 2, 26, grid.width - 9, 36, 27, VoxelPalettes.MAT_BEDROCK)
 	grid.end_bulk_edit()
 
@@ -1168,10 +1185,379 @@ func _test_tactical_bricks_multiball_turret_and_parry() -> void:
 
 
 # ==============================================================================
-# 16. 50-Ball Storm Peak Performance Benchmark on Tier 3 Megaplot (96x48x128)
+# ==============================================================================
+# 16. Milestone 3: Back-Line Helpers, Strict Combo, Echo Clones, Fly-By Lightning & Poison
+# ==============================================================================
+func _test_milestone3_backline_combo_clones_flyby_and_poison() -> void:
+	var sim := GameSim.new()
+	sim.start_new_run()
+	sim.economy.scrap = 1e18
+	sim.economy.run_scrap = 1e18
+	sim.economy.lifetime_scrap = 1e18
+	sim.economy.add_core_shards(500)
+	sim.economy.record_stage_clear(2, 0) # Unlock Elemental Essence
+	sim.economy.ledger.grant_raw("essence", 1e9, "test")
+
+	sim.try_buy_upgrade("crew_rookie_batter", 2)
+	sim.try_buy_upgrade("crew_pro_slugger", 1)
+	sim.try_buy_upgrade("crew_pyro_pitcher", 1)
+	sim.try_buy_upgrade("crew_cryo_gunner", 1)
+	sim.try_buy_upgrade("crew_tesla_coil", 1)
+	sim.try_buy_upgrade("upg_echo_clone", 2)
+	sim.try_buy_upgrade("elem_poison_unlock", 1)
+	sim.try_buy_upgrade("elem_poison_corrosion", 3)
+
+	# 1. Back-line helper positioning strictly behind player's forecourt batting zone
+	var pspec := VoxelTypes.PlotTierSpec.for_tier(sim.plot_tier)
+	var min_helper_z: float = pspec.player_max_z + BalanceConfigScript.BACKLINE_HELPER_Z_OFFSET - 0.05
+	var all_behind: bool = true
+	var checked_helpers: int = 0
+	for w: VoxelTypes.CrewMemberState in sim.workers.crew:
+		if not w.active:
+			continue
+		if (
+			w.unit_type == VoxelTypes.CrewUnitId.ROOKIE_BATTER
+			or w.unit_type == VoxelTypes.CrewUnitId.PRO_SLUGGER
+			or w.unit_type == VoxelTypes.CrewUnitId.PYRO_PITCHER
+			or w.unit_type == VoxelTypes.CrewUnitId.CRYO_GUNNER
+			or w.unit_type == VoxelTypes.CrewUnitId.TESLA_COIL
+		):
+			checked_helpers += 1
+			if w.pos.z < min_helper_z:
+				all_behind = false
+	_assert(checked_helpers >= 5 and all_behind,
+		"M3 Back-Line Helpers: all %d batting/elemental helpers stationed behind player (z >= %.2f)" % [checked_helpers, min_helper_z])
+
+	# 2. Strict combo reset on player miss EVEN when back-line helper catches & saves ball,
+	#    and helper returns NEVER increment or sustain player combo!
+	sim.phase = VoxelTypes.GamePhase.PLAYING
+	sim.combo = 12
+	var b0 := sim.balls[0]
+	b0.active = true
+	b0.missed_by_player = false
+	b0.last_hit_source = "player"
+	var miss_z: float = minf(sim.player.state.pos.z + WorkerSimScript.DIVE_SAVE_Z_OFFSET, pspec.player_max_z + 0.35)
+	b0.pos = Vector3(sim.player.state.pos.x + 1.5, 2.0, miss_z + 0.6)
+	b0.prev_pos = b0.pos - Vector3(0.0, 0.0, 0.2)
+	b0.vel = Vector3(0.0, 0.0, 14.0)
+	b0.speed = 14.0
+	for w: VoxelTypes.CrewMemberState in sim.workers.crew:
+		if w.active and (w.unit_type == VoxelTypes.CrewUnitId.ROOKIE_BATTER or w.unit_type == VoxelTypes.CrewUnitId.PRO_SLUGGER):
+			w.swing_timer = 0.0
+			w.pos = Vector3(b0.pos.x, VoxelTypes.APRON_GROUND_Y, b0.pos.z + 0.55)
+	var miss_evs: Array[Dictionary] = sim.step(DT)
+	var saw_combo_break: bool = false
+	var saw_worker_save: bool = false
+	for ev: Dictionary in miss_evs:
+		if str(ev.get("type", "")) == "combo_break" and int(ev.get("prev_combo", 0)) == 12:
+			saw_combo_break = true
+		elif str(ev.get("type", "")) == "worker_hit":
+			saw_worker_save = true
+	_assert(saw_combo_break and saw_worker_save and sim.combo == 0 and b0.last_hit_source == "crew",
+		"M3 Strict Combo Reset: player miss resets combo=0 (combo_break) even when back-line helper saves ball")
+
+	# Verify crew-shot voxel break does NOT increment player combo
+	sim.combo = 5
+	var crew_brick := Vector3i(sim.grid.width / 2, 4, 48)
+	sim.grid.set_voxel(crew_brick.x, crew_brick.y, crew_brick.z, VoxelPalettes.MAT_GLASS)
+	b0.active = true
+	b0.last_hit_source = "crew"
+	b0.worker_shot = true
+	b0.pos = sim.grid.cell_to_world_center(crew_brick) + Vector3(0.0, 0.0, 0.6)
+	b0.prev_pos = b0.pos
+	b0.vel = Vector3(0.0, 0.0, -24.0)
+	b0.speed = 24.0
+	for _i: int in range(6):
+		sim.step(DT)
+	_assert(sim.combo == 5, "M3 Player-Only Combo: crew ball brick break does NOT increment combo (combo=%d)" % sim.combo)
+
+	# 3. Echo Clone deploy, intercept protecting combo without inflating it, cooldown & cap
+	sim.combo = 7
+	var clone_pos := Vector3(-4.0, BalanceConfigScript.APRON_GROUND_Y, 1.0)
+	var dep_ok: bool = sim.deploy_echo_clone(clone_pos)
+	var dep_cd_blocked: bool = sim.deploy_echo_clone(clone_pos)
+	var cstate: Dictionary = sim.get_echo_clone_state()
+	_assert(
+		dep_ok and not dep_cd_blocked and bool(cstate["unlocked"])
+		and int(cstate["active_count"]) == 1 and float(cstate["cooldown"]) > 0.0,
+		"M3 Echo Clone: deploys cleanly, enforces cooldown & reports live state"
+	)
+
+	var cb := sim.balls[1]
+	cb.active = true
+	cb.missed_by_player = false
+	cb.pos = Vector3(clone_pos.x, clone_pos.y + 1.2, clone_pos.z - 0.5)
+	cb.prev_pos = cb.pos - Vector3(0.0, 0.0, 0.2)
+	cb.vel = Vector3(0.0, 0.0, 15.0)
+	cb.speed = 15.0
+	var clone_evs: Array[Dictionary] = sim.step(DT)
+	var saw_clone_swing: bool = false
+	for ev: Dictionary in clone_evs:
+		if str(ev.get("type", "")) == "echo_clone_swing":
+			saw_clone_swing = true
+	_assert(saw_clone_swing and cb.vel.z < 0.0 and cb.last_hit_source == "clone" and sim.combo == 7,
+		"M3 Echo Clone: intercepts returning ball before miss, protects combo (7) without inflating it")
+
+	# 4. Fly-By Lightning Shock (HIT_LIGHTNING_FLYBY = 6 in Rust & GDScript fallback)
+	var fgrid := VoxelGrid.new()
+	fgrid.set_plot_tier(2)
+	var fcx: int = fgrid.width / 2
+	fgrid.begin_bulk_edit()
+	fgrid.fill_box(0, 0, 0, fgrid.width - 1, 0, fgrid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	# Place target pillar offset ~1.0u laterally (within 1.85u flyby radius, clear of direct ball collision!)
+	fgrid.fill_box(fcx + 2, 5, 42, fcx + 3, 9, 44, VoxelPalettes.MAT_REINFORCED)
+	fgrid.end_bulk_edit()
+	var lb := VoxelTypes.BallState.new()
+	lb.id = 3
+	lb.active = true
+	lb.element = BalanceConfigScript.ELEM_LIGHTNING
+	lb.elem_charges = 5
+	lb.pos = fgrid.cell_to_world_center(Vector3i(fcx, 7, 46))
+	lb.prev_pos = lb.pos
+	lb.vel = Vector3(0.0, 0.0, -24.0)
+	lb.speed = 24.0
+	var saw_rust_flyby: bool = false
+	for _i: int in range(12):
+		for ev: Dictionary in SweptPhysics.step_balls([lb], fgrid, DT):
+			if str(ev.get("type", "")) == "lightning_flyby":
+				saw_rust_flyby = true
+	_assert(saw_rust_flyby, "M3 Fly-By Lightning (Rust HIT_LIGHTNING_FLYBY=6): emits in-flight shock arc on grazing pass")
+
+	# Verify GDScript fallback fly-by parity
+	lb.pos = fgrid.cell_to_world_center(Vector3i(fcx, 7, 46))
+	lb.prev_pos = lb.pos
+	lb.vel = Vector3(0.0, 0.0, -24.0)
+	lb.flyby_cooldown = 0.0
+	var saw_gd_flyby: bool = false
+	for _i: int in range(12):
+		for ev: Dictionary in SweptPhysics.step_ball(lb, fgrid, DT):
+			if str(ev.get("type", "")) == "lightning_flyby":
+				saw_gd_flyby = true
+	_assert(saw_gd_flyby, "M3 Fly-By Lightning (GDScript fallback): emits in-flight shock arc parity")
+
+	# 5. Poison Element (ELEM_POISON=4): selection gate, splash, corrosion DoT & 3 reactions
+	var sim_p := GameSim.new()
+	sim_p.start_new_run()
+	_assert(not sim_p.request_select_element(BalanceConfigScript.ELEM_POISON),
+		"M3 Poison: manual selection blocked until elem_poison_unlock purchased")
+	sim_p.economy.scrap = 1e12
+	sim_p.economy.record_stage_clear(2, 0)
+	sim_p.economy.ledger.grant_raw("essence", 1e6, "test")
+	sim_p.try_buy_upgrade("elem_poison_unlock", 1)
+	_assert(sim_p.request_select_element(BalanceConfigScript.ELEM_POISON) and sim_p.player.state.bat_element == BalanceConfigScript.ELEM_POISON,
+		"M3 Poison: unlocks & selects ELEM_POISON=4 on player bat")
+
+	var pgrid := VoxelGrid.new()
+	pgrid.set_plot_tier(2)
+	pgrid.begin_bulk_edit()
+	pgrid.fill_box(0, 0, 0, pgrid.width - 1, 0, pgrid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	pgrid.fill_box(20, 4, 40, 22, 6, 42, VoxelPalettes.MAT_BRICK_RED)
+	pgrid.set_voxel(32, 5, 40, VoxelPalettes.MAT_REINFORCED)
+	pgrid.set_voxel(38, 5, 40, VoxelPalettes.MAT_REINFORCED)
+	pgrid.set_voxel(44, 5, 40, VoxelPalettes.MAT_REINFORCED)
+	pgrid.end_bulk_edit()
+
+	var infected: int = pgrid.apply_poison_splash(21, 5, 41, 2.5, 4.0, 6.0)
+	_assert(infected > 0 and pgrid.is_cell_poisoned(21, 5, 41), "M3 Poison: apply_poison_splash infects target cluster (%d cells)" % infected)
+	var corroded_breaks: int = 0
+	for _t: int in range(180):
+		for pev: Dictionary in pgrid.step_poison_corrosion(DT):
+			if str(pev.get("type", "")) == "poison_corrode_break" or str(pev.get("type", "")) == "brick_break":
+				corroded_breaks += 1
+	_assert(corroded_breaks > 0 and not pgrid.is_solid(21, 5, 41),
+		"M3 Poison: step_poison_corrosion DoT destroys corroded voxels (%d breaks)" % corroded_breaks)
+
+	# Cross-element Poison reactions: TOXIC_IGNITION, ACID_ARC, CRYO_BLIGHT
+	pgrid.apply_poison_splash(32, 5, 40, 1.0, 2.0, 6.0)
+	var r_tox: Dictionary = pgrid.apply_ball_impact(Vector3i(32, 5, 40), pgrid.cell_to_world_center(Vector3i(32, 5, 40)), 1, false, BalanceConfigScript.ELEM_FIRE, false)
+	pgrid.apply_poison_splash(38, 5, 40, 1.0, 2.0, 6.0)
+	var r_acid: Dictionary = pgrid.apply_ball_impact(Vector3i(38, 5, 40), pgrid.cell_to_world_center(Vector3i(38, 5, 40)), 1, false, BalanceConfigScript.ELEM_LIGHTNING, false)
+	pgrid.apply_poison_splash(44, 5, 40, 1.0, 2.0, 6.0)
+	var r_cryo: Dictionary = pgrid.apply_ball_impact(Vector3i(44, 5, 40), pgrid.cell_to_world_center(Vector3i(44, 5, 40)), 1, false, BalanceConfigScript.ELEM_FROST, false)
+	var saw_tox: bool = str((r_tox.get("poison_reaction", {}) as Dictionary).get("reaction", "")) == "TOXIC_IGNITION"
+	var saw_acid: bool = str((r_acid.get("poison_reaction", {}) as Dictionary).get("reaction", "")) == "ACID_ARC"
+	var saw_cryo: bool = str((r_cryo.get("poison_reaction", {}) as Dictionary).get("reaction", "")) == "CRYO_BLIGHT"
+	_assert(saw_tox and saw_acid and saw_cryo,
+		"M3 Poison Reactions: TOXIC_IGNITION=%s, ACID_ARC=%s, CRYO_BLIGHT=%s" % [str(saw_tox), str(saw_acid), str(saw_cryo)])
+
+
+# ==============================================================================
+# 17. Demolition Contracts Section 6 Full Edge-Case Matrix
+# ==============================================================================
+func _test_demolition_contracts_section6_matrix() -> void:
+	# (1) Final-tick parry on last turret counts BEFORE on_tick_end_check_eligibility()
+	var cs := ContractStateScript.new()
+	cs.begin_stage_attempt(1, 2002, {
+		"has_live_turret": true, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false, "called_shot_target": {},
+	})
+	_assert(cs.status == ContractStateScript.STATUS_OFFERED and cs.accept_offer("return_to_sender"),
+		"Contracts (1a): Return to Sender offered & accepted on turret stage after fire")
+	var obs1: Dictionary = cs.observe_event({"type": "hazard_parried", "source": "player"})
+	var obs2: Dictionary = cs.observe_event({"type": "hazard_parried", "source": "player"}) # (2) Second parry in same tick
+	var elig_after: Dictionary = cs.on_tick_end_check_eligibility(false, false) # Last turret destroyed same tick!
+	_assert(
+		bool(obs1["completed"]) and not bool(obs2["changed"])
+		and cs.progress == 1 and cs.status == ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR
+		and not bool(elig_after["changed"]),
+		"Contracts (1b & 2): Final-tick parry survives last-turret removal & 2nd parry counts strictly once"
+	)
+
+	# (3) Settlement pays exact floor(clear_scrap * 0.10), blocks duplicate settlement, never inflates Shards/Relics
+	var set1: Dictionary = cs.settle_on_stage_clear(12345.9)
+	var set2: Dictionary = cs.settle_on_stage_clear(12345.9)
+	_assert(
+		bool(set1["settled"]) and is_equal_approx(float(set1["bonus_scrap"]), 1234.0)
+		and not bool(set2["settled"]) and is_equal_approx(float(set2["bonus_scrap"]), 0.0),
+		"Contracts (3a): settle_on_stage_clear pays exact floor(clear*0.10)=1234 once & blocks duplicate"
+	)
+
+	var econ := EconomyStateScript.new()
+	econ.rally_fever = 10.0 # High global multipliers MUST NOT double-multiply contract bonus!
+	econ.activate_frenzy(VoxelTypes.FrenzyType.DEMOLITION_FRENZY, 30.0)
+	var shards_before: int = econ.core_shards
+	var relics_before: int = econ.relics
+	var credited: float = econ.add_contract_bonus_scrap(1234.0)
+	_assert(
+		is_equal_approx(credited, 1234.0) and is_equal_approx(econ.scrap, 1234.0)
+		and is_equal_approx(float(econ.ledger.get_account("scrap").source_breakdown.get("contracts", 0.0)), 1234.0)
+		and econ.core_shards == shards_before and econ.relics == relics_before,
+		"Contracts (3b): add_contract_bonus_scrap credits exact raw bonus under 'contracts' with 0 double-mult / 0 Shard-Relic inflation"
+	)
+
+	# (4) Destroyed turret dismisses unaccepted offer & marks accepted unavailable without forcing restart
+	var cs4 := ContractStateScript.new()
+	cs4.begin_stage_attempt(1, 2002, {
+		"has_live_turret": true, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false, "called_shot_target": {},
+	})
+	cs4.on_tick_end_check_eligibility(false, false)
+	_assert(cs4.status == ContractStateScript.STATUS_NONE, "Contracts (4a): destroying last turret dismisses unaccepted return_to_sender offer")
+	cs4.begin_stage_attempt(1, 2003, {
+		"has_live_turret": true, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false, "called_shot_target": {},
+	})
+	cs4.accept_offer("return_to_sender")
+	cs4.on_tick_end_check_eligibility(false, false)
+	_assert(cs4.status == ContractStateScript.STATUS_UNAVAILABLE, "Contracts (4b): destroying last turret marks accepted contract unavailable")
+
+	# (5) No-turret stage NEVER offers return_to_sender
+	var cs5 := ContractStateScript.new()
+	cs5.begin_stage_attempt(0, 1001, {
+		"has_live_turret": false, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false, "called_shot_target": {},
+	})
+	_assert(cs5.status == ContractStateScript.STATUS_NONE and cs5.offers.is_empty(),
+		"Contracts (5): no-turret stage never offers return_to_sender")
+
+	# (6) Reload cancels unfinished objective while preserving completed career totals
+	var snap_ser: Dictionary = cs.serialize()
+	cs.begin_stage_attempt(2, 3003, {
+		"has_live_turret": true, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": true, "frost_unlocked": true, "called_shot_target": {},
+	})
+	cs.accept_offer("return_to_sender")
+	var ser_mid: Dictionary = cs.serialize()
+	var cs_reloaded := ContractStateScript.new()
+	cs_reloaded.deserialize(ser_mid)
+	_assert(
+		cs_reloaded.status == ContractStateScript.STATUS_NONE
+		and cs_reloaded.lifetime_completed == 1
+		and is_equal_approx(cs_reloaded.lifetime_bonus_scrap, 1234.0)
+		and snap_ser.has("settled_attempt_ids"),
+		"Contracts (6): reload cancels unfinished objective while preserving completed totals & settled history"
+	)
+
+	# (7) Farm repeats cap at 1 payout per attempt
+	cs_reloaded.begin_stage_attempt(1, 2002, {
+		"has_live_turret": true, "turret_fired_seen": true, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false, "called_shot_target": {},
+	})
+	cs_reloaded.accept_offer("return_to_sender")
+	cs_reloaded.observe_event({"type": "hazard_parried", "source": "player"})
+	var farm_set1: Dictionary = cs_reloaded.settle_on_stage_clear(2000.0)
+	var farm_set2: Dictionary = cs_reloaded.settle_on_stage_clear(2000.0)
+	_assert(bool(farm_set1["settled"]) and not bool(farm_set2["settled"]),
+		"Contracts (7): farm attempt pays once & caps at 1 payout per attempt")
+
+	# (8) Plot expansion & ascension clear stale targets/offers on live GameSim
+	var sim_rst := GameSim.new()
+	sim_rst.start_new_run()
+	sim_rst.economy.scrap = 1e14
+	sim_rst.economy.run_scrap = 1e14
+	sim_rst.economy.lifetime_scrap = 1e14
+	sim_rst.economy.add_core_shards(100)
+	sim_rst.accept_contract()
+	sim_rst.try_buy_upgrade("exp_plot_tier_1", 1)
+	_assert(sim_rst.contracts.status != ContractStateScript.STATUS_ACCEPTED,
+		"Contracts (8a): Plot Tier expansion clears prior accepted attempt cleanly")
+	sim_rst.accept_contract()
+	sim_rst.request_ascension()
+	_assert(sim_rst.contracts.status != ContractStateScript.STATUS_ACCEPTED,
+		"Contracts (8b): Ascension clears prior accepted attempt cleanly")
+
+	# (9) Feature kill switch contracts_enabled=false leaves stage-clear path 100% intact
+	var sim_off := GameSim.new()
+	sim_off.economy.contracts_enabled = false
+	sim_off.start_new_run()
+	sim_off.launch_serve()
+	_assert(sim_off.contracts.status == ContractStateScript.STATUS_NONE,
+		"Contracts (9a): contracts_enabled=false suppresses all offers")
+	for i: int in range(sim_off.grid.materials.size()):
+		var m: int = sim_off.grid.materials[i]
+		if m != 0 and VoxelPalettes._mat_kind[m] == VoxelTypes.BrickKind.CORE:
+			var slice: int = sim_off.grid.width * sim_off.grid.height
+			var cz: int = i / slice
+			var rem: int = i - cz * slice
+			var cy: int = rem / sim_off.grid.width
+			var cx: int = rem - cy * sim_off.grid.width
+			sim_off.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	sim_off.step(DT)
+	_assert(sim_off.phase == VoxelTypes.GamePhase.EXPANDING,
+		"Contracts (9b): contracts_enabled=false leaves stage clear & auto-advance 100% intact")
+
+	# (10) Wave 2: thermal_shock (crew qualifies!) & called_shot (direct player hit counts; crew/collateral retires!)
+	var cs_w2 := ContractStateScript.new()
+	cs_w2.begin_stage_attempt(2, 4004, {
+		"has_live_turret": false, "turret_fired_seen": false, "has_parry": true,
+		"fire_unlocked": true, "frost_unlocked": true,
+		"called_shot_target": {"active": true, "cell": Vector3i(31, 18, 45), "label": "Casting Hall Roof Lintel"},
+	})
+	_assert(cs_w2.accept_offer("thermal_shock"), "Contracts (10a): thermal_shock accepted")
+	var ts_crew: Dictionary = cs_w2.observe_event({"type": "reaction", "reaction": "THERMAL_SHOCK", "source": "crew"})
+	_assert(bool(ts_crew["completed"]) and cs_w2.status == ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR,
+		"Contracts (10b): thermal_shock completes on crew-triggered Thermal Shock reaction")
+
+	cs_w2.begin_stage_attempt(2, 4005, {
+		"has_live_turret": false, "turret_fired_seen": false, "has_parry": true,
+		"fire_unlocked": true, "frost_unlocked": true,
+		"called_shot_target": {"active": true, "cell": Vector3i(31, 18, 45), "label": "Casting Hall Roof Lintel"},
+	})
+	_assert(cs_w2.accept_offer("called_shot"), "Contracts (10c): called_shot accepted")
+	var cs_crew_ign: Dictionary = cs_w2.observe_event({"type": "called_shot_hit", "source": "crew", "direct": true, "cell": Vector3i(31, 18, 45)})
+	var cs_splash_ign: Dictionary = cs_w2.observe_event({"type": "called_shot_hit", "source": "player", "direct": false, "cell": Vector3i(31, 18, 45)})
+	_assert(not bool(cs_crew_ign["changed"]) and not bool(cs_splash_ign["changed"]),
+		"Contracts (10d): called_shot rejects crew hit & collateral splash hit")
+	var cs_direct: Dictionary = cs_w2.observe_event({"type": "called_shot_hit", "source": "player", "direct": true, "cell": Vector3i(31, 18, 45)})
+	_assert(bool(cs_direct["completed"]) and cs_w2.status == ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR,
+		"Contracts (10e): called_shot completes on direct player hit")
+
+	cs_w2.begin_stage_attempt(2, 4006, {
+		"has_live_turret": false, "turret_fired_seen": false, "has_parry": true,
+		"fire_unlocked": false, "frost_unlocked": false,
+		"called_shot_target": {"active": true, "cell": Vector3i(31, 18, 45), "label": "Casting Hall Roof Lintel"},
+	})
+	cs_w2.accept_offer("called_shot")
+	cs_w2.on_tick_end_check_eligibility(false, false)
+	_assert(cs_w2.status == ContractStateScript.STATUS_UNAVAILABLE,
+		"Contracts (10f): destroying called_shot target via collateral/crew retires accepted contract cleanly")
+
+
+# ==============================================================================
+# 18. 50-Ball Storm Peak Performance Benchmark on Tier 3 Megaplot (96x64x128)
 # ==============================================================================
 func _test_50_ball_storm_tier3_peak_benchmark() -> void:
-	print("--- 50-Ball Storm Tier 3 Megaplot (96x48x128, 144 Chunks) Peak Benchmark ---")
+	print("--- 50-Ball Storm Tier 3 Megaplot (96x64x128, 192 Chunks) Peak Benchmark ---")
 	var sim := GameSim.new()
 	sim.load_incremental_stage(6, 3, 2, false)
 	sim.economy.scrap = 1e18
@@ -1188,10 +1574,10 @@ func _test_50_ball_storm_tier3_peak_benchmark() -> void:
 	chunk_view.rebuild_all(sim.grid)
 	var t_mesh1: int = Time.get_ticks_usec()
 	var t3_mesh_ms: float = float(t_mesh1 - t_mesh0) / 1000.0
-	print("[PERF] Tier 3 Megaplot 144-chunk Rust greedy rebuild (%d vis chunks): %.2f ms"
+	print("[PERF] Tier 3 Megaplot 192-chunk Rust greedy rebuild (%d vis chunks): %.2f ms"
 		% [chunk_view.get_visible_chunk_count(), t3_mesh_ms])
 	_assert(t3_mesh_ms < 120.0 and chunk_view.get_visible_chunk_count() >= 30,
-		"Perf: Tier 3 144-chunk Rust rebuild fast (%.2f ms, %d visible chunks)"
+		"Perf: Tier 3 192-chunk Rust rebuild fast (%.2f ms, %d visible chunks)"
 		% [t3_mesh_ms, chunk_view.get_visible_chunk_count()])
 
 	sim.phase = VoxelTypes.GamePhase.PLAYING

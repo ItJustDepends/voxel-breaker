@@ -3,7 +3,7 @@ extends Node3D
 
 const CHUNK_SIZE: int = VoxelTypes.CHUNK_SIZE
 const MAX_HIT_FLASHES: int = 8
-const MAX_CHUNK_POOL: int = 144 # 6 x 3 x 8 chunks for Tier 3+ Megaplot (96 x 48 x 128)
+const MAX_CHUNK_POOL: int = VoxelTypes.MAX_TOTAL_CHUNKS # 6 x 4 x 8 chunks for Tier 3+ Megaplot (96 x 64 x 128)
 const MAX_REMESH_PER_FRAME: int = 8
 const EMERGENCE_DROP_Y: float = -6.0
 const AO_CURVE: Array[float] = [0.38, 0.62, 0.82, 1.00]

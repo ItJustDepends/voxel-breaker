@@ -87,6 +87,17 @@ static func build_all_streams() -> Dictionary:
 	streams[&"charge_ready"] = _synth_charge_ready()
 	streams[&"currency_unlock"] = _synth_currency_unlock()
 	streams[&"refinery_transmute"] = _synth_refinery_transmute()
+
+	# Milestone 3: Lightning Fly-By, Poison, Echo Clones, Combo Break & Contracts
+	streams[&"lightning_flyby"] = _synth_lightning_flyby()
+	streams[&"poison_splash"] = _synth_poison_splash()
+	streams[&"echo_clone_deploy"] = _synth_echo_clone_deploy()
+	streams[&"echo_clone_swing"] = _synth_echo_clone_swing()
+	streams[&"combo_break"] = _synth_combo_break()
+	streams[&"contract_offer"] = _synth_contract_offer()
+	streams[&"contract_accept"] = _synth_contract_accept()
+	streams[&"contract_progress"] = _synth_contract_progress()
+	streams[&"contract_complete"] = _synth_contract_complete()
 	return streams
 
 
@@ -2000,6 +2011,347 @@ static func _synth_refinery_transmute() -> AudioStreamWAV:
 			e1 *= d1
 			e2 *= d2
 			e3 *= d3
+		var s: float = tanh(acc * 1.14)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# --- MILESTONE 3 VOICES: LIGHTNING FLY-BY, POISON, ECHO CLONES, CONTRACTS ---
+
+# Snappy high-voltage in-flight arc crackle (short so 50-ball storms never muddy)
+static func _synth_lightning_flyby() -> AudioStreamWAV:
+	var n: int = int(0.11 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_arc: float = 1750.0
+	var df_arc: float = (4400.0 - 1750.0) * inv_n
+	var p_arc: float = 0.0
+	var p_mod: float = 0.0
+	var dp_mod: float = tau_inv * 410.0
+	var e_snap: float = 1.10
+	var d_snap: float = exp(-155.0 * inv_sr)
+	var e_arc: float = 0.54
+	var d_arc: float = exp(-34.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 271829
+	for i: int in range(n):
+		f_arc += df_arc
+		p_arc += tau_inv * f_arc
+		p_mod += dp_mod
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.30
+		var hp: float = w - lp
+		var zing: float = sin(p_arc + sin(p_mod) * 1.9) * e_arc
+		var s: float = tanh((hp * e_snap + zing) * 1.20)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_snap *= d_snap
+		e_arc *= d_arc
+	return _make_wav_from_pcm(bytes)
+
+
+# Wet acid splat + warm corrosive fizz + rising resonant bubble pops
+static func _synth_poison_splash() -> AudioStreamWAV:
+	var n: int = int(0.26 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var e_splat: float = 0.85
+	var d_splat: float = exp(-58.0 * inv_sr)
+	var e_fizz: float = 0.62
+	var d_fizz: float = exp(-11.5 * inv_sr)
+	var lp_s: float = 0.0
+	var lp_f: float = 0.0
+	var p_bub: float = 0.0
+	var f_bub: float = 460.0
+	var e_bub: float = 0.0
+	var d_bub: float = exp(-85.0 * inv_sr)
+	var b1: int = int(0.032 * SAMPLE_RATE)
+	var b2: int = int(0.078 * SAMPLE_RATE)
+	var b3: int = int(0.132 * SAMPLE_RATE)
+	var b4: int = int(0.188 * SAMPLE_RATE)
+	var s_seed: int = 283007
+	for i: int in range(n):
+		if i == b1:
+			f_bub = 520.0
+			e_bub = 0.42
+		elif i == b2:
+			f_bub = 740.0
+			e_bub = 0.38
+		elif i == b3:
+			f_bub = 960.0
+			e_bub = 0.34
+		elif i == b4:
+			f_bub = 1180.0
+			e_bub = 0.28
+		f_bub += 900.0 * inv_sr
+		p_bub += tau_inv * f_bub
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_s += (w - lp_s) * 0.22
+		lp_f += (w - lp_f) * 0.48
+		var fizz: float = (w - lp_f) * e_fizz * 0.78
+		var splat: float = lp_s * 1.9 * e_splat
+		var bubble: float = sin(p_bub) * e_bub
+		var env_end: float = 1.0 - maxf(0.0, (float(i) * inv_n - 0.85) / 0.15)
+		var s: float = tanh((splat + fizz + bubble) * env_end * 1.18)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_splat *= d_splat
+		e_fizz *= d_fizz
+		e_bub *= d_bub
+	return _make_wav_from_pcm(bytes)
+
+
+# Holographic phase-warp shimmer + clean lock-in pulse for Echo Clone deployment
+static func _synth_echo_clone_deploy() -> AudioStreamWAV:
+	var n: int = int(0.24 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f1: float = 330.0
+	var df1: float = (660.0 - 330.0) * inv_n
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 990.0
+	var p_sub: float = 0.0
+	var dp_sub: float = tau_inv * 165.0
+	var e_sub: float = 0.48
+	var d_sub: float = exp(-24.0 * inv_sr)
+	var e_sh: float = 0.46
+	var d_sh: float = exp(-12.0 * inv_sr)
+	var lock_i: int = int(0.065 * SAMPLE_RATE)
+	var e_clk: float = 0.0
+	var d_clk: float = exp(-150.0 * inv_sr)
+	var p_clk: float = 0.0
+	var dp_clk: float = tau_inv * 1980.0
+	for i: int in range(n):
+		if i == lock_i:
+			e_clk = 0.40
+		f1 += df1
+		p1 += tau_inv * f1
+		p2 += dp2
+		p_sub += dp_sub
+		p_clk += dp_clk
+		var u: float = float(i) * inv_n
+		var bell: float = sin(PI * pow(u, 0.72))
+		var warp: float = (sin(p1) * 0.62 + sin(p2) * 0.38) * e_sh * bell
+		var s: float = tanh((warp + sin(p_sub) * e_sub + sin(p_clk) * e_clk) * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_sh *= d_sh
+		e_clk *= d_clk
+	return _make_wav_from_pcm(bytes)
+
+
+# Crisp phased holographic bat-crack for Echo Clone swings
+static func _synth_echo_clone_swing() -> AudioStreamWAV:
+	var n: int = int(0.16 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 410.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 865.0
+	var e_t: float = 0.56
+	var d_t: float = exp(-34.0 * inv_sr)
+	var e_sn: float = 0.62
+	var d_sn: float = exp(-140.0 * inv_sr)
+	var echo_i: int = int(0.036 * SAMPLE_RATE)
+	var lp: float = 0.0
+	var s_seed: int = 294401
+	for i: int in range(n):
+		if i == echo_i:
+			e_t = minf(0.45, e_t + 0.24)
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.42
+		var crack: float = (w - lp) * e_sn
+		var tone: float = (sin(p1) * 0.65 + sin(p2) * 0.35) * e_t
+		var s: float = tanh((tone + crack) * 1.14)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p1 += dp1
+		p2 += dp2
+		e_t *= d_t
+		e_sn *= d_sn
+	return _make_wav_from_pcm(bytes)
+
+
+# Restrained descending minor drop signaling combo break (clear, never harsh)
+static func _synth_combo_break() -> AudioStreamWAV:
+	var n: int = int(0.26 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var s2: int = int(0.075 * SAMPLE_RATE)
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 277.18 # C#4
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 220.00 # A3
+	var e1: float = 0.46
+	var e2: float = 0.44
+	var d1: float = exp(-22.0 * inv_sr)
+	var d2: float = exp(-12.5 * inv_sr)
+	for i: int in range(n):
+		var acc: float = (sin(p1) * 0.78 + sin(p1 * 2.0) * 0.16) * e1
+		p1 += dp1
+		e1 *= d1
+		if i >= s2:
+			acc += (sin(p2) * 0.80 + sin(p2 * 0.5) * 0.22) * e2
+			p2 += dp2
+			e2 *= d2
+		var s: float = tanh(acc * 1.08)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Subtle, classy 2-note upward chirp for Demolition Contract offer
+static func _synth_contract_offer() -> AudioStreamWAV:
+	var n: int = int(0.19 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var s2: int = int(0.058 * SAMPLE_RATE)
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 523.25 # C5
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 659.25 # E5
+	var e1: float = 0.36
+	var e2: float = 0.42
+	var d1: float = exp(-28.0 * inv_sr)
+	var d2: float = exp(-19.0 * inv_sr)
+	for i: int in range(n):
+		var acc: float = (sin(p1) + 0.20 * sin(p1 * 2.0)) * e1
+		p1 += dp1
+		e1 *= d1
+		if i >= s2:
+			acc += (sin(p2) + 0.22 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d2
+		var s: float = tanh(acc * 1.08)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Confident mechanical stamp thump + G5->D6 lock-in confirmation for Contract Accept
+static func _synth_contract_accept() -> AudioStreamWAV:
+	var n: int = int(0.24 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var s2: int = int(0.048 * SAMPLE_RATE)
+	var p_th: float = 0.0
+	var dp_th: float = tau_inv * 155.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 783.99  # G5
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1174.66 # D6
+	var e_th: float = 0.58
+	var d_th: float = exp(-48.0 * inv_sr)
+	var e1: float = 0.36
+	var e2: float = 0.42
+	var d_n: float = exp(-16.0 * inv_sr)
+	for i: int in range(n):
+		var acc: float = sin(p_th) * e_th + (sin(p1) + 0.24 * sin(p1 * 2.0)) * e1
+		p_th += dp_th
+		p1 += dp1
+		e_th *= d_th
+		e1 *= d_n
+		if i >= s2:
+			acc += (sin(p2) + 0.24 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_n
+		var s: float = tanh(acc * 1.12)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Crisp cyan-glass double ping for Contract 0/1 -> 1/1 ready-to-collect milestone
+static func _synth_contract_progress() -> AudioStreamWAV:
+	var n: int = int(0.22 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var s2: int = int(0.052 * SAMPLE_RATE)
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 880.00  # A5
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1318.51 # E6
+	var e1: float = 0.38
+	var e2: float = 0.46
+	var d1: float = exp(-24.0 * inv_sr)
+	var d2: float = exp(-15.0 * inv_sr)
+	for i: int in range(n):
+		var acc: float = (sin(p1) + 0.25 * sin(p1 * 2.0)) * e1
+		p1 += dp1
+		e1 *= d1
+		if i >= s2:
+			acc += (sin(p2) + 0.28 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d2
+		var s: float = tanh(acc * 1.12)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Triumphant Demolition Contract payout fanfare (warm root + ascending major 9th + coin glint)
+static func _synth_contract_complete() -> AudioStreamWAV:
+	var n: int = int(0.56 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var d_b: float = exp(-4.8 * inv_sr)
+	var d_n: float = exp(-6.8 * inv_sr)
+	var s1: int = int(0.045 * SAMPLE_RATE)
+	var s2: int = int(0.092 * SAMPLE_RATE)
+	var s3: int = int(0.145 * SAMPLE_RATE)
+	var dp_b: float = tau_inv * 196.00  # G3 foundation
+	var dp0: float = tau_inv * 587.33   # D5
+	var dp1: float = tau_inv * 783.99   # G5
+	var dp2: float = tau_inv * 987.77   # B5
+	var dp3: float = tau_inv * 1567.98  # G6
+	var pb: float = 0.0
+	var p0: float = 0.0
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var eb: float = 0.34
+	var e0: float = 0.26
+	var e1: float = 0.28
+	var e2: float = 0.30
+	var e3: float = 0.34
+	for i: int in range(n):
+		var acc: float = sin(pb) * eb
+		pb += dp_b
+		eb *= d_b
+		acc += (sin(p0) + 0.24 * sin(p0 * 2.0)) * e0
+		p0 += dp0
+		e0 *= d_n
+		if i >= s1:
+			acc += (sin(p1) + 0.24 * sin(p1 * 2.0)) * e1
+			p1 += dp1
+			e1 *= d_n
+		if i >= s2:
+			acc += (sin(p2) + 0.24 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_n
+		if i >= s3:
+			acc += (sin(p3) + 0.28 * sin(p3 * 2.0)) * e3
+			p3 += dp3
+			e3 *= d_n
 		var s: float = tanh(acc * 1.14)
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 	return _make_wav_from_pcm(bytes)

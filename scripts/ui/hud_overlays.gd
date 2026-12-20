@@ -1,6 +1,8 @@
 class_name HudOverlays
 extends Control
 
+const Club := preload("res://scripts/ui/clubhouse.gd")
+
 ## Manages all full-screen overlays, celebration banners, callouts, cues, and toasts
 ## for HudController: Title Screen hero card, Controls strip, Stage-Clear/End overlays,
 ## Stage Objective banner, Offline Welcome-Back banner, New Currency Unlocked banner,
@@ -14,8 +16,9 @@ signal play_requested
 signal next_stage_requested
 signal restart_requested
 signal settings_requested
+signal guide_requested(page: int)
 
-const COL_BG_MODAL := Color(0.044, 0.058, 0.112, 0.96)
+const COL_BG_MODAL := Club.NAVY
 const COL_BORDER := Color(0.24, 0.44, 0.68, 0.76)
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
 const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
@@ -271,7 +274,7 @@ func show_stage_banner(stage_num: int, stage_title_upper: String, core_count: in
 	if _banner_wrap == null:
 		return
 	_banner_title.text = "STAGE %d: %s" % [stage_num, stage_title_upper]
-	_banner_sub.text = "SHATTER ALL %d ARMORED CORES  ·  TAB FOR DEMOLITION WORKSHOP" % maxi(1, core_count)
+	_banner_sub.text = "SHATTER ALL %d ARMORED CORES  ·  TAB / Y   WORKSHOP" % maxi(1, core_count)
 	_banner_timer = 2.6
 	_banner_panel.modulate.a = 1.0
 	_banner_wrap.visible = true
@@ -389,7 +392,7 @@ func _build_banners_and_cues() -> void:
 	_banner_title.add_theme_constant_override("outline_size", 4)
 	_banner_title.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.10, 0.95))
 	bv.add_child(_banner_title)
-	_banner_sub = _make_label("SHATTER ALL ARMORED CORES · TAB FOR DEMOLITION WORKSHOP", 14, COL_GOLD)
+	_banner_sub = _make_label("SHATTER ALL ARMORED CORES · TAB / Y   WORKSHOP", 14, COL_GOLD)
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	bv.add_child(_banner_sub)
 
@@ -431,7 +434,7 @@ func _build_banners_and_cues() -> void:
 	uh.add_child(uv)
 	_unlock_title = _make_label("NEW CURRENCY UNLOCKED!", 21, COL_GOLD)
 	uv.add_child(_unlock_title)
-	_unlock_sub = _make_label("Open the Demolition Workshop [TAB] to explore!", 14, COL_TEXT)
+	_unlock_sub = _make_label("Open the Demolition Workshop [Tab / Y] to explore!", 14, COL_TEXT)
 	uv.add_child(_unlock_sub)
 
 	# Dynamic Center-Upper Callout
@@ -471,7 +474,7 @@ func _build_banners_and_cues() -> void:
 	_serve_label = _make_label("WASD RUN · MOUSE AIM · LMB / RT TO SERVE", 21, COL_CYAN)
 	_serve_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sv.add_child(_serve_label)
-	var hint := _make_label("HOLD LMB: CHARGE CATACLYSM SWING  ·  TAB / E: LIVE DEMOLITION WORKSHOP", 13, COL_MUTED)
+	var hint := _make_label("HOLD LMB: CHARGE CATACLYSM SWING  ·  TAB / Y: LIVE WORKSHOP", 13, COL_MUTED)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sv.add_child(hint)
 
@@ -479,92 +482,57 @@ func _build_banners_and_cues() -> void:
 func _build_title_overlay() -> void:
 	_title_overlay = ColorRect.new()
 	_title_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_title_overlay.color = Color(0.015, 0.024, 0.055, 0.66)
+	_title_overlay.color = Color(0.012, 0.032, 0.075, 0.38)
 	add_child(_title_overlay)
-
 	var center := CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.anchor_right = 0.55
+	center.anchor_bottom = 1.0
 	_title_overlay.add_child(center)
-
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(820, 0)
-	card.add_theme_stylebox_override("panel", _make_style(COL_BG_MODAL, COL_GOLD, 18, 2, 38, 28, 16))
+	card.custom_minimum_size.x = 494
+	card.add_theme_stylebox_override("panel", Club.box(Club.NAVY, Club.LINE, 32, 26, 2))
 	center.add_child(card)
-
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 16)
+	v.add_theme_constant_override("separation", 12)
 	card.add_child(v)
-
-	var crest_bar := ColorRect.new()
-	crest_bar.custom_minimum_size = Vector2(0, 3)
-	crest_bar.color = Color(1.0, 0.80, 0.24, 0.65)
-	v.add_child(crest_bar)
-
-	var title_row := HBoxContainer.new()
-	title_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	title_row.add_theme_constant_override("separation", 18)
-	v.add_child(title_row)
-	title_row.add_child(_make_icon("ball_meteor", 46))
-	title_row.add_child(_make_icon("bat", 42))
-
-	var title := _make_label("VOXEL SLUGGER", 54, COL_TEXT)
+	var brand := HBoxContainer.new()
+	brand.alignment = BoxContainer.ALIGNMENT_CENTER
+	brand.add_theme_constant_override("separation", 12)
+	v.add_child(brand)
+	brand.add_child(_make_icon("ball_standard", 32))
+	brand.add_child(Club.label("D E M O L I T I O N    C L U B", 15, Club.GOLD))
+	brand.add_child(_make_icon("bat", 32))
+	Club.seam(v)
+	var title := Club.label("VOXEL SLUGGER", 47)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_constant_override("outline_size", 7)
-	title.add_theme_color_override("font_outline_color", Color(0.05, 0.30, 0.50, 0.96))
-	title_row.add_child(title)
-	title_row.add_child(_make_icon("ball_fire", 42))
-	title_row.add_child(_make_icon("golden_pinata", 46))
-
-	var sub := _make_label("3D TEARDOWN VOXEL DEMOLITION INCREMENTAL  ·  HIRE CREW · 50-BALL STORMS · EXPAND PLOTS", 13, COL_GOLD)
+	title.add_theme_constant_override("outline_size", 5)
+	title.add_theme_color_override("font_outline_color", Color("285077"))
+	v.add_child(title)
+	var sub := Club.label("Swing for the cores. Build your crew.", 17, Club.MUTED)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sub)
-
-	var btn_row := HBoxContainer.new()
-	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 18)
-	v.add_child(btn_row)
-
-	_title_play_btn = _make_button("PLAY", COL_GOLD, Vector2(240, 56), 24)
-	_title_play_btn.icon = IconFactoryScript.get_icon("charge_swing")
-	_title_play_btn.expand_icon = true
+	_title_play_btn = Club.button("PLAY", Vector2(0, 60), 24, true)
 	_title_play_btn.pressed.connect(func() -> void: play_requested.emit())
-	btn_row.add_child(_title_play_btn)
-
-	var settings_btn := _make_button("SETTINGS", COL_CYAN, Vector2(200, 56), 20)
-	settings_btn.icon = IconFactoryScript.get_icon("tempo")
-	settings_btn.expand_icon = true
-	settings_btn.pressed.connect(func() -> void: settings_requested.emit())
-	btn_row.add_child(settings_btn)
-
-	# Icon-badged controls strip
-	var ctrl_panel := PanelContainer.new()
-	ctrl_panel.add_theme_stylebox_override("panel", _make_style(Color(0.028, 0.040, 0.082, 0.90), Color(0.22, 0.36, 0.56, 0.65), 12, 1, 20, 14, 4))
-	v.add_child(ctrl_panel)
-
-	var ctrl_grid := HBoxContainer.new()
-	ctrl_grid.add_theme_constant_override("separation", 28)
-	ctrl_panel.add_child(ctrl_grid)
-
-	var mk_col := VBoxContainer.new()
-	mk_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mk_col.add_theme_constant_override("separation", 6)
-	ctrl_grid.add_child(mk_col)
-	mk_col.add_child(_make_label("MOUSE + KEYBOARD", 13, COL_GOLD))
-	mk_col.add_child(_make_ctrl_row("dash", "WASD: Run  ·  Space: Jump  ·  Shift: Dash", COL_TEXT))
-	mk_col.add_child(_make_ctrl_row("charge_swing", "Mouse: Aim  ·  LMB: Swing (Hold: Cataclysm!)", COL_TEXT))
-	mk_col.add_child(_make_ctrl_row("scrap", "Tab / E: Live Demolition Workshop (No Pause!)", COL_GREEN))
-	mk_col.add_child(_make_ctrl_row("bunt", "RMB: Bunt  ·  F1-F3: Tempo  ·  Esc: Pause", COL_MUTED))
-
-	var gp_col := VBoxContainer.new()
-	gp_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	gp_col.add_theme_constant_override("separation", 6)
-	ctrl_grid.add_child(gp_col)
-	gp_col.add_child(_make_label("GAMEPAD / STEAM DECK", 13, COL_GOLD))
-	gp_col.add_child(_make_ctrl_row("dash", "Left Stick: Run  ·  Right Stick: Aim  ·  A: Jump", COL_TEXT))
-	gp_col.add_child(_make_ctrl_row("charge_swing", "X / RT: Swing (Hold: Charge)  ·  B / RB: Dash", COL_TEXT))
-	gp_col.add_child(_make_ctrl_row("scrap", "Y: Live Demolition Workshop (No Pause!)", COL_GREEN))
-	gp_col.add_child(_make_ctrl_row("tempo", "LT: Hold Bunt  ·  Start: Pause & Settings", COL_MUTED))
-
+	v.add_child(_title_play_btn)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	v.add_child(grid)
+	var names := ["Settings", "Controls", "Projectiles", "Player stats"]
+	var icons := ["tempo", "bat", "ball_fire", "core_shard"]
+	for i: int in range(names.size()):
+		var btn := Club.button(names[i], Vector2(200, 52), 17)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.icon = IconFactoryScript.get_icon(icons[i])
+		btn.expand_icon = true
+		btn.add_theme_constant_override("icon_max_width", 26)
+		if i == 0:
+			btn.pressed.connect(func() -> void: settings_requested.emit())
+		else:
+			btn.pressed.connect(guide_requested.emit.bind(i))
+		grid.add_child(btn)
+	Club.seam(v)
 	var pill_center := CenterContainer.new()
 	v.add_child(pill_center)
 	var steam_pill := PanelContainer.new()
@@ -607,6 +575,7 @@ func _build_stage_clear_overlay() -> void:
 	_clear_subtitle = _make_label("FORTRESS DEMOLISHED!", 18, COL_TEXT)
 	_clear_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_clear_subtitle)
+	Club.seam(v)
 	_clear_stats = _make_label("SCRAP: 0   ·   CORE SHARDS: 0", 17, COL_GOLD)
 	_clear_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_clear_stats)
@@ -642,6 +611,7 @@ func _build_end_overlay() -> void:
 	_end_subtitle = _make_label("", 18, COL_CYAN)
 	_end_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_end_subtitle)
+	Club.seam(v)
 	_end_stats = _make_label("", 18, COL_TEXT)
 	_end_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_end_stats)
@@ -735,7 +705,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 		"reaction":
 			var rname: String = str(ev.get("reaction", ""))
 			var rscrap: float = float(ev.get("scrap_add", ev.get("score_add", 400.0)))
-			var rcol: Color = Color(0.42, 0.94, 1.0, 1.0) if rname == "THERMAL_SHOCK" else (Color(1.0, 0.36, 0.10, 1.0) if rname == "OVERLOAD" else Color(0.84, 0.56, 1.0, 1.0))
+			var rcol: Color = Color(0.32, 0.96, 0.36, 1.0) if (rname == "TOXIC_IGNITION" or rname == "ACID_ARC" or rname == "CRYO_BLIGHT") else (Color(0.42, 0.94, 1.0, 1.0) if rname == "THERMAL_SHOCK" else (Color(1.0, 0.36, 0.10, 1.0) if rname == "OVERLOAD" else Color(0.84, 0.56, 1.0, 1.0)))
 			var rlbl: String = ("QUENCH SHATTER!" if bool(ev.get("quench", false)) else rname) + " +%s" % BigNumScript.fmt(rscrap)
 			trigger_callout(rlbl, rcol, 5, 1.15)
 			if popups != null and ev.has("pos"):
@@ -749,7 +719,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			if c_cnt >= 12:
 				trigger_callout("COLLAPSE! +%s SCRAP" % BigNumScript.fmt(c_scrap) if c_scrap > 0.0 else "COLLAPSE! %d VOXELS" % c_cnt, COL_GOLD, 4, 1.1)
 				return COL_GOLD
-		"golden_pinata_spawned":
+		"golden_pinata_spawn", "golden_pinata_spawned":
 			trigger_callout("GOLDEN VOXEL PINATA! SMASH IT!", COL_GOLD, 6, 1.6)
 		"golden_pinata_smashed":
 			var f_lbl: String = str(ev.get("frenzy_label", "GOLDEN 7x FRENZY!"))
@@ -795,10 +765,21 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 		"hazard_parried":
 			trigger_callout("FIREBALL PARRIED!", COL_GOLD, 5, 1.1)
 			return COL_GOLD
+		"called_shot_hit":
+			trigger_callout("CALLED SHOT!", COL_GOLD, 5, 1.15)
+			return COL_GOLD
+		"echo_clone_deployed":
+			trigger_callout("ECHO CLONE DEPLOYED!", COL_CYAN, 3, 0.85)
+		"combo_break":
+			if int(ev.get("prev_combo", ev.get("lost_combo", 0))) >= 5:
+				trigger_callout("COMBO BROKEN", COL_RED, 2, 0.70)
+		"contract_progress", "contract_completed":
+			if bool(ev.get("completed", false)) or ev_type == "contract_completed":
+				trigger_callout("CONTRACT READY · CLEAR STAGE!", COL_CYAN, 5, 1.2)
 		"orb_caught":
 			var oe: int = int(ev.get("element", 0))
-			var en: String = "FIRE" if oe == VoxelTypes.Element.FIRE else ("FROST" if oe == VoxelTypes.Element.FROST else ("LIGHTNING" if oe == VoxelTypes.Element.LIGHTNING else "NEUTRAL"))
-			var ec: Color = Color(1.0, 0.36, 0.10, 1.0) if oe == VoxelTypes.Element.FIRE else (Color(0.42, 0.94, 1.0, 1.0) if oe == VoxelTypes.Element.FROST else (Color(0.84, 0.56, 1.0, 1.0) if oe == VoxelTypes.Element.LIGHTNING else COL_CYAN))
+			var en: String = "FIRE" if oe == VoxelTypes.Element.FIRE else ("FROST" if oe == VoxelTypes.Element.FROST else ("LIGHTNING" if oe == VoxelTypes.Element.LIGHTNING else ("POISON" if oe == 4 else "NEUTRAL")))
+			var ec: Color = Color(1.0, 0.36, 0.10, 1.0) if oe == VoxelTypes.Element.FIRE else (Color(0.42, 0.94, 1.0, 1.0) if oe == VoxelTypes.Element.FROST else (Color(0.84, 0.56, 1.0, 1.0) if oe == VoxelTypes.Element.LIGHTNING else (Color(0.32, 0.96, 0.36, 1.0) if oe == 4 else COL_CYAN)))
 			trigger_callout("BAT INFUSED: %s!" % en, ec, 3, 0.95)
 		"explosion":
 			trigger_callout("CHAIN BLAST!", Color(1.0, 0.48, 0.14, 1.0), 3, 0.75)
@@ -869,18 +850,7 @@ static func make_style(bg: Color, border: Color, radius: int, border_w: int, pad
 
 
 static func make_button(label_text: String, accent: Color, min_size: Vector2, font_size: int) -> Button:
-	var btn := Button.new()
-	btn.text = label_text
-	btn.custom_minimum_size = min_size
-	btn.add_theme_font_size_override("font_size", font_size)
-	btn.add_theme_color_override("font_color", COL_TEXT)
-	btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	btn.add_theme_color_override("font_focus_color", Color.WHITE)
-	btn.add_theme_stylebox_override("normal", make_style(Color(0.08, 0.12, 0.22, 0.96), accent, 10, 2, 16, 8, 5))
-	btn.add_theme_stylebox_override("hover", make_style(accent.darkened(0.50), accent.lightened(0.22), 10, 2, 16, 8, 6))
-	btn.add_theme_stylebox_override("pressed", make_style(accent.darkened(0.32), Color.WHITE, 10, 2, 16, 8, 2))
-	btn.add_theme_stylebox_override("focus", make_style(accent.darkened(0.58), Color.WHITE, 10, 3, 16, 8, 6))
-	return btn
+	return Club.button(label_text, min_size, font_size, accent == COL_GREEN or label_text == "PLAY AGAIN")
 
 
 func _make_icon(icon_id: String, sz: int) -> TextureRect:

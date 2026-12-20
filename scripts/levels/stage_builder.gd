@@ -193,11 +193,7 @@ static func build_incremental_stage(
 	var meta: VoxelTypes.StageMetadata = get_incremental_stage_metadata(s, tier, mat_tier)
 
 	VoxelPalettes.ensure_initialized()
-	if grid.has_method("set_plot_tier"):
-		grid.call(&"set_plot_tier", tier)
-	else:
-		var spec: Dictionary = _Kit.get_plot_spec(tier)
-		grid.setup(int(spec["w"]), int(spec["h"]), int(spec["d"]), VoxelTypes.GRID_VOXEL_SIZE, spec["origin"])
+	grid.set_plot_tier(tier)
 
 	grid.clear()
 	grid.begin_bulk_edit()

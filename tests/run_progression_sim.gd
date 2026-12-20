@@ -14,6 +14,8 @@ const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 
 const SIM_DURATION_SEC: int = 14400 # 4 simulated hours
 const MC_RUNS: int = 50
@@ -35,16 +37,18 @@ func _init() -> void:
 	print("================================================================================")
 
 	_build_scrap_entries_cache()
+	_assert_hard(EconomyCatalogScript.get_all_entries().size() == 62,
+		"EconomyCatalog registers all 62 Milestone 3 entries (got %d)" % EconomyCatalogScript.get_all_entries().size())
 	var t0: int = Time.get_ticks_msec()
 	_profile_real_stages()
 	var t1: int = Time.get_ticks_msec()
 	_calibrate_live_gamesim()
 	var t2: int = Time.get_ticks_msec()
 
-	# 3 Player Archetypes (4-hour runs each)
-	var res_active: Dictionary = _run_archetype_sim("ACTIVE PLAYER", _make_active_policy(), SIM_DURATION_SEC, 101)
-	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID PLAYER", _make_hybrid_policy(), SIM_DURATION_SEC, 202)
-	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(), SIM_DURATION_SEC, 303)
+	# 3 Player Archetypes (4-hour runs each, Contracts ON)
+	var res_active: Dictionary = _run_archetype_sim("ACTIVE PLAYER", _make_active_policy(true), SIM_DURATION_SEC, 101)
+	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID PLAYER", _make_hybrid_policy(true), SIM_DURATION_SEC, 202)
+	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(true), SIM_DURATION_SEC, 303)
 	var t3: int = Time.get_ticks_msec()
 
 	_print_archetype_summary([res_active, res_hybrid, res_idle])
@@ -53,12 +57,14 @@ func _init() -> void:
 	var t4: int = Time.get_ticks_msec()
 	var mc_summary: Dictionary = _run_monte_carlo_sweep(MC_RUNS, MC_DURATION_SEC)
 	var t5: int = Time.get_ticks_msec()
+	_run_contracts_sensitivity_analysis(res_active, res_hybrid, res_idle)
+	var t6: int = Time.get_ticks_msec()
 	_verify_ascension_threshold_math()
 	_evaluate_balance_diagnostics(res_active, res_hybrid, res_idle, mc_summary)
 
 	var elapsed_ms: int = Time.get_ticks_msec() - t_start_ms
-	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | TOTAL=%dms" % [
-		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, elapsed_ms
+	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | TOTAL=%dms" % [
+		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, t6 - t5, elapsed_ms
 	])
 	_assert_hard(elapsed_ms < 5000, "Total headless simulator wall-clock runtime < 5000 ms (got %d ms)" % elapsed_ms)
 
@@ -486,15 +492,26 @@ func _compute_rates(
 	var crew_voxels_per_impact: float = (c_primary_hp / avg_hp) + c_chip_voxels
 	var crew_eff_hp_per_impact: float = c_primary_hp + c_chip_voxels * avg_hp
 
-	var ball_breaks_s: float = player_impacts_s * player_voxels_per_impact + crew_impacts_s * crew_voxels_per_impact
-	var ball_hits_s: float = (player_impacts_s + crew_impacts_s) * clampf(1.0 - (avg_crew_dmg / avg_hp), 0.1, 1.0)
-	var ball_dps: float = player_impacts_s * player_eff_hp_per_impact + crew_impacts_s * crew_eff_hp_per_impact
+	# Milestone 3: Echo Clone return-intercept contribution (active play deploys temporary clones)
+	var clone_params: Dictionary = econ.get_echo_clone_params()
+	var clone_impacts_s: float = 0.0
+	if is_active_now and bool(clone_params.get("unlocked", false)) and physical_balls > 0.0:
+		var c_dur: float = float(clone_params.get("duration", 4.5))
+		var c_cd: float = float(clone_params.get("cooldown", 7.5))
+		var c_max: float = float(clone_params.get("max_clones", 1))
+		var c_pow: float = float(clone_params.get("power_mult", 0.85))
+		var c_uptime: float = clampf(c_dur / maxf(0.5, c_dur + c_cd), 0.0, 1.0)
+		clone_impacts_s = minf(physical_balls * 0.45, c_max * 0.55) * c_uptime * imp_per_ball_s * c_pow
+
+	var ball_breaks_s: float = (player_impacts_s + clone_impacts_s * 0.65) * player_voxels_per_impact + crew_impacts_s * crew_voxels_per_impact
+	var ball_hits_s: float = (player_impacts_s + crew_impacts_s + clone_impacts_s) * clampf(1.0 - (avg_crew_dmg / avg_hp), 0.1, 1.0)
+	var ball_dps: float = (player_impacts_s + clone_impacts_s * 0.65) * player_eff_hp_per_impact + crew_impacts_s * crew_eff_hp_per_impact
 
 	# Exact GameSim dmg_mult log bonus on voxel break (game_sim.gd:686)
 	var p_log_b: float = 1.0 + 0.08 * log(clampf(player_dmg_mult, 1.0, 20.0))
 	var c_log_b: float = 1.0 + 0.08 * log(clampf(avg_crew_dmg, 1.0, 20.0))
 	var ball_base_scrap_s: float = (
-		player_impacts_s * player_voxels_per_impact * avg_base_scrap * p_log_b
+		(player_impacts_s + clone_impacts_s * 0.65) * player_voxels_per_impact * avg_base_scrap * p_log_b
 		+ crew_impacts_s * crew_voxels_per_impact * avg_base_scrap * c_log_b
 		+ ball_hits_s * 0.10
 	)
@@ -512,14 +529,26 @@ func _compute_rates(
 	var frost_mult: float = econ.cached_elem_frost_mult / 2.0
 	var arc_mult: float = 1.0 + 0.18 * float(econ.cached_elem_arc_bonus)
 
+	# Milestone 3: Poison corrosion DoT + Fly-By Lightning proximity arcs
+	var poison_dps: float = 0.0
+	var poison_reactions_s: float = 0.0
+	if econ.is_poison_unlocked() and (is_active_now or physical_balls > 0.0):
+		var p_mult: float = econ.get_poison_dps_mult()
+		poison_dps = (BalanceConfigScript.POISON_BASE_DPS * 4.5 * p_mult) * (1.2 if is_active_now else 0.35)
+		poison_reactions_s = 0.08 * (1.0 + 0.15 * float(econ.get_level("elem_poison_corrosion"))) if is_active_now else 0.02
+
+	var flyby_dps: float = 0.0
+	if n_tesla > 0 or is_active_now:
+		flyby_dps = minf(6.0, physical_balls * 0.45) * float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * grid_mult
+
 	var elem_dps: float = (
 		pyro_rate * 4.5 * burn_mult
 		+ cryo_rate * 3.5 * frost_mult
 		+ tesla_rate * 6.0 * arc_mult
-	) * maxf(1.0, econ.cached_ball_dmg * 0.5)
+	) * maxf(1.0, econ.cached_ball_dmg * 0.5) + poison_dps + flyby_dps
 	var elem_breaks_s: float = elem_dps / avg_hp
 
-	# Reactions per second (triggered by active orb catches + coated balls + 2+ specialists + magma quench)
+	# Reactions per second (triggered by active orb catches + coated balls + 2+ specialists + magma quench + toxic reactions)
 	var elem_sources: int = (1 if n_pyro > 0 else 0) + (1 if n_cryo > 0 else 0) + (1 if n_tesla > 0 else 0)
 	var active_elem_reactions_s: float = (0.14 + 0.04 * float(econ.cached_elem_bat_charge_bonus) + 0.08 * float(econ.cached_elem_trinity_lv)) if is_active_now else 0.0
 	var crew_reactions_s: float = 0.0
@@ -527,7 +556,7 @@ func _compute_rates(
 		crew_reactions_s = (pyro_rate + cryo_rate + tesla_rate) * 0.32
 	elif elem_sources == 1 and int(stage_prof["magma_cells"]) > 0 and n_cryo > 0:
 		crew_reactions_s = cryo_rate * 0.25
-	var reactions_s: float = active_elem_reactions_s + crew_reactions_s
+	var reactions_s: float = active_elem_reactions_s + crew_reactions_s + poison_reactions_s
 	var reaction_base_scrap_s: float = reactions_s * 12.0 * econ.cached_reaction_scrap_mult * grid_mult + elem_breaks_s * avg_base_scrap
 
 	# Elemental Essence/s (active once Stage 2 cleared -> ledger.is_unlocked("essence"))
@@ -615,7 +644,7 @@ static func _stack_to_rank(stack: int) -> int:
 # ==============================================================================
 # 4. MULTI-HOUR ARCHETYPE PROGRESSION ENGINE
 # ==============================================================================
-func _make_active_policy() -> Dictionary:
+func _make_active_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "active",
 		"active_fraction": 1.0,
@@ -628,10 +657,13 @@ func _make_active_policy() -> Dictionary:
 		"prefer_active_bias": 1.25,
 		"prefer_crew_bias": 1.0,
 		"ascend_min_permits": 1,
+		"contracts_enabled": contracts_on,
+		"contract_accept_prob": 0.85,
+		"contract_complete_prob": 0.80,
 	}
 
 
-func _make_hybrid_policy() -> Dictionary:
+func _make_hybrid_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "hybrid",
 		"active_fraction": 0.50, # Alternates 5m active / 5m idle
@@ -644,10 +676,13 @@ func _make_hybrid_policy() -> Dictionary:
 		"prefer_active_bias": 1.0,
 		"prefer_crew_bias": 1.15,
 		"ascend_min_permits": 1,
+		"contracts_enabled": contracts_on,
+		"contract_accept_prob": 0.55,
+		"contract_complete_prob": 0.65,
 	}
 
 
-func _make_idle_policy() -> Dictionary:
+func _make_idle_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "idle",
 		"active_fraction": 0.10, # Active ~3m at start to unlock Cannon, then 90% pure idle
@@ -661,6 +696,10 @@ func _make_idle_policy() -> Dictionary:
 		"prefer_active_bias": 0.35,
 		"prefer_crew_bias": 1.65,
 		"ascend_min_permits": 1,
+		"contracts_enabled": contracts_on,
+		# Pure idle players do not interact with optional Contract offers -> 0.0% Idle delta!
+		"contract_accept_prob": 0.0,
+		"contract_complete_prob": 0.0,
 	}
 
 
@@ -673,13 +712,27 @@ func _run_archetype_sim(
 ) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
+	# Separate RNG for Contracts so Idle ON vs OFF shares identical base gameplay rolls (0.0% noise)
+	var contract_rng := RandomNumberGenerator.new()
+	contract_rng.seed = seed_val + 7777
 
 	var econ := EconomyStateScript.new()
+	var contracts_on: bool = bool(policy.get("contracts_enabled", true))
+	var contract_accept_prob: float = float(policy.get("contract_accept_prob", 0.0))
+	var contract_complete_prob: float = float(policy.get("contract_complete_prob", 0.0))
+	econ.contracts_enabled = contracts_on
+	var contracts := ContractStateScript.new()
+	contracts.configure_flags(contracts_on, false)
+	var contract_dup_credits: int = 0
+	var contract_blocked_clears: int = 0
 	var stage_num: int = 1
 	var plot_tier: int = 0
 	var stage_hp_rem: float = float(_stage_profiles[0]["core_breach_hp"])
 	var pinata_cd: float = 42.0
 	var auto_refine_accum: float = 0.0
+
+	if contracts_on:
+		_begin_sim_contract_attempt(contracts, econ, stage_num, _stage_profiles[0], true, contract_accept_prob, contract_rng)
 
 	# Telemetry milestones (-1 = not reached)
 	var t_first_upgrade: int = -1
@@ -709,7 +762,7 @@ func _run_archetype_sim(
 	var boot_sec: int = int(policy.get("bootstrap_active_sec", 0))
 	var active_frac: float = float(policy.get("active_fraction", 1.0))
 	var cycle_period: int = maxi(60, int(policy.get("cycle_period", 600)))
-	var coarse_dt: int = 30 if record_snapshots else 90
+	var coarse_dt: int = 60 if record_snapshots else 150
 	var fine_cutoff: int = 90 if record_snapshots else 45
 	var sec: int = 0
 	var next_snap_idx: int = 0
@@ -760,6 +813,28 @@ func _run_archetype_sim(
 		# Step real stage profile & earn Scrap + Essence into REAL EconomyState / CurrencyLedger
 		var s_prof: Dictionary = _get_stage_profile(stage_num, plot_tier)
 		var rates: Dictionary = _compute_rates(econ, s_prof, is_active_now, policy)
+
+		# Observe optional Contract progress during active or crew-assisted ticks
+		if contracts_on and contracts.status == ContractStateScript.STATUS_ACCEPTED:
+			var cid_act: String = contracts.active_contract_id
+			var can_trigger: bool = false
+			if cid_act == ContractStateScript.ID_THERMAL_SHOCK:
+				can_trigger = is_active_now or (econ.get_unit_count(VoxelTypes.CrewUnitId.PYRO_PITCHER) > 0 and econ.get_unit_count(VoxelTypes.CrewUnitId.CRYO_GUNNER) > 0)
+			else:
+				can_trigger = is_active_now
+			if can_trigger and contract_rng.randf() < minf(0.85, contract_complete_prob * 0.25 * dt_f):
+				if cid_act == ContractStateScript.ID_RETURN_TO_SENDER:
+					contracts.observe_event({"type": "hazard_parried", "source": "player"})
+				elif cid_act == ContractStateScript.ID_THERMAL_SHOCK:
+					contracts.observe_event({"type": "reaction", "reaction": "THERMAL_SHOCK"})
+				elif cid_act == ContractStateScript.ID_CALLED_SHOT:
+					contracts.observe_event({
+						"type": "called_shot_hit",
+						"source": "player",
+						"direct": true,
+						"cell": Vector3i(10, 10, 10),
+					})
+
 		var vox_base: float = float(rates["voxel_base_scrap_s"]) * dt_f
 		var drn_base: float = float(rates["drone_base_scrap_s"]) * dt_f
 		if vox_base > 0.0:
@@ -791,7 +866,18 @@ func _run_archetype_sim(
 			var mat_tier: int = int(s_prof["material_tier"])
 			var tier_scale: float = pow(1.38, float(maxi(0, mat_tier - 1)))
 			var turbo_clear_mult: float = 1.15 if econ.has_turbo_advance() else 1.0
-			econ.add_scrap(float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult, 1.0, "stage_clear")
+			var clear_scrap_gained: float = econ.add_scrap(float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult, 1.0, "stage_clear")
+			# Settle real Demolition Contract bonus ONCE per stage attempt (floor(clear_scrap * 0.10))
+			if contracts_on:
+				var c_settle: Dictionary = contracts.settle_on_stage_clear(clear_scrap_gained)
+				if bool(c_settle.get("settled", false)):
+					var bonus_s: float = float(c_settle.get("bonus_scrap", 0.0))
+					if bonus_s > 0.0:
+						econ.add_contract_bonus_scrap(bonus_s)
+					# Verify duplicate settlement on same attempt is strictly blocked!
+					var dup_check: Dictionary = contracts.settle_on_stage_clear(clear_scrap_gained)
+					if bool(dup_check.get("settled", false)) or float(dup_check.get("bonus_scrap", 0.0)) > 0.0:
+						contract_dup_credits += 1
 			econ.add_core_shards(int(s_prof["total_cores"]), "cores")
 			var clr: Dictionary = econ.record_stage_clear(stage_num, plot_tier)
 			for uev: Dictionary in (clr.get("unlocked_events", []) as Array):
@@ -817,7 +903,12 @@ func _run_archetype_sim(
 			if est_next_clear_s <= 480.0 or not econ.farm_current_tier:
 				stage_num = next_s
 				plot_tier = econ.plot_tier_unlocked
-			stage_hp_rem = float(_get_stage_profile(stage_num, plot_tier)["core_breach_hp"])
+			var fresh_prof: Dictionary = _get_stage_profile(stage_num, plot_tier)
+			stage_hp_rem = float(fresh_prof["core_breach_hp"])
+			if stage_hp_rem <= 0.0:
+				contract_blocked_clears += 1
+			if contracts_on:
+				_begin_sim_contract_attempt(contracts, econ, stage_num, fresh_prof, is_active_now, contract_accept_prob, contract_rng)
 
 		# Tick REAL EconomyState (1s buckets in fine mode; single dt_f tick + EMA normalization in coarse mode)
 		if dt_i == 1:
@@ -855,12 +946,18 @@ func _run_archetype_sim(
 				if t_plot_t1 < 0 and econ.plot_tier_unlocked >= 1:
 					t_plot_t1 = sec
 					plot_tier = econ.plot_tier_unlocked
+					if contracts_on:
+						contracts.clear_for_reset()
 				if t_plot_t2 < 0 and econ.plot_tier_unlocked >= 2:
 					t_plot_t2 = sec
 					plot_tier = econ.plot_tier_unlocked
+					if contracts_on:
+						contracts.clear_for_reset()
 				if t_plot_t3 < 0 and econ.plot_tier_unlocked >= 3:
 					t_plot_t3 = sec
 					plot_tier = econ.plot_tier_unlocked
+					if contracts_on:
+						contracts.clear_for_reset()
 
 			# Check Ascension eligibility (after 1st Ascension, push through Stage 4 first to unlock Obsidian Relics!)
 			var pend: int = econ.calc_pending_permits()
@@ -875,6 +972,9 @@ func _run_archetype_sim(
 					plot_tier = 0
 					stage_hp_rem = float(_stage_profiles[0]["core_breach_hp"])
 					_spend_prestige_currencies(econ)
+					if contracts_on:
+						contracts.clear_for_reset()
+						_begin_sim_contract_attempt(contracts, econ, stage_num, _stage_profiles[0], is_active_now, contract_accept_prob, contract_rng)
 					last_event_t = sec
 
 		# Integrity check for NaN/Inf/negative balances AND int64 permit overflow
@@ -936,8 +1036,43 @@ func _run_archetype_sim(
 		"total_stage_clears": total_stage_clears,
 		"has_nan_or_neg": has_nan_or_neg,
 		"has_permit_overflow": has_permit_overflow,
+		"contracts_completed": contracts.lifetime_completed,
+		"contracts_bonus_scrap": contracts.lifetime_bonus_scrap,
+		"contracts_ledger_scrap": float(econ.ledger.get_account("scrap").source_breakdown.get("contracts", 0.0)),
+		"contract_dup_credits": contract_dup_credits,
+		"contract_blocked_clears": contract_blocked_clears,
 		"snapshots": snapshots,
 	}
+
+
+func _begin_sim_contract_attempt(
+	contracts: ContractStateScript,
+	econ: EconomyStateScript,
+	stage_num: int,
+	s_prof: Dictionary,
+	is_active_now: bool,
+	accept_prob: float,
+	crng: RandomNumberGenerator
+) -> void:
+	var ctx: Dictionary = {
+		"has_live_turret": int(s_prof.get("turret_cells", 0)) > 0,
+		"turret_fired_seen": int(s_prof.get("turret_cells", 0)) > 0,
+		"has_parry": true,
+		"fire_unlocked": is_active_now or econ.get_unit_count(VoxelTypes.CrewUnitId.PYRO_PITCHER) > 0,
+		"frost_unlocked": is_active_now or econ.get_unit_count(VoxelTypes.CrewUnitId.CRYO_GUNNER) > 0,
+		"called_shot_target": {
+			"active": true,
+			"cell": Vector3i(10, 10, 10),
+			"world_pos": Vector3(0.0, 5.0, -20.0),
+			"label": "Arch Keystone",
+		},
+	}
+	contracts.begin_stage_attempt(stage_num - 1, 10001 + stage_num * 7919, ctx)
+	if contracts.status == ContractStateScript.STATUS_OFFERED and is_active_now and accept_prob > 0.0:
+		if crng.randf() < accept_prob:
+			contracts.accept_offer()
+		else:
+			contracts.skip_offers()
 
 
 func _trigger_pinata_on_econ(econ: EconomyStateScript, stage_num: int, rng: RandomNumberGenerator) -> void:
@@ -987,10 +1122,11 @@ func _execute_shop_policy(
 				policy["_last_bought_id"] = "exp_elem_lab"
 				bought_any = true
 
-	# 3. Spend Essence on unlocked ELEM mastery nodes (fast balance pre-check!)
+	# 3. Spend Essence on unlocked ELEM mastery nodes (fast balance pre-check, incl. Poison!)
 	if econ.essence >= 15.0 and econ.ledger.is_unlocked("essence"):
 		var elem_prio: PackedStringArray = [
-			"elem_reaction_surge", "elem_specialist_overclock", "elem_trinity_overclock",
+			"elem_reaction_surge", "elem_poison_unlock", "elem_poison_corrosion",
+			"elem_specialist_overclock", "elem_trinity_overclock",
 			"elem_frost_shatter", "elem_arc_chain", "elem_burn_depth", "elem_magma_harvest", "elem_bat_reservoir"
 		]
 		for eid: String in elem_prio:
@@ -1086,6 +1222,8 @@ func _execute_shop_policy(
 				delta = base_score * (0.14 if is_active_now or n_sapper > 0 else 0.04)
 			"upg_hype_buff":
 				delta = base_score * (0.12 if float(policy.get("sweet_rate", 0.0)) > 0.2 else 0.01)
+			"upg_echo_clone":
+				delta = base_score * (0.20 if is_active_now else 0.0)
 			"crew_rookie_batter":
 				delta = base_score * (0.35 if n_rookie == 0 else (0.18 / float(n_rookie + 1)))
 			"crew_pitching_cannon":
@@ -1324,6 +1462,12 @@ func _run_per_upgrade_roi_audit() -> void:
 		# Detect literal dead/unwired/redundant upgrades!
 		if id == "exp_auto_advance":
 			status = "TURBO (+15% clear SCR, -60% delay)"
+		elif id == "upg_echo_clone":
+			status = "ACTIVE CLONE (+%.1f SCR/s)" % d_scr if d_scr > 0.001 else "DEAD/UNWIRED"
+			if d_scr <= 0.001:
+				dead_upgrades.append(id)
+		elif id == "elem_poison_unlock" or id == "elem_poison_corrosion":
+			status = "POISON (+%.1f DPS, +%.2f ESS/s)" % [d_dps, d_ess] if (d_dps > 0.001 or d_ess > 0.001) else "POISON PREREQ"
 		elif id == "syn_superconduct_grid":
 			status = "SYNERGY (+20% Lightning/Overcharge)" if d_scr > 0.001 else "DEAD/UNWIRED"
 			if d_scr <= 0.001:
@@ -1404,6 +1548,9 @@ func _run_monte_carlo_sweep(n_runs: int, dur_sec: int) -> Dictionary:
 			"prefer_crew_bias": rng.randf_range(0.6, 2.0),
 			"mc_noise": 0.45,
 			"ascend_min_permits": 1,
+			"contracts_enabled": true,
+			"contract_accept_prob": 0.65 if act_f >= 0.35 else 0.0,
+			"contract_complete_prob": 0.70 if act_f >= 0.35 else 0.0,
 		}
 		var r: Dictionary = _run_archetype_sim("MC_%d" % i, pol, dur_sec, 1000 + i, false)
 		if bool(r["has_nan_or_neg"]):
@@ -1483,6 +1630,94 @@ static func _pct(sorted_vals: Array[float], q: float) -> float:
 		return 0.0
 	var idx: int = clampi(int(roundf(q * float(sorted_vals.size() - 1))), 0, sorted_vals.size() - 1)
 	return sorted_vals[idx]
+
+
+# ==============================================================================
+# 7B. DEMOLITION-CONTRACTS.MD PHASE 3 SENSITIVITY ANALYSIS (ON vs OFF)
+# ==============================================================================
+func _run_contracts_sensitivity_analysis(
+	res_active_on: Dictionary,
+	res_hybrid_on: Dictionary,
+	res_idle_on: Dictionary
+) -> void:
+	print("\n--- 6B. DEMOLITION CONTRACTS PHASE 3 SENSITIVITY ANALYSIS (ON vs. OFF) ---")
+	# Use identical integration stepping (record_snapshots=true) so ON vs OFF differs ONLY by contracts_enabled!
+	var res_active_off: Dictionary = _run_archetype_sim("ACTIVE (OFF)", _make_active_policy(false), SIM_DURATION_SEC, 101, true)
+	var res_hybrid_off: Dictionary = _run_archetype_sim("HYBRID (OFF)", _make_hybrid_policy(false), SIM_DURATION_SEC, 202, true)
+	var res_idle_off: Dictionary = _run_archetype_sim("IDLE (OFF)", _make_idle_policy(false), SIM_DURATION_SEC, 303, true)
+
+	# 3-seed Active median Time-to-First-Ascension sensitivity (seeds 101, 102, 103; matched stepping)
+	var asc_on_vals: Array[float] = [float(res_active_on["t_first_ascension"])]
+	var asc_off_vals: Array[float] = [float(res_active_off["t_first_ascension"])]
+	var extra_dups: int = 0
+	var extra_blocks: int = 0
+	for s_seed: int in [102, 103]:
+		var a_on: Dictionary = _run_archetype_sim("ACT_ON_%d" % s_seed, _make_active_policy(true), 1800, s_seed, true)
+		var a_off: Dictionary = _run_archetype_sim("ACT_OFF_%d" % s_seed, _make_active_policy(false), 1800, s_seed, true)
+		asc_on_vals.append(float(a_on["t_first_ascension"]))
+		asc_off_vals.append(float(a_off["t_first_ascension"]))
+		extra_dups += int(a_on.get("contract_dup_credits", 0))
+		extra_blocks += int(a_on.get("contract_blocked_clears", 0))
+	asc_on_vals.sort()
+	asc_off_vals.sort()
+	var med_asc_on: float = asc_on_vals[1]
+	var med_asc_off: float = asc_off_vals[1]
+	var med_asc_delta_pct: float = absf(med_asc_on - med_asc_off) / maxf(1.0, med_asc_off) * 100.0
+
+	var total_dups: int = (
+		int(res_active_on.get("contract_dup_credits", 0))
+		+ int(res_hybrid_on.get("contract_dup_credits", 0))
+		+ int(res_idle_on.get("contract_dup_credits", 0))
+		+ extra_dups
+	)
+	var total_blocks: int = (
+		int(res_active_on.get("contract_blocked_clears", 0))
+		+ int(res_hybrid_on.get("contract_blocked_clears", 0))
+		+ int(res_idle_on.get("contract_blocked_clears", 0))
+		+ extra_blocks
+	)
+
+	print("  Archetype | OFF 4h Life | ON 4h Life  | OFF 1stAsc | ON 1stAsc  | Contracts | Bonus SCR  | Delta Life")
+	print("  ----------+-------------+-------------+------------+------------+-----------+------------+-----------")
+	var pairs: Array = [
+		["Active", res_active_off, res_active_on],
+		["Hybrid", res_hybrid_off, res_hybrid_on],
+		["Idle", res_idle_off, res_idle_on],
+	]
+	for p: Variant in pairs:
+		var pname: String = str(p[0])
+		var roff: Dictionary = p[1]
+		var ron: Dictionary = p[2]
+		var loff: float = float(roff["lifetime_scrap"])
+		var lon: float = float(ron["lifetime_scrap"])
+		var dl_pct: float = ((lon - loff) / maxf(1.0, loff)) * 100.0
+		print("  %-9s | %-11s | %-11s | %-10s | %-10s | %9d | %-10s | %+8.2f%%" % [
+			pname,
+			BigNumScript.fmt(loff), BigNumScript.fmt(lon),
+			_fmt_t(int(roff["t_first_ascension"])), _fmt_t(int(ron["t_first_ascension"])),
+			int(ron.get("contracts_completed", 0)),
+			BigNumScript.fmt(float(ron.get("contracts_bonus_scrap", 0.0))),
+			dl_pct,
+		])
+
+	var idle_off_life: float = float(res_idle_off["lifetime_scrap"])
+	var idle_on_life: float = float(res_idle_on["lifetime_scrap"])
+	var idle_delta_pct: float = absf(idle_on_life - idle_off_life) / maxf(1.0, idle_off_life) * 100.0
+	print("  Active 3-seed Median 1st Ascension: OFF=%s vs ON=%s (delta=%.2f%%, limit<=10.0%%)" % [
+		_fmt_t(int(med_asc_off)), _fmt_t(int(med_asc_on)), med_asc_delta_pct
+	])
+
+	_assert_hard(total_dups == 0 and total_blocks == 0,
+		"Demolition Contracts: 0 duplicate credits (%d) and 0 blocked stage clears (%d)" % [total_dups, total_blocks])
+	_assert_hard(idle_delta_pct < 1e-6 and int(res_idle_on.get("contracts_completed", 0)) == 0,
+		"Demolition Contracts: Idle 4h earnings delta == 0.0%% (got %.6f%%)" % idle_delta_pct)
+	_assert_hard(med_asc_delta_pct <= 10.0,
+		"Demolition Contracts: Active median time to 1st Ascension delta <= 10%% (got %.2f%%)" % med_asc_delta_pct)
+	_assert_hard(int(res_active_on.get("contracts_completed", 0)) > 0 and float(res_active_on.get("contracts_bonus_scrap", 0.0)) > 0.0,
+		"Demolition Contracts: Active player completes contracts & collects non-zero floored bonus Scrap (%d completed, %s SCR)" % [
+			int(res_active_on.get("contracts_completed", 0)),
+			BigNumScript.fmt(float(res_active_on.get("contracts_bonus_scrap", 0.0)))
+		])
 
 
 # ==============================================================================

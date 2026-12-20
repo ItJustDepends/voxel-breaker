@@ -91,6 +91,11 @@ var _elem_active_set: Dictionary = {} # flat idx -> true
 var _group_shield_gens: Dictionary = {} # gid -> count
 var _group_lock_nodes: Dictionary = {} # gid -> count
 
+# Called Shot target voxel (cleared automatically on reset/resize)
+var _called_shot_active: bool = false
+var _called_shot_cell: Vector3i = Vector3i(-1, -1, -1)
+var _called_shot_label: String = ""
+
 # Optional native Rust GDExtension hot kernel (lazy instantiated)
 static var _shared_kernel: Object = null
 static var _kernel_checked: bool = false
@@ -231,6 +236,7 @@ func clear() -> void:
 	_elem_active_set.clear()
 	_group_shield_gens.clear()
 	_group_lock_nodes.clear()
+	clear_called_shot_target()
 
 	if _destruction != null:
 		_destruction.clear()
@@ -710,6 +716,67 @@ func step_structural_collapse(dt: float) -> Array[Dictionary]:
 
 func crumble_all_remaining() -> Array[Dictionary]:
 	return _destruction.crumble_all_remaining(self)
+
+
+# --- Poison Corrosion Delegations (implemented in VoxelDestruction) ---
+
+func apply_poison_splash(
+	cx: int,
+	cy: int,
+	cz: int,
+	radius: float,
+	dps: float,
+	duration: float
+) -> int:
+	return _destruction.apply_poison_splash(self, cx, cy, cz, radius, dps, duration)
+
+
+func step_poison_corrosion(dt: float) -> Array[Dictionary]:
+	return _destruction.step_poison_corrosion(self, dt)
+
+
+func is_cell_poisoned(cx: int, cy: int, cz: int) -> bool:
+	return _destruction.is_cell_poisoned(self, cx, cy, cz)
+
+
+func get_active_poison_count() -> int:
+	return _destruction.get_active_poison_count()
+
+
+# --- Demolition Contracts: Called Shot Target ---
+
+func set_called_shot_target(cell: Vector3i, label: String = "Target") -> void:
+	if not in_bounds(cell.x, cell.y, cell.z):
+		clear_called_shot_target()
+		return
+	var mat_id: int = materials[idx(cell.x, cell.y, cell.z)]
+	if mat_id == 0 or VoxelPalettes._mat_kind[mat_id] == VoxelTypes.BrickKind.INDESTRUCTIBLE:
+		clear_called_shot_target()
+		return
+	_called_shot_active = true
+	_called_shot_cell = cell
+	_called_shot_label = label
+
+
+func get_called_shot_target() -> Dictionary:
+	if not _called_shot_active:
+		return {"active": false, "cell": Vector3i(-1, -1, -1), "world_pos": Vector3.ZERO, "label": ""}
+	return {
+		"active": true,
+		"cell": _called_shot_cell,
+		"world_pos": cell_to_world_center(_called_shot_cell),
+		"label": _called_shot_label,
+	}
+
+
+func is_called_shot_target_intact() -> bool:
+	return _called_shot_active and is_solid(_called_shot_cell.x, _called_shot_cell.y, _called_shot_cell.z)
+
+
+func clear_called_shot_target() -> void:
+	_called_shot_active = false
+	_called_shot_cell = Vector3i(-1, -1, -1)
+	_called_shot_label = ""
 
 
 # --- Dirty Tracking & Queries ---

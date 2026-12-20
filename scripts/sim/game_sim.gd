@@ -5,6 +5,8 @@ const PlayerControllerScript := preload("res://scripts/sim/player_controller.gd"
 const ElementalResolverScript := preload("res://scripts/sim/elemental_resolver.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -30,6 +32,12 @@ var weapon_solver: WeaponSolver
 var elemental: ElementalResolverScript
 var economy: EconomyStateScript
 var workers: WorkerSimScript
+var contracts: ContractStateScript
+
+var echo_clone_cooldown: float = 0.0
+var active_echo_clone_count: int = 0
+var _echo_clones: Array[Dictionary] = []
+var _turret_fired_seen: bool = false
 
 var balls: Array[VoxelTypes.BallState] = []
 var orbs: Array[VoxelTypes.ElemOrbState] = []
@@ -115,7 +123,9 @@ func _init() -> void:
 	elemental = ElementalResolverScript.new()
 	economy = EconomyStateScript.new()
 	workers = WorkerSimScript.new()
+	contracts = ContractStateScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
+	_init_echo_clone_pool()
 
 	balls.clear()
 	for i: int in range(VoxelTypes.MAX_SIM_BALLS):
@@ -160,6 +170,8 @@ func start_new_run() -> void:
 	hitstop_timer = 0.0
 	_clear_avalanche_timer = 0.0
 	emergence_timer = 0.0
+	_clear_echo_clones()
+	contracts.clear_for_reset()
 	stage_number = maxi(1, stage_number)
 	plot_tier = clampi(economy.plot_tier_unlocked, 0, 3)
 	material_tier = maxi(1, 1 + (stage_number - 1) / 3)
@@ -179,10 +191,11 @@ func load_stage(index: int) -> void:
 	_turret_telegraphed.clear()
 	_pending_events.clear()
 	_clear_orbs_and_hazards()
+	_clear_echo_clones()
 	golden_pinata.active = false
 	_clear_avalanche_timer = 0.0
 
-	# Legacy StageBuilder.build_stage(0..4) assumes 64x40x96 (Tier 2); align grid cleanly.
+	# Legacy StageBuilder.build_stage(0..4) assumes Tier 2; align grid cleanly.
 	_apply_plot_tier_to_grid(2)
 	plot_tier = 2
 	stage_meta = _fetch_stage_metadata(stage_index)
@@ -200,6 +213,7 @@ func load_stage(index: int) -> void:
 	workers.sync_from_economy(economy, _court_min(), _court_max())
 	_sync_weapon_fields()
 	_reset_ball_for_serve()
+	_begin_stage_contracts()
 	phase = VoxelTypes.GamePhase.SERVE
 
 
@@ -225,6 +239,7 @@ func load_incremental_stage(
 	_turret_timers.clear()
 	_turret_telegraphed.clear()
 	_clear_orbs_and_hazards()
+	_clear_echo_clones()
 	golden_pinata.active = false
 	_clear_avalanche_timer = 0.0
 
@@ -260,6 +275,7 @@ func load_incremental_stage(
 	workers.reset_timers()
 	_sync_weapon_fields()
 	_reset_ball_for_serve()
+	_begin_stage_contracts()
 
 	if trigger_expand_ev:
 		emergence_timer = EMERGENCE_DURATION
@@ -374,6 +390,7 @@ func try_buy_upgrade(id: String, mode: int = 1) -> Dictionary:
 	if bool(res.get("plot_tier_changed", false)):
 		var new_tier: int = int(res.get("new_plot_tier", plot_tier))
 		if new_tier > plot_tier and (phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.SERVE):
+			contracts.clear_for_reset()
 			load_incremental_stage(stage_number - 1, new_tier, material_tier, true)
 
 	# If player just hired their first Pitching Cannon while waiting to serve, start playing immediately!
@@ -422,6 +439,8 @@ func request_ascension() -> Dictionary:
 	for eu: Dictionary in extra_u:
 		reported_u.append(eu)
 	_append_unlock_events(before_u, reported_u, _pending_events)
+	_clear_echo_clones()
+	contracts.clear_for_reset()
 	load_incremental_stage(0, 0, 1, true)
 	return res
 
@@ -514,11 +533,16 @@ func launch_serve() -> void:
 		b.element = VoxelTypes.Element.NONE
 		b.elem_charges = 0
 		b.worker_shot = false
+		b.last_hit_source = "none"
+		b.missed_by_player = false
+		b.flyby_cooldown = 0.0
 		b.reserved_for_player = false
 		b.split_gen = 0
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.cached_player_swing_mult)
 
 	var primary: VoxelTypes.BallState = balls[0]
+	primary.last_hit_source = "player"
+	primary.missed_by_player = false
 	primary.pos = serve_pos
 	primary.prev_pos = serve_pos
 	primary.speed = weapon.base_speed
@@ -698,15 +722,21 @@ func step(dt: float) -> Array[Dictionary]:
 		else:
 			events.append(wev)
 
+	# 2b. Step Short-Lived Echo Clones (catches returning balls BEFORE player miss check -> protects combo!)
+	_step_echo_clones(dt, core_positions, events)
+
+	# 2c. Strict Player-Only Combo Miss Check (BEFORE back-line helpers catch the ball!)
+	_check_player_ball_misses(events)
+
 	# 3. Tick ball recycle timers & auto-launch extra owned balls even before hiring Cannons!
 	_step_ball_recycling(dt, core_positions, events)
 
-	# 4. Step Hired Demolition Crew (AI Batters, Pitching Cannons, Magnet Drones, Specialists, Sapper, Split Gates, Orbital Beam)
+	# 4. Step Hired Demolition Crew (Back-Line Catchers, Cannons, Drones, Specialists, Sapper, Split Gates, Orbital)
 	var worker_evs: Array[Dictionary] = workers.step(self, dt)
 	for we: Dictionary in worker_evs:
 		var wet: String = str(we.get("type", ""))
 		if wet == "brick_break":
-			var awarded: int = _register_brick_break_score(int(we.get("score", 100)))
+			var awarded: int = _register_brick_break_score(int(we.get("score", 100)), false)
 			var scrap_g: float = _award_voxel_scrap(_base_voxel_scrap_for_event(we), 1.0, "voxels")
 			we["combo"] = combo
 			we["score_add"] = awarded
@@ -734,12 +764,18 @@ func step(dt: float) -> Array[Dictionary]:
 	var phys_events: Array[Dictionary] = SweptPhysics.step_balls(
 		balls, grid, dt, player.state.pos, tempo, workers.split_gates, sc_grid_mult
 	)
+	var called_target: Dictionary = grid.get_called_shot_target()
+	var has_called_target: bool = bool(called_target.get("active", false))
+	var called_cell: Vector3i = Vector3i(called_target.get("cell", Vector3i(-1, -1, -1))) if has_called_target else Vector3i(-1, -1, -1)
+
 	for ev: Dictionary in phys_events:
 		var ev_type: String = str(ev["type"])
 		match ev_type:
 			"brick_break":
+				var hit_src: String = str(ev.get("hit_source", "crew" if bool(ev.get("worker_shot", false)) else "player"))
+				var is_player_hit: bool = (hit_src == "player")
 				var base_score: int = int(ev.get("score", 100))
-				var awarded: int = _register_brick_break_score(base_score)
+				var awarded: int = _register_brick_break_score(base_score, is_player_hit)
 				var base_v_scrap: float = _base_voxel_scrap_for_event(ev)
 				var d_mult: float = clampf(float(ev.get("dmg_mult", 1.0)), 1.0, 20.0)
 				var scrap_gained: float = _award_voxel_scrap(base_v_scrap * (1.0 + 0.08 * log(d_mult)), 1.0, "voxels")
@@ -748,28 +784,48 @@ func step(dt: float) -> Array[Dictionary]:
 				ev["scrap_add"] = scrap_gained
 				_award_special_break_currencies(ev, events)
 				events.append(ev)
-				_handle_special_brick_impact(ev, true, events)
+				if is_player_hit and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
+					events.append({
+						"type": "called_shot_hit",
+						"cell": called_cell,
+						"pos": ev.get("pos", Vector3.ZERO),
+						"source": "player",
+						"direct": true,
+					})
+				if not bool(ev.get("flyby", false)):
+					_handle_special_brick_impact(ev, true, events)
 			"brick_hit":
+				var hit_src_h: String = str(ev.get("hit_source", "player"))
 				var hit_scrap: float = _award_voxel_scrap(0.10, 1.0)
 				ev["scrap_add"] = hit_scrap
 				events.append(ev)
-				_handle_special_brick_impact(ev, false, events)
-			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate":
+				if hit_src_h == "player" and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
+					events.append({
+						"type": "called_shot_hit",
+						"cell": called_cell,
+						"pos": ev.get("pos", Vector3.ZERO),
+						"source": "player",
+						"direct": true,
+					})
+				if not bool(ev.get("flyby", false)):
+					_handle_special_brick_impact(ev, false, events)
+			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby":
 				events.append(ev)
 			"ball_missed":
 				var missed_b: VoxelTypes.BallState = _get_ball_by_id(int(ev.get("ball_id", 0)))
-				if missed_b != null and not missed_b.is_split_echo:
-					missed_b.recycle_timer = economy.cached_recycle_cd
-				# Incremental Loop: NO Game Over / NO lives lost! Gently trim Fever & seamlessly recycle!
+				if missed_b != null:
+					if not missed_b.missed_by_player:
+						missed_b.missed_by_player = true
+						_break_player_combo(events)
+					if not missed_b.is_split_echo:
+						missed_b.recycle_timer = economy.cached_recycle_cd
 				economy.rally_fever = maxf(1.0, economy.rally_fever * 0.80)
 				active_ball_count = _count_active_balls()
 				ev["remaining_balls"] = active_ball_count
 				ev["lives_left"] = lives
 				events.append(ev)
 				if active_ball_count <= 0 and economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) <= 0:
-					combo = 0
-					sweet_spot_streak = 0
-					meteor_active = false
+					_break_player_combo(events)
 					_reset_ball_for_serve()
 					phase = VoxelTypes.GamePhase.SERVE
 
@@ -777,18 +833,21 @@ func step(dt: float) -> Array[Dictionary]:
 	_step_golden_pinata(dt, events)
 	_step_relic_auto_refinery(dt, events)
 
-	# 7. Flush coalesced spatial craters (capped at 6/frame during 50-ball storms!)
-	if grid.has_method("has_queued_craters") and bool(grid.call("has_queued_craters")):
-		var flushed: Array[Dictionary] = grid.call("flush_craters", 6)
+	# 7. Flush coalesced spatial craters (capped at 6/frame during 50-ball storms)
+	if grid.has_queued_craters():
+		var flushed: Array[Dictionary] = grid.flush_craters(6)
 		for fev: Dictionary in flushed:
 			var f_cnt: int = maxi(4, int(fev.get("destroyed_count", 12)))
 			var fs: float = _award_voxel_scrap(float(f_cnt) * 0.45, 1.0)
 			fev["scrap_add"] = fs
 			events.append(fev)
 
-	# 8. Step elemental DoTs, Fire spread, Frost freeze timers, Regen crystals
+	# 8. Step elemental DoTs, Fire spread, Frost freeze timers, Regen crystals & Poison corrosion
 	var elem_events: Array[Dictionary] = elemental.tick(grid, dt)
 	_ingest_secondary_events(elem_events, events, true)
+	var poison_events: Array[Dictionary] = grid.step_poison_corrosion(dt)
+	if not poison_events.is_empty():
+		_ingest_secondary_events(poison_events, events, true)
 
 	# 9. Step staggered explosions & coalesced structural island collapse
 	if grid.has_pending_explosions():
@@ -796,15 +855,21 @@ func step(dt: float) -> Array[Dictionary]:
 		_ingest_explosion_events(exp_events, events, true)
 	_step_collapse_if_supported(dt, events, true)
 
-	# 10. Step drifting Elemental Orbs & Adversarial Turret firing / Hazard Orbs
+	# 10. Step drifting Elemental Orbs, Adversarial Turrets & Fly-By Lightning Hazard Zaps
 	_step_orbs(dt, events)
 	if phase == VoxelTypes.GamePhase.PLAYING:
 		_step_turrets_and_hazards(dt, events)
+		_step_lightning_flyby_hazards(events)
 
 	active_ball_count = _count_active_balls()
 
-	# 11. Strictly return-only 3D landing-zone projection (primary player ball) & stage clear check
+	# 11. Demolition Contracts tick observation -> eligibility retirement -> Stage Clear settlement
 	if phase == VoxelTypes.GamePhase.PLAYING:
+		_observe_tick_contracts(events)
+		contracts.on_tick_end_check_eligibility(
+			grid.get_turret_cells().size() > 0,
+			grid.is_called_shot_target_intact()
+		)
 		_update_intercept_prediction(events)
 		_check_stage_clear(events)
 	else:
@@ -849,6 +914,9 @@ func _step_ball_recycling(
 				b.active = true
 				b.is_split_echo = false
 				b.worker_shot = false
+				b.last_hit_source = "player"
+				b.missed_by_player = false
+				b.flyby_cooldown = 0.0
 				b.pos = sp
 				b.prev_pos = sp
 				b.speed = weapon.base_speed
@@ -885,6 +953,9 @@ func _launch_initial_cannon_volley() -> void:
 		b.is_split_echo = false
 		b.recycle_timer = 0.0
 		b.worker_shot = true
+		b.last_hit_source = "crew"
+		b.missed_by_player = false
+		b.flyby_cooldown = 0.0
 		b.pos = lp
 		b.prev_pos = lp
 		b.speed = tempo.outbound_base_speed
@@ -1067,8 +1138,23 @@ func _handle_special_brick_impact(
 	var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
 	if hit_elem != VoxelTypes.Element.NONE:
 		var overcharged: bool = bool(ev.get("overcharged", false))
-		var elem_evs: Array[Dictionary] = elemental.apply_element_hit(grid, cell, pos, hit_elem, overcharged)
-		_ingest_secondary_events(elem_evs, out_events, true)
+		if hit_elem == BalanceConfigScript.ELEM_POISON:
+			var p_rad: float = BalanceConfigScript.POISON_SPLASH_RADIUS * (1.25 if overcharged else 1.0)
+			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * economy.get_poison_dps_mult()
+			var p_cnt: int = grid.apply_poison_splash(
+				cell.x, cell.y, cell.z, p_rad, p_dps, BalanceConfigScript.POISON_BASE_DURATION
+			)
+			out_events.append({
+				"type": "poison_splash",
+				"pos": pos,
+				"cell": cell,
+				"radius": p_rad * grid.voxel_size,
+				"count": p_cnt,
+				"intensity": 1.35 if overcharged else 1.0,
+			})
+		else:
+			var elem_evs: Array[Dictionary] = elemental.apply_element_hit(grid, cell, pos, hit_elem, overcharged)
+			_ingest_secondary_events(elem_evs, out_events, true)
 		if striking_ball != null:
 			striking_ball.overcharged = false
 			if striking_ball.elem_charges > 0:
@@ -1101,6 +1187,9 @@ func _spawn_prism_ball(
 			b.forecourt_bounces = 0
 			b.overcharged = false
 			b.dmg_mult = source_ball.dmg_mult if source_ball != null else economy.cached_ball_dmg
+			b.last_hit_source = source_ball.last_hit_source if source_ball != null else "player"
+			b.missed_by_player = false
+			b.flyby_cooldown = 0.0
 			if source_ball != null:
 				b.element = source_ball.element
 				b.elem_charges = source_ball.elem_charges
@@ -1281,7 +1370,7 @@ func _step_turrets_and_hazards(dt: float, out_events: Array[Dictionary]) -> void
 		else:
 			if not player.state.dashing and h.pos.distance_squared_to(p_center) <= 0.85 * 0.85:
 				h.active = false
-				combo = 0
+				_break_player_combo(out_events)
 				economy.rally_fever = maxf(1.0, economy.rally_fever * 0.75)
 				out_events.append({
 					"type": "player_hazard_hit",
@@ -1322,6 +1411,13 @@ func _spawn_hazard_orb(cell: Vector3i, pos: Vector3, out_events: Array[Dictionar
 				"cell": cell,
 				"pos": pos,
 			})
+			var was_seen: bool = _turret_fired_seen
+			_turret_fired_seen = true
+			if not was_seen and (
+				contracts.status == ContractStateScript.STATUS_NONE
+				or (contracts.status == ContractStateScript.STATUS_OFFERED and not contracts.turret_contract_ever_offered)
+			):
+				_begin_stage_contracts(out_events)
 			return
 
 
@@ -1374,6 +1470,9 @@ func _reset_ball_for_serve() -> void:
 		b.echo_life = 0.0
 		b.recycle_timer = 0.0
 		b.worker_shot = false
+		b.last_hit_source = "none"
+		b.missed_by_player = false
+		b.flyby_cooldown = 0.0
 		b.reserved_for_player = false
 		b.split_gen = 0
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg)
@@ -1401,10 +1500,12 @@ func _clear_orbs_and_hazards() -> void:
 		h.life = 0.0
 
 
-func _register_brick_break_score(base_score: int) -> int:
-	combo += 1
-	max_combo = maxi(max_combo, combo)
-	var mult: float = 1.0 + minf(float(combo - 1), 20.0) * 0.15
+func _register_brick_break_score(base_score: int, is_player_source: bool = true) -> int:
+	if is_player_source:
+		combo += 1
+		max_combo = maxi(max_combo, combo)
+	var eff_combo: int = maxi(1, combo) if is_player_source else 1
+	var mult: float = 1.0 + minf(float(eff_combo - 1), 20.0) * 0.15
 	var awarded: int = int(roundf(float(base_score) * mult))
 	score += awarded
 	high_score = maxi(high_score, score)
@@ -1593,12 +1694,29 @@ func _ingest_secondary_events(
 			var scrap_g: float = 0.0
 			if award_score:
 				var pts: int = int(ev.get("score_add", ev.get("score", 100)))
-				awarded = _register_brick_break_score(pts)
+				var is_p_src: bool = str(ev.get("hit_source", "")) == "player"
+				awarded = _register_brick_break_score(pts, is_p_src)
 				scrap_g = _award_voxel_scrap(_base_voxel_scrap_for_event(ev), 1.0, "voxels")
 				_award_special_break_currencies(ev, out_events)
 			ev["combo"] = combo
 			ev["score_add"] = awarded
 			ev["scrap_add"] = scrap_g
+		elif et == "poison_corrode_break":
+			var p_awarded: int = 0
+			var p_scrap: float = 0.0
+			if award_score:
+				var p_pts: int = int(ev.get("score_add", 100))
+				p_awarded = _register_brick_break_score(p_pts, false)
+				p_scrap = _award_voxel_scrap(_base_voxel_scrap_for_event(ev), 1.0, "voxels")
+				_award_special_break_currencies(ev, out_events)
+			ev["combo"] = combo
+			ev["score_add"] = p_awarded
+			ev["scrap_add"] = p_scrap
+			var p_unlocks: Variant = ev.get("group_unlocks", [])
+			if p_unlocks is Array:
+				for gu: Variant in p_unlocks:
+					if gu is Dictionary:
+						out_events.append(gu as Dictionary)
 		elif et == "turret_frozen" and award_score:
 			_award_turret_freeze_essence(ev, out_events)
 		elif et == "reaction" and award_score:
@@ -1606,9 +1724,9 @@ func _ingest_secondary_events(
 			score += r_pts
 			high_score = maxi(high_score, score)
 			var r_name: String = str(ev.get("reaction", "")).to_upper()
-			var sc_mult: float = _get_superconduct_grid_mult() if (r_name == "OVERLOAD" or r_name == "SUPERCONDUCT") else 1.0
+			var sc_mult: float = _get_superconduct_grid_mult() if (r_name == "OVERLOAD" or r_name == "SUPERCONDUCT" or r_name == "ACID_ARC") else 1.0
 			ev["scrap_add"] = _award_voxel_scrap(12.0, economy.cached_reaction_scrap_mult * sc_mult, "reactions")
-			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if r_name == "OVERLOAD" else 4.0)
+			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if (r_name == "OVERLOAD" or r_name == "TOXIC_IGNITION" or r_name == "ACID_ARC" or r_name == "CRYO_BLIGHT") else 4.0)
 			var ess_r: float = economy.add_essence(base_ess, "reactions", 1.0)
 			if ess_r > 0.0:
 				ev["essence_add"] = ess_r
@@ -1802,6 +1920,12 @@ func _check_stage_clear(events: Array[Dictionary]) -> void:
 	var has_turbo_adv: bool = economy.has_turbo_advance()
 	var clear_base_scrap: float = (40.0 * float(stage_number) + float(crumbled.size()) * 0.12) * (1.15 if has_turbo_adv else 1.0)
 	var clear_scrap: float = _award_voxel_scrap(clear_base_scrap, 1.5, "stage_clear")
+	var contract_settle: Dictionary = contracts.settle_on_stage_clear(clear_scrap)
+	var contract_bonus_scrap: float = 0.0
+	if bool(contract_settle.get("settled", false)):
+		contract_bonus_scrap = float(contract_settle.get("bonus_scrap", 0.0))
+		if contract_bonus_scrap > 0.0:
+			economy.add_contract_bonus_scrap(contract_bonus_scrap)
 	var clear_res: Dictionary = economy.record_stage_clear(stage_number, plot_tier)
 	var shards_awarded: int = int(clear_res.get("shards_gained", 0))
 	var relics_awarded: int = int(clear_res.get("relics_gained", 0))
@@ -1850,6 +1974,24 @@ func _check_stage_clear(events: Array[Dictionary]) -> void:
 			"source": "first_clear" if bool(clear_res.get("is_first_post_asc_clear", false)) else "stage_clear",
 			"first_clear": bool(clear_res.get("is_first_post_asc_clear", false)),
 		})
+	if bool(contract_settle.get("settled", false)):
+		var settled_cid: String = str(contract_settle.get("contract_id", ""))
+		var cdef: Dictionary = ContractStateScript.CONTRACT_DEFS.get(settled_cid, {})
+		events.append({
+			"type": "contract_settled",
+			"contract_id": settled_cid,
+			"title": str(cdef.get("title", "Contract")),
+			"bonus_scrap": contract_bonus_scrap,
+			"attempt_id": str(contract_settle.get("attempt_id", "")),
+		})
+		if contract_bonus_scrap > 0.0:
+			events.append({
+				"type": "currency_gain",
+				"currency": "scrap",
+				"amount": contract_bonus_scrap,
+				"pos": pop_base + Vector3(0.0, 1.35, 0.0),
+				"source": "contracts",
+			})
 	_append_unlock_events(before_u, clear_res.get("unlocked_events", []), events)
 
 	# Seamless Auto-Advance / Expanding Plot Avalanche (Turbo Stage Advance cuts delay by 60%)
@@ -1864,6 +2006,328 @@ func _get_superconduct_grid_mult() -> float:
 	if economy == null:
 		return 1.0
 	return economy.get_superconduct_grid_mult()
+
+
+# --- Milestone 3: Echo Clone, Element Selector, Strict Combo & Demolition Contracts ---
+
+func request_echo_clone() -> bool:
+	return deploy_echo_clone()
+
+
+func deploy_echo_clone(world_pos: Vector3 = Vector3.INF) -> bool:
+	if economy == null:
+		return false
+	if phase != VoxelTypes.GamePhase.PLAYING and phase != VoxelTypes.GamePhase.SERVE and phase != VoxelTypes.GamePhase.EXPANDING:
+		return false
+	var ep: Dictionary = economy.get_echo_clone_params()
+	if not bool(ep.get("unlocked", false)):
+		return false
+	if echo_clone_cooldown > 0.0:
+		return false
+
+	var max_c: int = mini(3, maxi(1, int(ep.get("max_clones", 1))))
+	var dur: float = maxf(1.0, float(ep.get("duration", 4.5)))
+	var cd: float = maxf(0.5, float(ep.get("cooldown", 7.5)))
+	var pwr: float = maxf(0.5, float(ep.get("power_mult", 0.85)))
+
+	var pspec: VoxelTypes.PlotTierSpec = VoxelTypes.PlotTierSpec.for_tier(plot_tier)
+	var base_p: Vector3 = world_pos if world_pos.is_finite() else player.state.pos
+	var spawn_p := Vector3(
+		clampf(base_p.x, pspec.player_min_x, pspec.player_max_x),
+		VoxelTypes.APRON_GROUND_Y,
+		clampf(base_p.z, pspec.player_min_z, pspec.player_max_z)
+	)
+
+	var slot_idx: int = -1
+	var lowest_ttl: float = INF
+	for i: int in range(max_c):
+		var c: Dictionary = _echo_clones[i]
+		if not bool(c["active"]):
+			slot_idx = i
+			break
+		if float(c["ttl"]) < lowest_ttl:
+			lowest_ttl = float(c["ttl"])
+			slot_idx = i
+	if slot_idx < 0:
+		slot_idx = 0
+
+	var target_c: Dictionary = _echo_clones[slot_idx]
+	target_c["active"] = true
+	target_c["pos"] = spawn_p
+	target_c["aim_yaw"] = player.state.aim_yaw
+	target_c["ttl"] = dur
+	target_c["max_ttl"] = dur
+	target_c["swing_timer"] = 0.0
+	target_c["power_mult"] = pwr
+
+	echo_clone_cooldown = cd
+	active_echo_clone_count = _count_active_echo_clones()
+	_pending_events.append({
+		"type": "echo_clone_deployed",
+		"clone_id": slot_idx,
+		"pos": spawn_p,
+		"duration": dur,
+		"active_count": active_echo_clone_count,
+	})
+	return true
+
+
+func get_echo_clone_state() -> Dictionary:
+	var ep: Dictionary = economy.get_echo_clone_params() if economy != null else BalanceConfigScript.get_echo_clone_rank(0)
+	var clones_out: Array[Dictionary] = []
+	for c: Dictionary in _echo_clones:
+		clones_out.append({
+			"id": int(c["id"]),
+			"active": bool(c["active"]),
+			"pos": c["pos"],
+			"aim_yaw": float(c["aim_yaw"]),
+			"ttl": float(c["ttl"]),
+			"max_ttl": float(c["max_ttl"]),
+			"swing_timer": float(c["swing_timer"]),
+		})
+	return {
+		"unlocked": bool(ep.get("unlocked", false)),
+		"rank": int(ep.get("rank", 0)),
+		"max_clones": int(ep.get("max_clones", 0)),
+		"active_count": active_echo_clone_count,
+		"cooldown": echo_clone_cooldown,
+		"max_cooldown": float(ep.get("cooldown", 7.5)),
+		"clones": clones_out,
+	}
+
+
+func request_select_element(elem_id: int) -> bool:
+	if economy == null:
+		return false
+	if elem_id == BalanceConfigScript.ELEM_NONE:
+		player.state.bat_element = VoxelTypes.Element.NONE
+		player.state.bat_elem_swings = 0
+		return true
+	if elem_id == BalanceConfigScript.ELEM_POISON:
+		if not economy.is_poison_unlocked():
+			return false
+	elif elem_id < BalanceConfigScript.ELEM_FIRE or elem_id > BalanceConfigScript.ELEM_LIGHTNING:
+		return false
+
+	player.state.bat_element = elem_id
+	player.state.bat_elem_swings = 4 + economy.cached_elem_bat_charge_bonus
+	_pending_events.append({
+		"type": "orb_caught",
+		"element": elem_id,
+		"pos": player.state.pos + Vector3(0.0, 1.35, 0.0),
+		"manual": true,
+	})
+	return true
+
+
+func accept_contract(contract_id: String = "") -> bool:
+	if contracts == null:
+		return false
+	var ok: bool = contracts.accept_offer(contract_id)
+	if ok:
+		_pending_events.append({
+			"type": "contract_accepted",
+			"contract_id": contracts.active_contract_id,
+		})
+	return ok
+
+
+func skip_contract() -> void:
+	if contracts != null:
+		contracts.skip_offers()
+
+
+func _init_echo_clone_pool() -> void:
+	_echo_clones.clear()
+	for i: int in range(3):
+		_echo_clones.append({
+			"id": i,
+			"active": false,
+			"pos": Vector3.ZERO,
+			"aim_yaw": 0.0,
+			"ttl": 0.0,
+			"max_ttl": 4.5,
+			"swing_timer": 0.0,
+			"power_mult": 0.85,
+		})
+	active_echo_clone_count = 0
+	echo_clone_cooldown = 0.0
+
+
+func _clear_echo_clones() -> void:
+	for c: Dictionary in _echo_clones:
+		c["active"] = false
+		c["ttl"] = 0.0
+		c["swing_timer"] = 0.0
+	active_echo_clone_count = 0
+	echo_clone_cooldown = 0.0
+
+
+func _count_active_echo_clones() -> int:
+	var n: int = 0
+	for c: Dictionary in _echo_clones:
+		if bool(c["active"]):
+			n += 1
+	return n
+
+
+func _step_echo_clones(
+	dt: float,
+	core_positions: Array[Vector3],
+	out_events: Array[Dictionary]
+) -> void:
+	if echo_clone_cooldown > 0.0:
+		echo_clone_cooldown = maxf(0.0, echo_clone_cooldown - dt)
+	var live_cnt: int = 0
+	var cmin_z: float = _court_min().z
+	for c: Dictionary in _echo_clones:
+		if not bool(c["active"]):
+			continue
+		var rem_ttl: float = float(c["ttl"]) - dt
+		if rem_ttl <= 0.0:
+			c["active"] = false
+			c["ttl"] = 0.0
+			c["swing_timer"] = 0.0
+			continue
+		c["ttl"] = rem_ttl
+		live_cnt += 1
+		var sw_t: float = maxf(0.0, float(c["swing_timer"]) - dt)
+		c["swing_timer"] = sw_t
+		if sw_t > 0.0:
+			continue
+
+		var cpos: Vector3 = c["pos"]
+		for b: VoxelTypes.BallState in balls:
+			if not b.active or b.vel.z <= 0.5:
+				continue
+			var dx: float = b.pos.x - cpos.x
+			var dz: float = b.pos.z - (cpos.z - 0.55)
+			var dy: float = absf(b.pos.y - (cpos.y + 1.2))
+			if dx * dx + dz * dz <= 2.4 * 2.4 and dy <= 2.5:
+				var aim_t: Vector3 = core_positions[int(c["id"]) % core_positions.size()] if not core_positions.is_empty() else Vector3(cpos.x * 0.4, 5.0, cmin_z + 10.0)
+				var dir: Vector3 = (aim_t - b.pos).normalized()
+				if dir.z > -0.35:
+					dir = Vector3(dir.x, dir.y, -0.55).normalized()
+				var out_spd: float = minf(tempo.outbound_max_speed, tempo.outbound_base_speed * 1.08)
+				b.worker_shot = false
+				b.last_hit_source = "clone"
+				b.missed_by_player = false
+				b.flyby_cooldown = 0.0
+				b.reserved_for_player = false
+				b.forecourt_bounces = 0
+				b.split_gen = 0
+				b.return_gravity = tempo.return_gravity
+				b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * float(c["power_mult"]))
+				b.speed = out_spd
+				b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_spd, out_spd)
+				b.pos.z = minf(b.pos.z, cpos.z - 0.65)
+				c["swing_timer"] = 0.24
+				c["aim_yaw"] = clampf(atan2(-dir.x, -dir.z), -0.75, 0.75)
+				out_events.append({
+					"type": "echo_clone_swing",
+					"clone_id": int(c["id"]),
+					"pos": b.pos,
+					"dir": dir,
+					"ball_id": b.id,
+				})
+				break
+	active_echo_clone_count = live_cnt
+
+
+func _break_player_combo(out_events: Array[Dictionary]) -> void:
+	if combo > 0:
+		var prev: int = combo
+		combo = 0
+		sweet_spot_streak = 0
+		meteor_active = false
+		out_events.append({
+			"type": "combo_break",
+			"prev_combo": prev,
+		})
+	else:
+		sweet_spot_streak = 0
+		meteor_active = false
+
+
+func _check_player_ball_misses(out_events: Array[Dictionary]) -> void:
+	var pspec: VoxelTypes.PlotTierSpec = VoxelTypes.PlotTierSpec.for_tier(plot_tier)
+	var miss_z: float = minf(player.state.pos.z + WorkerSimScript.DIVE_SAVE_Z_OFFSET, pspec.player_max_z + 0.35)
+	for b: VoxelTypes.BallState in balls:
+		if not b.active or b.vel.z <= 0.5 or b.missed_by_player:
+			continue
+		if b.pos.z > miss_z:
+			b.missed_by_player = true
+			_break_player_combo(out_events)
+
+
+func _step_lightning_flyby_hazards(out_events: Array[Dictionary]) -> void:
+	var rad_sq: float = BalanceConfigScript.LIGHTNING_FLYBY_RADIUS * BalanceConfigScript.LIGHTNING_FLYBY_RADIUS
+	for b: VoxelTypes.BallState in balls:
+		if not b.active or b.element != BalanceConfigScript.ELEM_LIGHTNING:
+			continue
+		for h: VoxelTypes.HazardOrbState in hazards:
+			if not h.active or h.parried:
+				continue
+			if b.pos.distance_squared_to(h.pos) <= rad_sq:
+				h.active = false
+				out_events.append({
+					"type": "lightning_flyby",
+					"from": b.pos,
+					"to": h.pos,
+					"cell": grid.world_to_cell(h.pos),
+					"ball_id": b.id,
+					"intensity": 1.25,
+					"hazard_zapped": true,
+				})
+				out_events.append({
+					"type": "hazard_impact",
+					"pos": h.pos,
+					"parried": false,
+				})
+
+
+func _begin_stage_contracts(target_events: Variant = null) -> void:
+	if contracts == null or economy == null:
+		return
+	contracts.configure_flags(economy.contracts_enabled, economy.hide_contract_offers)
+	var s_seed: int = stage_meta.seed if stage_meta != null else (1001 + stage_number)
+	var ctx: Dictionary = {
+		"has_live_turret": grid.get_turret_cells().size() > 0,
+		"turret_fired_seen": _turret_fired_seen,
+		"has_parry": true,
+		"fire_unlocked": true,
+		"frost_unlocked": true,
+		"called_shot_target": grid.get_called_shot_target(),
+	}
+	contracts.begin_stage_attempt(stage_number - 1, s_seed, ctx)
+	if contracts.status == ContractStateScript.STATUS_OFFERED:
+		var ev: Dictionary = {
+			"type": "contract_offered",
+			"offers": contracts.offers.duplicate(true),
+		}
+		if target_events is Array:
+			(target_events as Array).append(ev)
+		else:
+			_pending_events.append(ev)
+
+
+func _observe_tick_contracts(events: Array[Dictionary]) -> void:
+	if contracts == null or contracts.status != ContractStateScript.STATUS_ACCEPTED:
+		return
+	var n_ev: int = events.size()
+	for i: int in range(n_ev):
+		var res: Dictionary = contracts.observe_event(events[i])
+		if bool(res.get("changed", false)):
+			var done_now: bool = bool(res.get("completed", false))
+			events.append({
+				"type": "contract_completed" if done_now else "contract_progress",
+				"contract_id": str(res.get("contract_id", "")),
+				"progress": int(res.get("progress", 0)),
+				"goal": int(res.get("goal", 1)),
+				"completed": done_now,
+			})
+			if done_now:
+				break
 
 
 func _apply_plot_tier_to_grid(tier_idx: int) -> void:

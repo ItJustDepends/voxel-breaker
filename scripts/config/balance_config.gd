@@ -20,7 +20,7 @@ const GRID_W: int = 64
 const GRID_H: int = 40
 const GRID_D: int = 96
 const MAX_GRID_W: int = 96
-const MAX_GRID_H: int = 48
+const MAX_GRID_H: int = 64
 const MAX_GRID_D: int = 128
 const GRID_VOXEL_SIZE: float = 0.46875
 const GRID_ORIGIN: Vector3 = Vector3(-15.0, 0.0, -48.0)
@@ -31,9 +31,9 @@ const CHUNKS_Y: int = 3
 const CHUNKS_Z: int = 6
 const TOTAL_CHUNKS: int = 72
 const MAX_CHUNKS_X: int = 6
-const MAX_CHUNKS_Y: int = 3
+const MAX_CHUNKS_Y: int = 4
 const MAX_CHUNKS_Z: int = 8
-const MAX_TOTAL_CHUNKS: int = 144
+const MAX_TOTAL_CHUNKS: int = 192
 
 const APRON_GROUND_Y: float = 0.9375
 const PLAYER_SPAWN_POS: Vector3 = Vector3(0.0, 0.9375, 3.0)
@@ -56,13 +56,13 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"tier": 0,
 		"name": "Timber Mill & Stone Compound",
 		"grid_w": 64,
-		"grid_h": 32,
+		"grid_h": 48,
 		"grid_d": 80,
 		"active_min_cell": Vector3i(16, 0, 48),
-		"active_max_cell": Vector3i(80, 32, 128),
+		"active_max_cell": Vector3i(80, 48, 128),
 		"origin": Vector3(-15.0, 0.0, -40.5),
 		"court_min": Vector3(-15.0, 0.0, -40.5),
-		"court_max": Vector3(15.0, 19.0, 10.0),
+		"court_max": Vector3(15.0, 24.0, 10.0),
 		"half_w": 15.0,
 		"player_min_x": -13.8,
 		"player_max_x": 13.8,
@@ -98,13 +98,13 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"tier": 2,
 		"name": "Grand Citadel Stronghold",
 		"grid_w": 96,
-		"grid_h": 48,
+		"grid_h": 64,
 		"grid_d": 112,
 		"active_min_cell": Vector3i(0, 0, 16),
-		"active_max_cell": Vector3i(96, 48, 128),
+		"active_max_cell": Vector3i(96, 64, 128),
 		"origin": Vector3(-22.5, 0.0, -55.5),
 		"court_min": Vector3(-22.5, 0.0, -55.5),
-		"court_max": Vector3(22.5, 25.0, 11.0),
+		"court_max": Vector3(22.5, 32.0, 11.0),
 		"half_w": 22.5,
 		"player_min_x": -18.0,
 		"player_max_x": 18.0,
@@ -119,13 +119,13 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"tier": 3,
 		"name": "Colossal Voxel Megacomplex",
 		"grid_w": 96,
-		"grid_h": 48,
+		"grid_h": 64,
 		"grid_d": 128,
 		"active_min_cell": Vector3i(0, 0, 0),
-		"active_max_cell": Vector3i(96, 48, 128),
+		"active_max_cell": Vector3i(96, 64, 128),
 		"origin": Vector3(-22.5, 0.0, -63.0),
 		"court_min": Vector3(-22.5, 0.0, -63.0),
-		"court_max": Vector3(22.5, 26.0, 11.5),
+		"court_max": Vector3(22.5, 32.0, 11.5),
 		"half_w": 22.5,
 		"player_min_x": -18.5,
 		"player_max_x": 18.5,
@@ -332,6 +332,52 @@ const MAX_CRATERS_PER_FRAME: int = 6
 const FALLING_BODY_VOXEL_THRESHOLD: int = 36
 
 # =============================================================================
+# 10. MILESTONE 3: ELEMENTS, POISON, FLY-BY LIGHTNING, ECHO CLONE & CONTRACTS
+# =============================================================================
+const ELEM_NONE: int = 0
+const ELEM_FIRE: int = 1
+const ELEM_FROST: int = 2
+const ELEM_LIGHTNING: int = 3
+const ELEM_POISON: int = 4
+const ELEM_STATUS_POISONED: int = 4
+
+# In-flight Lightning Fly-By Shock (Rust ball_physics.rs HIT_LIGHTNING_FLYBY = 6)
+const HIT_LIGHTNING_FLYBY: int = 6
+const LIGHTNING_FLYBY_RADIUS: float = 1.85
+const LIGHTNING_FLYBY_COOLDOWN: float = 0.09
+const LIGHTNING_FLYBY_TRAVEL_DIST: float = 3.5
+const LIGHTNING_FLYBY_DAMAGE: int = 1
+
+# Poison Corrosion DoT & Cross-Element Reaction Tuning
+const POISON_SPLASH_RADIUS: float = 2.6
+const POISON_BASE_DPS: float = 2.4
+const POISON_BASE_DURATION: float = 5.5
+const POISON_DPS_PER_RANK: float = 0.35
+const POISON_SPREAD_CHANCE: float = 0.22
+const REACTION_TOXIC_IGNITION_RADIUS: float = 3.2
+const REACTION_TOXIC_IGNITION_POWER: float = 10.5
+const REACTION_ACID_ARC_JUMPS: int = 5
+const REACTION_CRYO_BLIGHT_DMG_MULT: float = 2.5
+
+# Echo Clone Rank Table (upg_echo_clone ranks 0..5)
+const ECHO_CLONE_RANKS: Array[Dictionary] = [
+	{"unlocked": false, "rank": 0, "max_clones": 0, "duration": 0.0, "cooldown": 7.5, "power_mult": 0.0},
+	{"unlocked": true, "rank": 1, "max_clones": 1, "duration": 4.5, "cooldown": 7.5, "power_mult": 0.85},
+	{"unlocked": true, "rank": 2, "max_clones": 1, "duration": 5.6, "cooldown": 6.2, "power_mult": 0.98},
+	{"unlocked": true, "rank": 3, "max_clones": 2, "duration": 6.8, "cooldown": 5.0, "power_mult": 1.10},
+	{"unlocked": true, "rank": 4, "max_clones": 2, "duration": 7.9, "cooldown": 4.0, "power_mult": 1.22},
+	{"unlocked": true, "rank": 5, "max_clones": 3, "duration": 9.0, "cooldown": 3.0, "power_mult": 1.35},
+]
+
+# Demolition Contracts & Back-Line Helper Offset
+const CONTRACT_BONUS_RATE: float = 0.10
+const CONTRACT_MAX_OFFERS: int = 2
+const CONTRACT_ID_RETURN_TO_SENDER: String = "return_to_sender"
+const CONTRACT_ID_THERMAL_SHOCK: String = "thermal_shock"
+const CONTRACT_ID_CALLED_SHOT: String = "called_shot"
+const BACKLINE_HELPER_Z_OFFSET: float = 1.6
+
+# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 
@@ -427,3 +473,11 @@ static func offline_efficiency(foreman_lv: int) -> float:
 static func get_tempo_preset(preset: int) -> Dictionary:
 	var clamped: int = clampi(preset, VoxelTypes.TempoPreset.FAST, VoxelTypes.TempoPreset.DELIBERATE)
 	return TEMPO_PRESETS[clamped]
+
+
+static func get_echo_clone_rank(rank: int) -> Dictionary:
+	return ECHO_CLONE_RANKS[clampi(rank, 0, ECHO_CLONE_RANKS.size() - 1)].duplicate()
+
+
+static func poison_dps_multiplier(corrosion_rank: int) -> float:
+	return 1.0 + POISON_DPS_PER_RANK * float(maxi(0, corrosion_rank))

@@ -19,6 +19,8 @@ const EXPLOSION_CHAIN_DELAY: float = BalanceConfigScript.EXPLOSION_CHAIN_DELAY
 const COLLAPSE_CHECK_INTERVAL: float = BalanceConfigScript.COLLAPSE_CHECK_INTERVAL
 const MAX_CRATERS_PER_FRAME: int = BalanceConfigScript.MAX_CRATERS_PER_FRAME
 const FALLING_BODY_VOXEL_THRESHOLD: int = BalanceConfigScript.FALLING_BODY_VOXEL_THRESHOLD
+const ELEM_POISON: int = BalanceConfigScript.ELEM_POISON
+const ELEM_STATUS_POISONED: int = BalanceConfigScript.ELEM_STATUS_POISONED
 
 var _crater_seed_counter: int = 1001
 
@@ -45,6 +47,14 @@ var _q_crater_pow: PackedFloat32Array = PackedFloat32Array()
 var _q_crater_elem: PackedByteArray = PackedByteArray()
 var _q_crater_seed: PackedInt32Array = PackedInt32Array()
 
+# Compact O(K) Poison Corrosion DoT pool (zero full-grid scans at 120 Hz)
+var _poison_indices: PackedInt32Array = PackedInt32Array()
+var _poison_dps: PackedFloat32Array = PackedFloat32Array()
+var _poison_timer: PackedFloat32Array = PackedFloat32Array()
+var _poison_accum: PackedFloat32Array = PackedFloat32Array()
+var _poison_slot: Dictionary = {} # flat idx -> slot idx
+var _poison_pending_reactions: Array[Dictionary] = []
+
 
 func clear() -> void:
 	_exp_x.clear()
@@ -64,6 +74,8 @@ func clear() -> void:
 	_q_crater_pow.clear()
 	_q_crater_elem.clear()
 	_q_crater_seed.clear()
+
+	_clear_poison_pool()
 
 
 func has_pending_explosions() -> bool:
@@ -249,9 +261,30 @@ func apply_ball_impact(
 	element: int = VoxelTypes.Element.NONE,
 	overcharged: bool = false
 ) -> Dictionary:
-	var primary: Dictionary = damage_cell(grid, cell, dmg, force_break, EXPLOSION_INITIAL_DELAY, element)
+	var was_poisoned: bool = (
+		(element == VoxelTypes.Element.FIRE or element == VoxelTypes.Element.FROST or element == VoxelTypes.Element.LIGHTNING)
+		and is_cell_poisoned(grid, cell.x, cell.y, cell.z)
+	)
+	var eff_dmg: int = dmg
+	if was_poisoned and element == VoxelTypes.Element.FROST:
+		eff_dmg = maxi(dmg + 1, int(ceil(float(maxi(1, dmg)) * BalanceConfigScript.REACTION_CRYO_BLIGHT_DMG_MULT)))
+
+	var primary: Dictionary = damage_cell(grid, cell, eff_dmg, force_break, EXPLOSION_INITIAL_DELAY, element)
 	if not bool(primary.get("hit", false)):
 		return primary
+
+	if was_poisoned:
+		var flat_i: int = grid.idx(cell.x, cell.y, cell.z)
+		_remove_poison_by_idx(flat_i)
+		if grid.materials[flat_i] != 0:
+			grid.set_elem_status(cell.x, cell.y, cell.z, VoxelTypes.ElemStatus.NONE, 0.0)
+		var rname: String = (
+			"TOXIC_IGNITION" if element == VoxelTypes.Element.FIRE
+			else ("ACID_ARC" if element == VoxelTypes.Element.LIGHTNING else "CRYO_BLIGHT")
+		)
+		var poison_rx: Dictionary = _queue_poison_reaction(grid, cell, rname, element)
+		primary["poison_reaction"] = poison_rx
+		primary["score"] = int(primary.get("score", 0)) + int(poison_rx.get("score_add", 0))
 
 	# Carve a tactile micro-voxel impact chip around the struck voxel so every ball hit
 	# visibly bites into the masonry/earth rather than deleting 1 tiny speck.
@@ -794,6 +827,7 @@ func crumble_all_remaining(grid: VoxelGrid) -> Array[Dictionary]:
 	_exp_element.clear()
 	_support_seeds.clear()
 	_collapse_pending = false
+	_clear_poison_pool()
 
 	if grid.solid_count <= 0:
 		grid.remaining_cores = 0
@@ -837,6 +871,323 @@ func crumble_all_remaining(grid: VoxelGrid) -> Array[Dictionary]:
 
 	grid._finalize_crumble_clear()
 	return crumbled
+
+
+# --- Poison Corrosion & Cross-Element Reaction Pipeline ---
+
+func get_active_poison_count() -> int:
+	return _poison_indices.size()
+
+
+func is_cell_poisoned(grid: VoxelGrid, cx: int, cy: int, cz: int) -> bool:
+	if not grid.in_bounds(cx, cy, cz):
+		return false
+	var i: int = grid.idx(cx, cy, cz)
+	return _poison_slot.has(i) and grid.materials[i] != 0 and grid.elem_status[i] == ELEM_STATUS_POISONED
+
+
+func apply_poison_splash(
+	grid: VoxelGrid,
+	cx: int,
+	cy: int,
+	cz: int,
+	radius: float,
+	dps: float,
+	duration: float
+) -> int:
+	if radius <= 0.0 or dps <= 0.0 or duration <= 0.0:
+		return 0
+	var r_ceil: int = int(ceil(radius))
+	var r_sq: float = radius * radius
+	var min_x: int = maxi(0, cx - r_ceil)
+	var max_x: int = mini(grid.width - 1, cx + r_ceil)
+	var min_y: int = maxi(0, cy - r_ceil)
+	var max_y: int = mini(grid.height - 1, cy + r_ceil)
+	var min_z: int = maxi(0, cz - r_ceil)
+	var max_z: int = mini(grid.depth - 1, cz + r_ceil)
+	if min_x > max_x or min_y > max_y or min_z > max_z:
+		return 0
+
+	var mat_kinds: PackedByteArray = VoxelPalettes._mat_kind
+	var w: int = grid.width
+	var slice: int = grid._slice_stride
+	var applied: int = 0
+	var reaction_triggered: bool = false
+
+	for z: int in range(min_z, max_z + 1):
+		var dz: float = float(z - cz)
+		var dz_sq: float = dz * dz
+		var z_off: int = z * slice
+		for y: int in range(min_y, max_y + 1):
+			var dy: float = float(y - cy)
+			var dyz_sq: float = dz_sq + dy * dy
+			if dyz_sq > r_sq:
+				continue
+			var row_off: int = z_off + y * w
+			for x: int in range(min_x, max_x + 1):
+				var dx: float = float(x - cx)
+				if dyz_sq + dx * dx > r_sq:
+					continue
+				var i: int = row_off + x
+				var mat_id: int = grid.materials[i]
+				if mat_id == 0:
+					continue
+				if (grid.flags[i] & VoxelTypes.FLAG_SHIELDED) != 0:
+					continue
+				var kind: int = mat_kinds[mat_id]
+				if not VoxelGrid._is_kind_destructible(kind):
+					continue
+
+				# Check for cross-element reaction with pre-existing Fire/Frost/Lightning status
+				if not reaction_triggered:
+					var existing_st: int = grid.elem_status[i]
+					if existing_st == VoxelTypes.ElemStatus.BURNING:
+						reaction_triggered = true
+						_queue_poison_reaction(grid, Vector3i(x, y, z), "TOXIC_IGNITION", VoxelTypes.Element.FIRE)
+					elif existing_st == VoxelTypes.ElemStatus.SHOCKED:
+						reaction_triggered = true
+						_queue_poison_reaction(grid, Vector3i(x, y, z), "ACID_ARC", VoxelTypes.Element.LIGHTNING)
+					elif existing_st == VoxelTypes.ElemStatus.FROZEN:
+						reaction_triggered = true
+						_queue_poison_reaction(grid, Vector3i(x, y, z), "CRYO_BLIGHT", VoxelTypes.Element.FROST)
+
+				if grid.materials[i] == 0:
+					continue
+
+				_register_poison_cell(grid, i, x, y, z, dps, duration)
+				applied += 1
+
+	return applied
+
+
+func trigger_poison_cross_reaction(
+	grid: VoxelGrid,
+	cell: Vector3i,
+	incoming_element: int
+) -> Dictionary:
+	if not is_cell_poisoned(grid, cell.x, cell.y, cell.z):
+		return {}
+	var reaction_name: String = ""
+	if incoming_element == VoxelTypes.Element.FIRE:
+		reaction_name = "TOXIC_IGNITION"
+	elif incoming_element == VoxelTypes.Element.LIGHTNING:
+		reaction_name = "ACID_ARC"
+	elif incoming_element == VoxelTypes.Element.FROST:
+		reaction_name = "CRYO_BLIGHT"
+	else:
+		return {}
+	var flat_i: int = grid.idx(cell.x, cell.y, cell.z)
+	_remove_poison_by_idx(flat_i)
+	grid.set_elem_status(cell.x, cell.y, cell.z, VoxelTypes.ElemStatus.NONE, 0.0)
+	return _queue_poison_reaction(grid, cell, reaction_name, incoming_element)
+
+
+func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
+	var events: Array[Dictionary] = []
+	if not _poison_pending_reactions.is_empty():
+		for rev: Dictionary in _poison_pending_reactions:
+			rev["active_poison_count"] = _poison_indices.size()
+			events.append(rev)
+		_poison_pending_reactions.clear()
+
+	if dt <= 0.0 or _poison_indices.is_empty():
+		return events
+
+	var w: int = grid.width
+	var h: int = grid.height
+	var d: int = grid.depth
+	var slice: int = grid._slice_stride
+	var mat_kinds: PackedByteArray = VoxelPalettes._mat_kind
+	var spread_queue_x := PackedInt32Array()
+	var spread_queue_y := PackedInt32Array()
+	var spread_queue_z := PackedInt32Array()
+	var spread_queue_dps := PackedFloat32Array()
+	var spread_queue_dur := PackedFloat32Array()
+
+	var slot: int = _poison_indices.size() - 1
+	while slot >= 0:
+		var ci: int = _poison_indices[slot]
+		if ci < 0 or ci >= grid.materials.size() or grid.materials[ci] == 0 or grid.elem_status[ci] != ELEM_STATUS_POISONED:
+			_swap_remove_poison_slot(slot)
+			slot -= 1
+			continue
+
+		var rem_t: float = _poison_timer[slot] - dt
+		var dps_val: float = _poison_dps[slot]
+		var acc: float = _poison_accum[slot] + dps_val * dt
+		var z: int = ci / slice
+		var rem: int = ci - z * slice
+		var y: int = rem / w
+		var x: int = rem - y * w
+
+		if acc >= 1.0:
+			var dmg_int: int = int(floor(acc))
+			acc -= float(dmg_int)
+			_poison_accum[slot] = acc
+			var res: Dictionary = damage_cell(grid, Vector3i(x, y, z), dmg_int, false, EXPLOSION_INITIAL_DELAY, ELEM_POISON)
+			if bool(res.get("broken", false)):
+				_swap_remove_poison_slot(slot)
+				events.append({
+					"type": "poison_corrode_break",
+					"cell": Vector3i(x, y, z),
+					"pos": res["pos"],
+					"mat_id": res["mat_id"],
+					"color": res["color"],
+					"kind": res["kind"],
+					"audio_mat": res["audio_mat"],
+					"score_add": int(res.get("score", 0)),
+					"group_unlocks": res.get("group_unlocks", []),
+					"active_poison_count": _poison_indices.size(),
+				})
+				if rem_t > 0.6 and (float(_next_seed() & 0xFFFF) / 65535.0) < BalanceConfigScript.POISON_SPREAD_CHANCE:
+					for dir: Vector3i in VoxelGrid.CARDINAL_DIRS:
+						var nx: int = x + dir.x
+						var ny: int = y + dir.y
+						var nz: int = z + dir.z
+						if nx >= 0 and nx < w and ny >= 0 and ny < h and nz >= 0 and nz < d:
+							var ni: int = nx + w * ny + slice * nz
+							var nmat: int = grid.materials[ni]
+							if nmat != 0 and not _poison_slot.has(ni) and VoxelGrid._is_kind_destructible(mat_kinds[nmat]):
+								spread_queue_x.append(nx)
+								spread_queue_y.append(ny)
+								spread_queue_z.append(nz)
+								spread_queue_dps.append(dps_val * 0.75)
+								spread_queue_dur.append(rem_t * 0.65)
+								break
+				slot -= 1
+				continue
+		else:
+			_poison_accum[slot] = acc
+
+		if rem_t <= 0.0:
+			grid.set_elem_status(x, y, z, VoxelTypes.ElemStatus.NONE, 0.0)
+			_swap_remove_poison_slot(slot)
+		else:
+			_poison_timer[slot] = rem_t
+
+		slot -= 1
+
+	for sk: int in range(spread_queue_x.size()):
+		var sx: int = spread_queue_x[sk]
+		var sy: int = spread_queue_y[sk]
+		var sz: int = spread_queue_z[sk]
+		var si: int = sx + w * sy + slice * sz
+		if grid.materials[si] != 0:
+			_register_poison_cell(grid, si, sx, sy, sz, spread_queue_dps[sk], spread_queue_dur[sk])
+
+	return events
+
+
+func _clear_poison_pool() -> void:
+	_poison_indices.clear()
+	_poison_dps.clear()
+	_poison_timer.clear()
+	_poison_accum.clear()
+	_poison_slot.clear()
+	_poison_pending_reactions.clear()
+
+
+func _register_poison_cell(
+	grid: VoxelGrid,
+	flat_i: int,
+	x: int,
+	y: int,
+	z: int,
+	dps: float,
+	duration: float
+) -> void:
+	grid.set_elem_status(x, y, z, ELEM_STATUS_POISONED, duration)
+	if _poison_slot.has(flat_i):
+		var slot: int = int(_poison_slot[flat_i])
+		_poison_dps[slot] = maxf(_poison_dps[slot], dps)
+		_poison_timer[slot] = maxf(_poison_timer[slot], duration)
+	else:
+		var slot: int = _poison_indices.size()
+		_poison_indices.append(flat_i)
+		_poison_dps.append(dps)
+		_poison_timer.append(duration)
+		_poison_accum.append(0.0)
+		_poison_slot[flat_i] = slot
+
+
+func _remove_poison_by_idx(flat_i: int) -> void:
+	if _poison_slot.has(flat_i):
+		_swap_remove_poison_slot(int(_poison_slot[flat_i]))
+
+
+func _swap_remove_poison_slot(slot: int) -> void:
+	var last: int = _poison_indices.size() - 1
+	if slot < 0 or slot > last:
+		return
+	var removed_idx: int = _poison_indices[slot]
+	_poison_slot.erase(removed_idx)
+	if slot != last:
+		var moved_idx: int = _poison_indices[last]
+		_poison_indices[slot] = moved_idx
+		_poison_dps[slot] = _poison_dps[last]
+		_poison_timer[slot] = _poison_timer[last]
+		_poison_accum[slot] = _poison_accum[last]
+		_poison_slot[moved_idx] = slot
+	_poison_indices.resize(last)
+	_poison_dps.resize(last)
+	_poison_timer.resize(last)
+	_poison_accum.resize(last)
+
+
+func _queue_poison_reaction(
+	grid: VoxelGrid,
+	cell: Vector3i,
+	reaction_name: String,
+	trigger_element: int
+) -> Dictionary:
+	var wpos: Vector3 = grid.cell_to_world_center(cell)
+	var destroyed_n: int = 0
+	var score_add: int = 420
+	if reaction_name == "TOXIC_IGNITION":
+		var cres: Dictionary = carve_crater(
+			grid,
+			wpos,
+			BalanceConfigScript.REACTION_TOXIC_IGNITION_RADIUS,
+			BalanceConfigScript.REACTION_TOXIC_IGNITION_POWER,
+			VoxelTypes.Element.FIRE,
+			_next_seed()
+		)
+		destroyed_n = int(cres.get("destroyed_count", 0))
+		score_add += int(cres.get("score_add", 0))
+	elif reaction_name == "ACID_ARC":
+		var w: int = grid.width
+		var h: int = grid.height
+		var d: int = grid.depth
+		var slice: int = grid._slice_stride
+		var jumps: int = 0
+		for dir: Vector3i in VoxelGrid.CARDINAL_DIRS:
+			if jumps >= BalanceConfigScript.REACTION_ACID_ARC_JUMPS:
+				break
+			var nc: Vector3i = cell + dir
+			if nc.x >= 0 and nc.x < w and nc.y >= 0 and nc.y < h and nc.z >= 0 and nc.z < d:
+				var ni: int = nc.x + w * nc.y + slice * nc.z
+				if grid.materials[ni] != 0:
+					var dres: Dictionary = damage_cell(grid, nc, 3, false, EXPLOSION_INITIAL_DELAY, VoxelTypes.Element.LIGHTNING)
+					if bool(dres.get("broken", false)):
+						destroyed_n += 1
+					jumps += 1
+	elif reaction_name == "CRYO_BLIGHT":
+		var dres: Dictionary = damage_cell(grid, cell, 4, false, EXPLOSION_INITIAL_DELAY, VoxelTypes.Element.FROST)
+		if bool(dres.get("broken", false)):
+			destroyed_n += 1
+
+	var ev: Dictionary = {
+		"type": "reaction",
+		"reaction": reaction_name,
+		"pos": wpos,
+		"cell": cell,
+		"trigger_element": trigger_element,
+		"destroyed_count": destroyed_n,
+		"score_add": score_add,
+		"active_poison_count": _poison_indices.size(),
+	}
+	_poison_pending_reactions.append(ev)
+	return ev
 
 
 # --- Internal Helpers ---

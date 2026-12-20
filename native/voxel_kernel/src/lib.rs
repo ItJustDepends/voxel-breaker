@@ -1,7 +1,7 @@
 //! Native GDExtension kernel for Voxel Slugger.
 //!
 //! Modules:
-//! - `mesher.rs`: `16^3` greedy-meshed `ArrayMesh` chunks up to `96x48x128` (`144` chunks)
+//! - `mesher.rs`: `16^3` greedy-meshed `ArrayMesh` chunks up to `96x64x128` (`192` chunks)
 //! - `crater.rs`: hardness-weighted jagged crater carving and soot rim painting
 //! - `collapse.rs`: 2-tier gravity-biased + bitset structural collapse BFS
 //! - `rubble.rs`: 60 Hz terrain-colliding voxel rubble batch simulation
@@ -16,7 +16,7 @@ mod rubble;
 use godot::classes::mesh::ArrayType;
 use godot::prelude::*;
 
-use crate::ball_physics::BatchWorldConfig;
+use crate::ball_physics::{BatchWorldConfig, FLYBY_COOLDOWN_SLOTS};
 use crate::collapse::CollapseWorkspace;
 use crate::mesher::{ChunkMeshData, GridView};
 
@@ -45,6 +45,7 @@ pub struct VoxelKernel {
     world_apron_y: f32,
     world_court_min: Vector3,
     world_court_max: Vector3,
+    flyby_cooldowns: [f32; FLYBY_COOLDOWN_SLOTS],
 }
 
 #[godot_api]
@@ -67,6 +68,7 @@ impl IRefCounted for VoxelKernel {
             world_apron_y: 0.9375,
             world_court_min: Vector3::new(-15.0, 0.0, -48.0),
             world_court_max: Vector3::new(15.0, 20.0, 10.0),
+            flyby_cooldowns: [0.0; FLYBY_COOLDOWN_SLOTS],
         }
     }
 }
@@ -132,15 +134,16 @@ impl VoxelKernel {
         GString::from("voxel_kernel_rust_0.3.0")
     }
 
-    /// Configures dynamic grid dimensions up to `96x48x128` (`144` chunks).
+    /// Configures dynamic grid dimensions up to `96x64x128` (`192` chunks).
     #[func]
     fn set_grid_dims(&mut self, w: i32, h: i32, d: i32) {
         let cw = w.clamp(1, 96);
-        let ch = h.clamp(1, 48);
+        let ch = h.clamp(1, 64);
         let cd = d.clamp(1, 128);
         self.grid_dims = Vector3i::new(cw, ch, cd);
         self.active_min_cell = Vector3i::new(0, 0, 0);
         self.active_max_cell = Vector3i::new(cw - 1, ch - 1, cd - 1);
+        self.flyby_cooldowns.fill(0.0);
     }
 
     /// Configures active plot sub-window inside the backing grid (`min_c..=max_c`).
@@ -190,6 +193,7 @@ impl VoxelKernel {
         self.world_apron_y = apron_y;
         self.world_court_min = court_min;
         self.world_court_max = court_max;
+        self.flyby_cooldowns.fill(0.0);
     }
 
     /// Returns currently configured world scale & bounds.
@@ -521,7 +525,7 @@ impl VoxelKernel {
     #[allow(clippy::too_many_arguments)]
     #[func]
     fn step_balls_batch(
-        &self,
+        &mut self,
         mut pos: PackedVector3Array,
         mut prev_pos: PackedVector3Array,
         mut vel: PackedVector3Array,
@@ -582,6 +586,7 @@ impl VoxelKernel {
             kind_slice,
             flags_grid.as_slice(),
             split_gates.as_slice(),
+            &mut self.flyby_cooldowns,
         );
 
         dict.set("pos", &pos.to_variant());

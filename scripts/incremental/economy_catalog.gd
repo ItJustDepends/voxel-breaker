@@ -299,6 +299,21 @@ static func _ensure_init() -> void:
 		"icon_tag": "HYP",
 		"accent": Color(1.0, 0.28, 0.68, 1.0),
 	})
+	_add({
+		"id": "upg_echo_clone",
+		"tab": "BALLS_BAT",
+		"name": "Echo Clone Projector",
+		"desc": "Deploy a short-lived Echo Clone [Q/F/LB] to return distant balls (1->3 clones, 4.5s->9.0s).",
+		"currency": "scrap",
+		"base_cost": 1800.0,
+		"growth": 3.20,
+		"max_level": 5,
+		"unit_id": -1,
+		"unlock_scrap": 500.0,
+		"icon": "echo_clone",
+		"icon_tag": "ECH",
+		"accent": Color(0.28, 0.94, 1.0, 1.0),
+	})
 
 	# 6 Cookie-Clicker Cross-Synergies (accessible in BALLS_BAT + get_tab_entries("SYNERGIES"))
 	_add({
@@ -520,6 +535,37 @@ static func _ensure_init() -> void:
 		"req_currency": "essence",
 		"icon": "upg_synergy",
 		"accent": Color(1.0, 0.34, 0.86, 1.0),
+	})
+	_add({
+		"id": "elem_poison_unlock",
+		"tab": "ELEM",
+		"name": "Venom Alchemist",
+		"desc": "Unlocks Poison element [4]: acid splashes corrode voxels & prime toxic reactions!",
+		"currency": "essence",
+		"base_cost": 18.0,
+		"costs": {"essence": 18.0},
+		"growth": 2.00,
+		"max_level": 1,
+		"unit_id": -1,
+		"req_currency": "essence",
+		"icon": "poison",
+		"accent": Color(0.32, 0.96, 0.34, 1.0),
+	})
+	_add({
+		"id": "elem_poison_corrosion",
+		"tab": "ELEM",
+		"name": "Corrosive Vitriol",
+		"desc": "+35% Poison corrosion DPS & +0.6s acid duration per rank (10 ranks).",
+		"currency": "essence",
+		"base_cost": 22.0,
+		"costs": {"essence": 22.0},
+		"growth": 1.72,
+		"max_level": 10,
+		"unit_id": -1,
+		"req_currency": "essence",
+		"req_id": "elem_poison_unlock",
+		"icon": "poison",
+		"accent": Color(0.24, 0.90, 0.28, 1.0),
 	})
 
 	# =========================================================================

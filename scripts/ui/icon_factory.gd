@@ -55,6 +55,13 @@ const ALL_ICON_IDS: PackedStringArray = [
 	"upg_offline",
 	"upg_auto",
 	"refinery",
+	# Milestone 3: Poison, Echo Clone & Demolition Contracts
+	"poison",
+	"echo_clone",
+	"contract_mine",
+	"contract_parry",
+	"contract_thermal",
+	"contract_target",
 ]
 
 static var _cache: Dictionary = {}
@@ -83,6 +90,8 @@ static func _resolve_alias(id: String) -> String:
 	match id:
 		"ball_volt", "ball_shock":
 			return "ball_lightning"
+		"ball_poison", "elem_poison":
+			return "poison"
 		"upg_max_balls":
 			return "ball_multi"
 		"upg_ball_dmg":
@@ -401,6 +410,18 @@ static func _build_icon(id: String) -> ImageTexture:
 			_draw_upg_auto()
 		"refinery":
 			_draw_refinery()
+		"poison":
+			_draw_poison()
+		"echo_clone":
+			_draw_echo_clone()
+		"contract_mine":
+			_draw_contract_mine()
+		"contract_parry":
+			_draw_contract_parry()
+		"contract_thermal":
+			_draw_contract_thermal()
+		"contract_target":
+			_draw_contract_target()
 		_:
 			# Safe non-null fallback to Scrap voxel cube
 			_draw_scrap()
@@ -1010,4 +1031,114 @@ static func _draw_refinery() -> void:
 	_apply_outline()
 	_px(7, 6, 255, 236, 120, 240, 2)
 	_px(24, 6, 130, 250, 255, 240, 2)
+
+
+# =============================================================================
+# MILESTONE 3: POISON, ECHO CLONE & DEMOLITION CONTRACTS
+# =============================================================================
+
+static func _draw_poison() -> void:
+	# Glowing venomous emerald-lime acid orb with rising toxic bubbles & drip droplets
+	_shaded_sphere(16.0, 17.5, 9.2, Color(0.08, 0.36, 0.12), Color(0.22, 0.84, 0.24), Color(0.68, 1.0, 0.38), Color(0.94, 1.0, 0.82))
+	# Toxic bio-droplet swirl & bubbles inside orb
+	_disc(12.5, 16.0, 2.4, 210, 255, 128)
+	_disc(19.0, 20.5, 2.0, 140, 248, 86)
+	_rect(14, 13, 2, 2, 248, 255, 224)
+	# Rising venom bubbles above sphere
+	_disc(12.0, 6.5, 2.4, 86, 236, 78)
+	_px(11, 6, 235, 255, 200)
+	_disc(21.0, 8.0, 2.8, 128, 252, 92)
+	_px(20, 7, 240, 255, 210)
+	# Dripping acid trail at bottom
+	_rect(14, 26, 3, 3, 76, 224, 68)
+	_apply_outline()
+	_px(25, 13, 185, 255, 110, 235, 2)
+	_px(6, 14, 150, 255, 92, 225, 2)
+
+
+static func _draw_echo_clone() -> void:
+	# Rear ghostly holographic afterimage (deep cyan-blue)
+	_disc(10.0, 9.5, 3.6, 34, 136, 204)
+	_rect(7, 13, 6, 9, 28, 114, 182)
+	_rect(7, 22, 2, 5, 24, 96, 156)
+	_rect(11, 22, 2, 5, 24, 96, 156)
+	# Front bright holographic Echo Clone batter silhouette + swinging cyan arc
+	_ring(20.0, 14.0, 8.2, 10.2, 74, 242, 255, 215, 2)
+	_disc(18.0, 9.5, 4.0, 88, 240, 255)
+	_rect(17, 8, 3, 2, 235, 255, 255) # bright visor glint
+	_rect(15, 14, 7, 9, 44, 206, 244)
+	_rect(16, 14, 3, 8, 152, 250, 255)
+	_rect(15, 23, 3, 5, 36, 174, 222)
+	_rect(19, 23, 3, 5, 36, 174, 222)
+	# Glowing holographic bat extended forward
+	_line(21, 16, 28, 9, 3, 168, 252, 255)
+	_line(22, 15, 28, 9, 1, 255, 255, 255)
+	_apply_outline()
+
+
+static func _draw_contract_mine() -> void:
+	# High-contrast RED MINE silhouette for Demolition Contract visual demonstration
+	# 8 sharp naval/turret mine spikes
+	_diamond(16, 16, 14, 3, 220, 32, 38)
+	_diamond(16, 16, 3, 14, 220, 32, 38)
+	_line(6, 6, 26, 26, 3, 198, 24, 34)
+	_line(26, 6, 6, 26, 3, 198, 24, 34)
+	# Heavy crimson-red iron mine sphere
+	_shaded_sphere(16.0, 16.0, 8.8, Color(0.46, 0.05, 0.08), Color(0.88, 0.14, 0.18), Color(1.0, 0.36, 0.28), Color(1.0, 0.86, 0.72))
+	# Glowing red-hot danger center eye
+	_disc(16.0, 16.0, 3.2, 255, 86, 64)
+	_rect(15, 15, 2, 2, 255, 238, 196)
+	_apply_outline()
+
+
+static func _draw_contract_parry() -> void:
+	# High-contrast CYAN COUNTERSHOT silhouette: deflected shield arc + blazing cyan return bolt
+	# Curved cyan parry impact arc on left-bottom
+	_line(5, 22, 11, 13, 3, 46, 224, 255)
+	_line(11, 13, 17, 25, 3, 46, 224, 255)
+	_line(7, 21, 11, 15, 2, 210, 255, 255)
+	# Glowing cyan countershot bolt rocketing up-right
+	_line(11, 16, 26, 6, 4, 38, 212, 255)
+	_line(12, 16, 25, 7, 2, 220, 255, 255)
+	# Crisp arrowhead tip
+	_line(20, 6, 27, 6, 3, 74, 242, 255)
+	_line(26, 6, 26, 13, 3, 74, 242, 255)
+	_rect(24, 6, 3, 3, 255, 255, 255)
+	# Bright parry clash spark at reflection vertex
+	_diamond(11, 16, 4, 4, 255, 255, 255)
+	_apply_outline()
+	_px(27, 15, 120, 248, 255, 235, 2)
+	_px(16, 6, 120, 248, 255, 235, 2)
+
+
+static func _draw_contract_thermal() -> void:
+	# Colliding Fire (left orange) + Frost (right cyan) halves with white-hot Thermal Shock burst
+	_disc(11.5, 16.5, 7.6, 242, 86, 24)
+	_disc(10.5, 15.5, 4.4, 255, 194, 54)
+	_disc(20.5, 16.5, 7.6, 38, 198, 255)
+	_disc(21.5, 15.5, 4.4, 176, 248, 255)
+	# Central cracking thermal shockwave lightning seam
+	_line(16, 5, 14, 13, 2, 255, 255, 255)
+	_line(14, 13, 18, 19, 2, 255, 255, 255)
+	_line(18, 19, 16, 27, 2, 255, 255, 255)
+	_diamond(16, 16, 4, 4, 255, 252, 224)
+	_apply_outline()
+
+
+static func _draw_contract_target() -> void:
+	# Precision gold/cyan Called Shot reticle locked onto a structural tower window
+	# Tower window voxel silhouette behind reticle
+	_rect(9, 8, 14, 16, 78, 92, 120)
+	_rect(11, 10, 10, 12, 34, 46, 70)
+	_rect(12, 11, 8, 4, 255, 196, 52) # lit window pane
+	# Bold cyan-gold sniper bullseye ring & crosshairs
+	_ring(16.0, 16.0, 8.2, 10.4, 56, 236, 255)
+	_line(16, 3, 16, 9, 2, 255, 214, 56)
+	_line(16, 23, 16, 29, 2, 255, 214, 56)
+	_line(3, 16, 9, 16, 2, 255, 214, 56)
+	_line(23, 16, 29, 16, 2, 255, 214, 56)
+	_diamond(16, 16, 3, 3, 255, 236, 96)
+	_rect(15, 15, 2, 2, 255, 255, 255)
+	_apply_outline()
+
 

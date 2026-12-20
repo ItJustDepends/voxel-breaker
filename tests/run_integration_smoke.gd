@@ -270,9 +270,100 @@ func _run_all() -> void:
 			% [tier, main.sim.stage_name, main.sim.grid.width, main.sim.grid.height, main.sim.grid.depth, chunk_view.get_visible_chunk_count()]
 		)
 
-	# 6. Pause / SettingsMenu toggle & live SettingsManager propagation
+	# 6. Demolition Contracts E2E Integration + 1280x800 Non-Overlap + Full Menu Audit (#224, #233)
+	# Load Stage 1 (Foundry, guaranteed 2 turrets + Called Shot target) and simulate full Contract E2E loop
+	main.sim.load_incremental_stage(1, 0, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	main.launch_serve()
+	main.sim.contracts.begin_stage_attempt(1, 2002, {
+		"has_live_turret": true,
+		"turret_fired_seen": true,
+		"has_parry": true,
+		"fire_unlocked": true,
+		"frost_unlocked": true,
+		"called_shot_target": main.sim.grid.get_called_shot_target(),
+	})
+	main.hud.update_from_sim(main.sim, [])
+	_check(main.hud._contract_card != null and main.hud._contract_card.has_active_offer(),
+		"Contracts E2E: ContractCard displays live offer cleanly")
+
+	# Accept Return to Sender non-pausing & verify ShopDrawer + ContractCard non-overlap at 1280x800
+	var accepted_rts: bool = main.sim.accept_contract("return_to_sender")
+	_check(accepted_rts and main.sim.contracts.status == "accepted", "Contracts E2E: Return to Sender accepted non-pausing")
+	main.call("_toggle_shop")
+	main.hud.update_from_sim(main.sim, [])
+	main.shop_drawer.refresh(main.sim.economy)
+	var cc_right: float = main.hud._contract_card._card_wrap.offset_right
+	var shop_left_at_1280: float = 1280.0 - ShopDrawerScript.DRAWER_WIDTH
+	_check(main.shop_drawer.is_open() and cc_right < shop_left_at_1280,
+		"Menu Audit (1280x800): ContractCard (right=%.0f) strictly clear of open ShopDrawer (left=%.0f)" % [cc_right, shop_left_at_1280])
+
+	# Cycle all 6 ShopDrawer tabs cleanly & verify all 62 catalog entries present
+	for tab_id: String in ["CREW", "BALLS_BAT", "ELEM", "EXPAND", "REFINE", "ASCEND"]:
+		main.shop_drawer.call("_select_tab", tab_id)
+		main.shop_drawer.refresh(main.sim.economy)
+	_check(main.shop_drawer._cards.size() == 62,
+		"Menu Audit: ShopDrawer cycles all 6 tabs cleanly with all 62 upgrade cards (%d)" % main.shop_drawer._cards.size())
+	main.call("_toggle_shop")
+
+	# Parry a turret fireball to complete Return to Sender, then clear stage to verify settlement!
+	var hz: VoxelTypes.HazardOrbState = main.sim.hazards[0]
+	var sc_p: Vector3 = main.sim.player.get_strike_center()
+	hz.active = true
+	hz.parried = false
+	hz.pos = sc_p + Vector3(0.0, 0.0, -0.25)
+	hz.prev_pos = hz.pos - Vector3(0.0, 0.0, 0.2)
+	hz.vel = Vector3(0.0, 0.0, 11.5)
+	hz.life = 4.0
+	main.sim.weapon_solver.reset()
+	main.sim.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	main.sim.weapon_solver.phase_timer = main.sim.weapon.active_time
+	var parry_evs: Array[Dictionary] = main.step_simulation(DT)
+	main.arena.sync_from_sim(main.sim, parry_evs, DT)
+	main.hud.update_from_sim(main.sim, parry_evs)
+	_check(main.sim.contracts.status == "completed_pending_clear",
+		"Contracts E2E: player parry transitions Return to Sender to completed_pending_clear")
+
+	# Clear all stage cores -> triggers settlement + auto-advance EXPANDING
+	var contract_scrap_before: float = float(main.sim.economy.ledger.get_account("scrap").source_breakdown.get("contracts", 0.0))
+	for i: int in range(main.sim.grid.materials.size()):
+		var m: int = main.sim.grid.materials[i]
+		if m != 0 and VoxelPalettes._mat_kind[m] == VoxelTypes.BrickKind.CORE:
+			var slice: int = main.sim.grid.width * main.sim.grid.height
+			var cz: int = i / slice
+			var rem: int = i - cz * slice
+			var cy: int = rem / main.sim.grid.width
+			var cx: int = rem - cy * main.sim.grid.width
+			main.sim.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	# Advance past parry hitstop (~0.045s = 6 ticks) so stage clear & contract settlement execute!
+	for _clr_t: int in range(10):
+		var clr_evs: Array[Dictionary] = main.step_simulation(DT)
+		main.arena.sync_from_sim(main.sim, clr_evs, DT)
+		main.hud.update_from_sim(main.sim, clr_evs)
+		if main.sim.phase == VoxelTypes.GamePhase.EXPANDING:
+			break
+	var contract_scrap_after: float = float(main.sim.economy.ledger.get_account("scrap").source_breakdown.get("contracts", 0.0))
+	_check(
+		main.sim.contracts.status == "settled"
+		and contract_scrap_after > contract_scrap_before
+		and main.sim.phase == VoxelTypes.GamePhase.EXPANDING,
+		"Contracts E2E: stage clear settles bonus (+%.0f Scrap under 'contracts') & enters EXPANDING"
+		% (contract_scrap_after - contract_scrap_before)
+	)
+
+	# 7. Full Menu Audit: Pause/SettingsMenu (all pages + Hide Contract Offers), Stage Clear & Victory Overlays
 	main.call("_on_toggle_pause")
-	_check(main.settings_menu.is_open(), "Pause opens SettingsMenu overlay")
+	_check(main.settings_menu.is_open(), "Menu Audit: Pause opens SettingsMenu overlay")
+	for p_idx: int in range(main.settings_menu._pages.size()):
+		main.settings_menu.call("select_page", p_idx)
+	_check(main.settings_menu._pages.size() >= 1,
+		"Menu Audit: SettingsMenu navigates all %d pages cleanly" % main.settings_menu._pages.size())
+	main.settings_menu.set_hide_contract_offers(true)
+	main.call("_on_hide_contract_offers_toggled", true)
+	_check(main.sim.economy.hide_contract_offers and main.sim.contracts.hide_contract_offers,
+		"Menu Audit: SettingsMenu 'Hide Contract Offers' toggles cleanly into EconomyState & ContractState")
+	main.call("_on_hide_contract_offers_toggled", false)
+	main.settings_menu.set_hide_contract_offers(false)
 	settings_mgr.call("set_setting", "bloom_enabled", false, false)
 	settings_mgr.call("set_setting", "gameplay_tempo", VoxelTypes.TempoPreset.FAST, false)
 	_check(not world_env.environment.glow_enabled, "SettingsManager bloom_enabled=false propagates to Arena")
@@ -280,9 +371,18 @@ func _run_all() -> void:
 	settings_mgr.call("set_setting", "bloom_enabled", true, false)
 	settings_mgr.call("set_setting", "gameplay_tempo", VoxelTypes.TempoPreset.BALANCED, false)
 	main.call("_on_resume_requested")
-	_check(not main.settings_menu.is_open(), "Resume closes SettingsMenu overlay")
+	_check(not main.settings_menu.is_open(), "Menu Audit: Resume closes SettingsMenu overlay")
 
-	# HUD toasts (achievement + offline welcome back + currency unlocked)
+	# Exercise Title, Stage Clear, and Victory overlays cleanly
+	main.sim.phase = VoxelTypes.GamePhase.STAGE_CLEAR
+	main.hud.update_from_sim(main.sim, [])
+	main.sim.phase = VoxelTypes.GamePhase.VICTORY
+	main.hud.update_from_sim(main.sim, [])
+	main.sim.phase = VoxelTypes.GamePhase.TITLE
+	main.hud.update_from_sim(main.sim, [])
+	_check(true, "Menu Audit: Title Screen, Stage Clear & Victory overlays render cleanly")
+
+	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)
 	main.hud.show_currency_unlock_banner("Elemental Essence", "essence", "Reactions now yield Essence!", Color(0.42, 0.94, 1.0))

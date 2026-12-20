@@ -25,6 +25,7 @@ enum Element {
 	FIRE = 1,
 	FROST = 2,
 	LIGHTNING = 3,
+	POISON = 4,
 	VOID = 4,
 }
 
@@ -33,6 +34,7 @@ enum ElemStatus {
 	BURNING = 1,
 	FROZEN = 2,
 	SHOCKED = 3,
+	POISONED = 4,
 }
 
 enum AudioMaterial {
@@ -106,12 +108,12 @@ enum TempoPreset {
 	DELIBERATE = 2,
 }
 
-# World Grid (+50% Spacious Scale defaults + Max Tiered Backing 96x48x128 @ 0.46875 -> 144 chunks)
+# World Grid (+50% Spacious Scale defaults + Max Tiered Backing 96x64x128 @ 0.46875 -> 192 chunks)
 const GRID_W: int = 64
 const GRID_H: int = 40
 const GRID_D: int = 96
 const MAX_GRID_W: int = 96
-const MAX_GRID_H: int = 48
+const MAX_GRID_H: int = 64
 const MAX_GRID_D: int = 128
 const GRID_VOXEL_SIZE: float = 0.46875
 const GRID_ORIGIN: Vector3 = Vector3(-15.0, 0.0, -48.0)
@@ -122,9 +124,9 @@ const CHUNKS_Y: int = 3
 const CHUNKS_Z: int = 6
 const TOTAL_CHUNKS: int = 72
 const MAX_CHUNKS_X: int = 6
-const MAX_CHUNKS_Y: int = 3
+const MAX_CHUNKS_Y: int = 4
 const MAX_CHUNKS_Z: int = 8
-const MAX_TOTAL_CHUNKS: int = 144
+const MAX_TOTAL_CHUNKS: int = 192
 
 # Court & Player Infield Bounds (+50% Grand Stadium: 30 x 20 x 58 u)
 const COURT_MIN: Vector3 = Vector3(-15.0, 0.0, -48.0)
@@ -173,13 +175,13 @@ class PlotTierSpec extends RefCounted:
 	var tier: int = 0
 	var name: String = "Timber Mill & Stone Compound"
 	var grid_w: int = 64
-	var grid_h: int = 32
+	var grid_h: int = 48
 	var grid_d: int = 80
 	var active_min_cell: Vector3i = Vector3i(16, 0, 48)
-	var active_max_cell: Vector3i = Vector3i(80, 32, 128)
+	var active_max_cell: Vector3i = Vector3i(80, 48, 128)
 	var origin: Vector3 = Vector3(-15.0, 0.0, -40.5)
 	var court_min: Vector3 = Vector3(-15.0, 0.0, -40.5)
-	var court_max: Vector3 = Vector3(15.0, 19.0, 10.0)
+	var court_max: Vector3 = Vector3(15.0, 24.0, 10.0)
 	var player_min_x: float = -13.8
 	var player_max_x: float = 13.8
 	var player_min_z: float = -11.5
@@ -194,13 +196,13 @@ class PlotTierSpec extends RefCounted:
 			0:
 				spec.name = "Timber Mill & Stone Compound"
 				spec.grid_w = 64
-				spec.grid_h = 32
+				spec.grid_h = 48
 				spec.grid_d = 80
 				spec.active_min_cell = Vector3i(16, 0, 48)
-				spec.active_max_cell = Vector3i(80, 32, 128)
+				spec.active_max_cell = Vector3i(80, 48, 128)
 				spec.origin = Vector3(-15.0, 0.0, -40.5)
 				spec.court_min = Vector3(-15.0, 0.0, -40.5)
-				spec.court_max = Vector3(15.0, 19.0, 10.0)
+				spec.court_max = Vector3(15.0, 24.0, 10.0)
 				spec.player_min_x = -13.8
 				spec.player_max_x = 13.8
 				spec.player_min_z = -11.5
@@ -224,13 +226,13 @@ class PlotTierSpec extends RefCounted:
 			2:
 				spec.name = "Grand Citadel Stronghold"
 				spec.grid_w = 96
-				spec.grid_h = 48
+				spec.grid_h = 64
 				spec.grid_d = 112
 				spec.active_min_cell = Vector3i(0, 0, 16)
-				spec.active_max_cell = Vector3i(96, 48, 128)
+				spec.active_max_cell = Vector3i(96, 64, 128)
 				spec.origin = Vector3(-22.5, 0.0, -55.5)
 				spec.court_min = Vector3(-22.5, 0.0, -55.5)
-				spec.court_max = Vector3(22.5, 25.0, 11.0)
+				spec.court_max = Vector3(22.5, 32.0, 11.0)
 				spec.player_min_x = -18.0
 				spec.player_max_x = 18.0
 				spec.player_min_z = -12.5
@@ -239,13 +241,13 @@ class PlotTierSpec extends RefCounted:
 			_:
 				spec.name = "Colossal Voxel Megacomplex"
 				spec.grid_w = 96
-				spec.grid_h = 48
+				spec.grid_h = 64
 				spec.grid_d = 128
 				spec.active_min_cell = Vector3i(0, 0, 0)
-				spec.active_max_cell = Vector3i(96, 48, 128)
+				spec.active_max_cell = Vector3i(96, 64, 128)
 				spec.origin = Vector3(-22.5, 0.0, -63.0)
 				spec.court_min = Vector3(-22.5, 0.0, -63.0)
-				spec.court_max = Vector3(22.5, 26.0, 11.5)
+				spec.court_max = Vector3(22.5, 32.0, 11.5)
 				spec.player_min_x = -18.5
 				spec.player_max_x = 18.5
 				spec.player_min_z = -13.0
@@ -460,6 +462,9 @@ class BallState extends RefCounted:
 	var worker_shot: bool = false
 	var reserved_for_player: bool = false
 	var split_gen: int = 0
+	var last_hit_source: String = "none" # "player", "crew", "clone", "none"
+	var missed_by_player: bool = false
+	var flyby_cooldown: float = 0.0
 
 
 class GoldenPinataState extends RefCounted:

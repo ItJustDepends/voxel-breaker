@@ -18,7 +18,9 @@ const GAMEPAD_LOOK_SPEED_DEFAULT: float = 2.6
 const GAMEPLAY_TEMPO_DEFAULT: int = 1         # 0=Fast Arcade, 1=Balanced, 2=Deliberate
 
 var _is_headless: bool = false
+var _confirm_player: AudioStreamPlayer
 var _settings: Dictionary = {
+	"reduce_menu_motion": false,
 	"window_mode": 0,                         # 0=Windowed, 1=Borderless, 2=Fullscreen
 	"vsync": true,
 	"fps_cap": 0,                             # 0=Uncapped, 60, 120, 144
@@ -179,7 +181,7 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 	match key:
 		"window_mode":
 			return clampi(int(value), 0, 2)
-		"vsync", "bloom_enabled", "ssao_enabled", "rumble_enabled", "invert_y":
+		"vsync", "bloom_enabled", "ssao_enabled", "rumble_enabled", "invert_y", "reduce_menu_motion":
 			return bool(value)
 		"fps_cap":
 			var cap := int(value)
@@ -194,3 +196,25 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 			return clampf(float(value), GAMEPAD_LOOK_SPEED_MIN, GAMEPAD_LOOK_SPEED_MAX)
 		_:
 			return value
+
+# Generate the short confirmation tone once. Use the same mixer as gameplay SFX.
+func play_menu_confirm() -> void:
+	if _is_headless:
+		return
+	if _confirm_player == null:
+		var tone := AudioStreamWAV.new()
+		tone.format = AudioStreamWAV.FORMAT_16_BITS
+		tone.mix_rate = 22050
+		var data := PackedByteArray()
+		data.resize(3528)
+		for i: int in range(1764):
+			var t := float(i) / 22050.0
+			var env := minf(1.0, t * 500.0) * exp(-55.0 * t)
+			data.encode_s16(i * 2, int(23000.0 * env * sin(TAU * 740.0 * t)))
+		tone.data = data
+		_confirm_player = AudioStreamPlayer.new()
+		_confirm_player.bus = "SFX"
+		_confirm_player.volume_db = -20.0
+		_confirm_player.stream = tone
+		add_child(_confirm_player)
+	_confirm_player.play()

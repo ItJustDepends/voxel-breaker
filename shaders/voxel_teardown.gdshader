@@ -333,7 +333,7 @@ void fragment() {
 		}
 	}
 
-	// Elemental Status Overlays (1 = BURNING, 2 = FROZEN, 3 = SHOCKED)
+	// Elemental Status Overlays (1 = BURNING, 2 = FROZEN, 3 = SHOCKED, 4 = POISONED)
 	if (v_elem == 1) {
 		// FIRE: charred edge + animated 4x4 sub-voxel molten ember veins
 		vec2 q4 = floor(f_uv * 4.0 + vec2(0.0, floor(TIME * 6.0)));
@@ -355,6 +355,17 @@ void fragment() {
 		float arc = micro_seam * strobe;
 		col = mix(col, vec3(0.82, 0.62, 1.0), 0.22 + arc * 0.5);
 		extra_emit += mix(vec3(0.68, 0.32, 1.0), vec3(1.0, 0.95, 0.55), strobe) * (0.35 + arc * 3.0);
+	} else if (v_elem == 4) {
+		// POISON: animated dripping toxic acid-green corrosive veins + subtle emerald glow
+		vec2 drip_q = floor(f_uv * 4.0 + vec2(0.0, -floor(TIME * 4.5)));
+		float acid_h = hash31(vec3(drip_q, cell_id.x * 1.7 + cell_id.z * 2.3));
+		float vein = step(0.54, acid_h);
+		float pulse = 0.65 + 0.35 * sin(TIME * 7.5 + rnd.x * 6.283);
+		float seam_acid = clamp(micro_seam * 1.35 + vein * 0.72, 0.0, 1.0);
+		col = mix(col * 0.62, vec3(0.20, 0.96, 0.32), seam_acid * 0.78);
+		rough = mix(rough, 0.24, seam_acid * 0.7);
+		spec = max(spec, 0.45 * seam_acid);
+		extra_emit += vec3(0.18, 0.98, 0.30) * (0.32 + vein * 1.55 + micro_seam * 0.65) * pulse;
 	}
 
 	// Shielded holographic stepped lattice border

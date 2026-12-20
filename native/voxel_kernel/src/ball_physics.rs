@@ -16,6 +16,11 @@ pub const HIT_VOXEL: i32 = 2;
 pub const HIT_MISS: i32 = 3;
 pub const HIT_FORECOURT_HOP: i32 = 4;
 pub const HIT_SPLIT_GATE: i32 = 5;
+pub const HIT_LIGHTNING_FLYBY: i32 = 6;
+
+pub const FLYBY_COOLDOWN_SLOTS: usize = 64;
+const LIGHTNING_FLYBY_RADIUS: f32 = 1.85;
+const LIGHTNING_FLYBY_COOLDOWN: f32 = 0.09;
 
 const MAX_SUB_BOUNCES: usize = 4;
 const SIN_MIN_VZ_ANGLE: f32 = 0.258_819_04; // sin(15 deg)
@@ -40,6 +45,8 @@ const SPLIT_GEN_MASK: i32 = 0xF0;
 
 const ELEM_FROST: i32 = 2;
 const ELEM_LIGHTNING: i32 = 3;
+#[allow(dead_code)]
+pub const ELEM_POISON: i32 = 4;
 
 const KIND_INDESTRUCTIBLE: u8 = 5;
 const KIND_VAULT_GATE: u8 = 9;
@@ -1333,6 +1340,109 @@ fn integrate_ball_step(
     }
 }
 
+/// Scans a tight proximity shell (`1.85 u`) around an active Lightning ball and emits at most one
+/// `HIT_LIGHTNING_FLYBY` arc targeting the closest solid non-bedrock voxel, throttled per ball ID.
+fn scan_lightning_flyby(
+    ball_idx: usize,
+    ball_id: i32,
+    ball: &BallKinematics,
+    grid: &GridSweepContext<'_>,
+    flyby_cooldowns: &mut [f32; FLYBY_COOLDOWN_SLOTS],
+    hits: &mut BallBatchHits,
+) {
+    if ball.element != ELEM_LIGHTNING || (ball.bits & BIT_ACTIVE) == 0 {
+        return;
+    }
+    let cd_slot = if ball_id >= 0 {
+        (ball_id as usize) & (FLYBY_COOLDOWN_SLOTS - 1)
+    } else {
+        ball_idx & (FLYBY_COOLDOWN_SLOTS - 1)
+    };
+    if flyby_cooldowns[cd_slot] > 0.0 {
+        return;
+    }
+
+    let r = LIGHTNING_FLYBY_RADIUS;
+    let r_sq = r * r;
+    let p = ball.pos;
+    let min_x = (((p.x - r - grid.orig.x) * grid.inv_vs).floor() as i32).max(grid.act_min.x);
+    let max_x = (((p.x + r - grid.orig.x) * grid.inv_vs).floor() as i32).min(grid.act_max.x);
+    // Exclude y == 0 bedrock floor layer from fly-by targeting.
+    let min_y = (((p.y - r - grid.orig.y) * grid.inv_vs).floor() as i32).max(grid.act_min.y.max(1));
+    let max_y = (((p.y + r - grid.orig.y) * grid.inv_vs).floor() as i32).min(grid.act_max.y);
+    let min_z = (((p.z - r - grid.orig.z) * grid.inv_vs).floor() as i32).max(grid.act_min.z);
+    let max_z = (((p.z + r - grid.orig.z) * grid.inv_vs).floor() as i32).min(grid.act_max.z);
+
+    if min_x > max_x || min_y > max_y || min_z > max_z {
+        return;
+    }
+
+    let mut best_dist_sq = r_sq;
+    let mut best_cell_idx: i32 = -1;
+    let mut best_pos = Vector3::ZERO;
+    let mut best_packed_coords: i32 = 0;
+
+    for cz in min_z..=max_z {
+        let wz = grid.orig.z + cz as f32 * grid.vs + grid.half_vs;
+        let dz = wz - p.z;
+        let dz_sq = dz * dz;
+        if dz_sq > best_dist_sq {
+            continue;
+        }
+        let z_off = cz as usize * grid.stride_z;
+
+        for cy in min_y..=max_y {
+            let wy = grid.orig.y + cy as f32 * grid.vs + grid.half_vs;
+            let dy = wy - p.y;
+            let dyz_sq = dz_sq + dy * dy;
+            if dyz_sq > best_dist_sq {
+                continue;
+            }
+            let row_off = z_off + cy as usize * grid.gw_u;
+
+            for cx in min_x..=max_x {
+                let cell_idx = row_off + cx as usize;
+                let mat_id = grid.materials[cell_idx];
+                if mat_id == 0 {
+                    continue;
+                }
+                let kind = grid.mat_kind.get(mat_id as usize).copied().unwrap_or(1);
+                if kind == KIND_INDESTRUCTIBLE || kind == KIND_VAULT_GATE || kind == KIND_BUMPER {
+                    continue;
+                }
+                let wx = grid.orig.x + cx as f32 * grid.vs + grid.half_vs;
+                let dx = wx - p.x;
+                let dist_sq = dyz_sq + dx * dx;
+                if dist_sq <= best_dist_sq {
+                    best_dist_sq = dist_sq;
+                    best_cell_idx = cell_idx as i32;
+                    best_pos = Vector3::new(wx, wy, wz);
+                    best_packed_coords = (cx & 0xFF) | ((cy & 0xFF) << 8) | ((cz & 0xFF) << 16);
+                }
+            }
+        }
+    }
+
+    if best_cell_idx >= 0 {
+        flyby_cooldowns[cd_slot] = LIGHTNING_FLYBY_COOLDOWN;
+        let to_voxel = best_pos - p;
+        let arc_normal = if to_voxel.length_squared() > 1e-6 {
+            to_voxel.normalized()
+        } else {
+            Vector3::UP
+        };
+        emit_hit(
+            hits,
+            ball_idx,
+            HIT_LIGHTNING_FLYBY,
+            best_cell_idx,
+            best_pos,
+            arc_normal,
+            best_packed_coords,
+        );
+    }
+}
+
 /// Steps up to `N` balls in SoA arrays against `VoxelGrid.materials`, court boundaries,
 /// and mid-corridor split gates.
 #[allow(clippy::too_many_arguments)]
@@ -1349,10 +1459,15 @@ pub fn step_balls_batch_in_place(
     mat_kind: &[u8],
     flags_grid: &[u8],
     split_gates: &[f32],
+    flyby_cooldowns: &mut [f32; FLYBY_COOLDOWN_SLOTS],
 ) -> BallBatchHits {
     let mut hits = BallBatchHits::default();
     if dt <= 0.0 || cfg.grid_w <= 0 || cfg.grid_h <= 0 || cfg.grid_d <= 0 || cfg.voxel_size <= 0.01 {
         return hits;
+    }
+
+    for cd in flyby_cooldowns.iter_mut() {
+        *cd = (*cd - dt).max(0.0);
     }
 
     let n_balls = pos
@@ -1431,6 +1546,7 @@ pub fn step_balls_batch_in_place(
 
         prev_pos[b] = ball.pos;
         integrate_ball_step(b, &mut ball, dt, cfg, &grid, split_gates, &mut hits);
+        scan_lightning_flyby(b, flags_i32[f_base], &ball, &grid, flyby_cooldowns, &mut hits);
 
         pos[b] = ball.pos;
         vel[b] = ball.vel;
@@ -1538,6 +1654,7 @@ mod tests {
                 cfg.return_gravity,
             );
 
+            let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
             let mut saw_voxel_hit = false;
             for _ in 0..8 {
                 let hits = step_balls_batch_in_place(
@@ -1552,6 +1669,7 @@ mod tests {
                     &mat_kind,
                     &flags_grid,
                     &[],
+                    &mut flyby_cds,
                 );
                 if hits.hit_type.contains(&HIT_VOXEL) {
                     saw_voxel_hit = true;
@@ -1594,6 +1712,7 @@ mod tests {
             cfg.return_gravity,
         );
 
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
         let hits = step_balls_batch_in_place(
             &cfg,
             0.25,
@@ -1606,6 +1725,7 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
+            &mut flyby_cds,
         );
 
         assert!(
@@ -1645,6 +1765,7 @@ mod tests {
             cfg.return_gravity,
         );
 
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
         let mut voxel_normals = Vec::new();
         for _ in 0..25 {
             let hits = step_balls_batch_in_place(
@@ -1659,6 +1780,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
+                &mut flyby_cds,
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_VOXEL {
@@ -1711,6 +1833,7 @@ mod tests {
             cfg.return_gravity,
         );
 
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
         let mut split_events = Vec::new();
         for _ in 0..20 {
             let hits = step_balls_batch_in_place(
@@ -1725,6 +1848,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &split_gates,
+                &mut flyby_cds,
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_SPLIT_GATE {
@@ -1758,6 +1882,7 @@ mod tests {
             cfg.return_gravity,
         );
 
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
         let mut hop_y_after_bounce = None;
         let mut hop_vy = 0.0f32;
         let mut hop_grav = 0.0f32;
@@ -1774,6 +1899,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
+                &mut flyby_cds,
             );
             if hits.hit_type.contains(&HIT_FORECOURT_HOP) {
                 assert!(
@@ -1816,6 +1942,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
+                &mut flyby_cds,
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_MISS && hits.hit_extra_i32[i] == 1 {
@@ -1859,6 +1986,7 @@ mod tests {
                     cfg.return_gravity,
                 );
 
+                let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
                 let mut max_y = 0.0f32;
                 let mut arrival_y = None;
                 let mut arrival_ticks = 0u32;
@@ -1875,6 +2003,7 @@ mod tests {
                         &mat_kind,
                         &flags_grid,
                         &[],
+                        &mut flyby_cds,
                     );
                     max_y = max_y.max(pos[0].y);
                     if vel[0].z > 0.0 && prev_pos[0].z < z_strike && pos[0].z >= z_strike {
@@ -1944,6 +2073,7 @@ mod tests {
             g,
         );
 
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
         let hits = step_balls_batch_in_place(
             &cfg,
             dt,
@@ -1956,6 +2086,7 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
+            &mut flyby_cds,
         );
 
         assert!(hits.hit_type.contains(&HIT_WALL));
@@ -1965,6 +2096,301 @@ mod tests {
             (vel[0].y - expected_vy).abs() < 1e-3,
             "returning sub-bounce double-applied gravity: got vy={}, expected {expected_vy}",
             vel[0].y
+        );
+    }
+
+    #[test]
+    fn poison_element_propagates_cleanly_and_preserves_split_gen() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let mut flags_grid = vec![0u8; total];
+        let mat_kind = [0u8, 1u8];
+
+        // Place a shielded destructible wall at cz = 70 directly ahead of the ball.
+        let wall_cz = 70;
+        let center_cx = cfg.grid_w / 2;
+        for cy in 8..16 {
+            for cx in (center_cx - 4)..(center_cx + 4) {
+                let idx = grid_idx(&cfg, cx, cy, wall_cz);
+                mats[idx] = 1;
+                flags_grid[idx] = FLAG_SHIELDED;
+            }
+        }
+
+        // Split gate between spawn and wall.
+        let wall_front_z = cfg.origin.z + (wall_cz + 1) as f32 * cfg.voxel_size;
+        let split_gates = [0.0f32, 5.5, wall_front_z + 2.5, 3.0, 3.0, 0.5, 2.0, 7.0];
+
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(0.0, 5.5, wall_front_z + 4.0),
+            Vector3::new(0.0, 0.0, -28.0),
+            ELEM_POISON,
+            cfg.return_gravity,
+        );
+        // Give 1 pierce charge: Poison must NOT pierce shielded bricks (only Lightning does).
+        flags[4] = 1;
+
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut saw_split = false;
+        let mut saw_voxel_bounce = false;
+        let mut split_gen_during_outbound = 0;
+
+        for _ in 0..40 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut pos,
+                &mut prev_pos,
+                &mut vel,
+                &mut params,
+                &mut flags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &split_gates,
+                &mut flyby_cds,
+            );
+            assert!(
+                !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
+                "ELEM_POISON must never emit HIT_LIGHTNING_FLYBY"
+            );
+            if hits.hit_type.contains(&HIT_SPLIT_GATE) {
+                saw_split = true;
+                split_gen_during_outbound = (flags[1] & SPLIT_GEN_MASK) >> SPLIT_GEN_SHIFT;
+            }
+            if hits.hit_type.contains(&HIT_VOXEL) {
+                saw_voxel_bounce = true;
+                break;
+            }
+        }
+
+        assert!(saw_split, "Poison ball must cross split gate cleanly");
+        assert_eq!(
+            split_gen_during_outbound, 1,
+            "Poison ball must preserve SPLIT_GEN_MASK == 1 during outbound flight"
+        );
+        assert!(saw_voxel_bounce, "Poison ball must strike shielded wall");
+        assert_eq!(flags[2], ELEM_POISON, "ELEM_POISON must remain intact");
+        assert_eq!(
+            flags[4], 1,
+            "Poison ball must bounce off shielded voxel without consuming pierce"
+        );
+        assert!(vel[0].z > 0.0, "Poison ball must reflect back toward +Z");
+        assert_eq!(
+            (flags[1] & SPLIT_GEN_MASK) >> SPLIT_GEN_SHIFT,
+            0,
+            "return bounce must reset SPLIT_GEN_MASK to 0"
+        );
+
+        // Verify Poison does NOT get Frost Cryo-Brake (0.82x) slowdown on return.
+        let z_before = pos[0].z;
+        let vz_before = vel[0].z;
+        let _ = step_balls_batch_in_place(
+            &cfg,
+            DT_120HZ,
+            &mut pos,
+            &mut prev_pos,
+            &mut vel,
+            &mut params,
+            &mut flags,
+            &mats,
+            &mat_kind,
+            &flags_grid,
+            &[],
+            &mut flyby_cds,
+        );
+        let dz = pos[0].z - z_before;
+        assert!(
+            (dz - vz_before * DT_120HZ).abs() < 1e-4,
+            "ELEM_POISON return must use full dt (not Frost 0.82x): dz={dz}, expected={}",
+            vz_before * DT_120HZ
+        );
+    }
+
+    #[test]
+    fn lightning_flyby_emits_closest_non_bedrock_voxel_and_throttles_cooldown() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        // mat 1 = STANDARD (destructible), mat 2 = INDESTRUCTIBLE (bedrock/obsidian)
+        let mat_kind = [0u8, 1u8, KIND_INDESTRUCTIBLE];
+
+        // Ball flies straight along X = 0 (center_cx = 48), Y = 5.5 (cy ~ 11), Z moving -Z.
+        // Place an INDESTRUCTIBLE voxel closer to the ball (cx = 49, cy = 11, cz = 70 -> ~0.7 u away)
+        // and two STANDARD voxels nearby:
+        //   - closer destructible: (cx = 50, cy = 11, cz = 70 -> ~1.17 u away)
+        //   - farther destructible: (cx = 51, cy = 11, cz = 70 -> ~1.64 u away)
+        // Also place a y=0 bedrock floor cell right underneath (should be ignored).
+        let center_cx = cfg.grid_w / 2;
+        let target_cy = 11;
+        let target_cz = 70;
+        mats[grid_idx(&cfg, center_cx, 0, target_cz)] = 1;
+        mats[grid_idx(&cfg, center_cx + 1, target_cy, target_cz)] = 2;
+        mats[grid_idx(&cfg, center_cx + 2, target_cy, target_cz)] = 1;
+        mats[grid_idx(&cfg, center_cx + 3, target_cy, target_cz)] = 1;
+        // Second target further along -Z so we can verify re-trigger after 0.09s cooldown.
+        let second_cz = 62;
+        mats[grid_idx(&cfg, center_cx + 2, target_cy, second_cz)] = 1;
+
+        let start_z = cfg.origin.z + (target_cz as f32 + 1.2) * cfg.voxel_size;
+        let start_y = cfg.origin.y + (target_cy as f32 + 0.5) * cfg.voxel_size;
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(0.0, start_y, start_z),
+            Vector3::new(0.0, 0.0, -30.0),
+            ELEM_LIGHTNING,
+            cfg.return_gravity,
+        );
+        flags[0] = 5; // stable ball_id
+
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut flyby_ticks = Vec::new();
+        let mut first_cell = -1i32;
+        let mut first_pos = Vector3::ZERO;
+        let mut first_extra = 0i32;
+
+        for tick in 0..16 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut pos,
+                &mut prev_pos,
+                &mut vel,
+                &mut params,
+                &mut flags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut flyby_cds,
+            );
+            assert!(
+                !hits.hit_type.contains(&HIT_VOXEL),
+                "fly-by ball must not collide or get blocked by adjacent voxels"
+            );
+            for (i, &ht) in hits.hit_type.iter().enumerate() {
+                if ht == HIT_LIGHTNING_FLYBY {
+                    flyby_ticks.push(tick);
+                    if first_cell < 0 {
+                        first_cell = hits.hit_cell_idx[i];
+                        first_pos = hits.hit_pos[i];
+                        first_extra = hits.hit_extra_i32[i];
+                    }
+                }
+            }
+        }
+
+        let expected_cell = grid_idx(&cfg, center_cx + 2, target_cy, target_cz) as i32;
+        assert_eq!(
+            first_cell, expected_cell,
+            "fly-by must pick closest solid non-bedrock destructible voxel"
+        );
+        let expected_world = cfg.origin
+            + Vector3::new(
+                (center_cx + 2) as f32 + 0.5,
+                target_cy as f32 + 0.5,
+                target_cz as f32 + 0.5,
+            ) * cfg.voxel_size;
+        assert!(
+            (first_pos - expected_world).length() < 1e-4,
+            "fly-by hit_pos must equal target voxel world center (got {first_pos:?}, expected {expected_world:?})"
+        );
+        let dec_cx = first_extra & 0xFF;
+        let dec_cy = (first_extra >> 8) & 0xFF;
+        let dec_cz = (first_extra >> 16) & 0xFF;
+        assert_eq!(
+            (dec_cx, dec_cy, dec_cz),
+            (center_cx + 2, target_cy, target_cz),
+            "hit_extra_i32 must pack (cx, cy, cz) cleanly"
+        );
+        assert!(
+            vel[0].z < -29.0,
+            "fly-by shock must never deflect or slow the Lightning ball (vel={:?})",
+            vel[0]
+        );
+        assert!(
+            flyby_ticks.len() >= 2,
+            "expected a second fly-by arc after 0.09s cooldown elapsed, got ticks {flyby_ticks:?}"
+        );
+        let tick_gap = flyby_ticks[1] - flyby_ticks[0];
+        let elapsed = tick_gap as f32 * DT_120HZ;
+        assert!(
+            elapsed >= LIGHTNING_FLYBY_COOLDOWN - 1e-4,
+            "fly-by arcs violated 0.09s cooldown throttle: elapsed={elapsed:.4}s (ticks {flyby_ticks:?})"
+        );
+    }
+
+    #[test]
+    fn lightning_flyby_ignores_non_lightning_elements_and_out_of_range_voxels() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        let mat_kind = [0u8, 1u8];
+
+        let center_cx = cfg.grid_w / 2;
+        let target_cy = 11;
+        let target_cz = 70;
+        mats[grid_idx(&cfg, center_cx + 2, target_cy, target_cz)] = 1;
+
+        let start_z = cfg.origin.z + (target_cz as f32 + 0.5) * cfg.voxel_size;
+        let start_y = cfg.origin.y + (target_cy as f32 + 0.5) * cfg.voxel_size;
+
+        // Non-Lightning elements within 1.85 u must NEVER emit HIT_LIGHTNING_FLYBY.
+        for elem in [0, 1, ELEM_FROST, ELEM_POISON] {
+            let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+                Vector3::new(0.0, start_y, start_z),
+                Vector3::new(0.0, 0.0, -24.0),
+                elem,
+                cfg.return_gravity,
+            );
+            let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut pos,
+                &mut prev_pos,
+                &mut vel,
+                &mut params,
+                &mut flags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut flyby_cds,
+            );
+            assert!(
+                !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
+                "element {elem} must not emit HIT_LIGHTNING_FLYBY"
+            );
+        }
+
+        // Lightning ball > 1.85 u away (x = -3.0 vs voxel at x ~ +1.17 -> dist ~ 4.17 u) must NOT emit.
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(-3.0, start_y, start_z),
+            Vector3::new(0.0, 0.0, -24.0),
+            ELEM_LIGHTNING,
+            cfg.return_gravity,
+        );
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let hits = step_balls_batch_in_place(
+            &cfg,
+            DT_120HZ,
+            &mut pos,
+            &mut prev_pos,
+            &mut vel,
+            &mut params,
+            &mut flags,
+            &mats,
+            &mat_kind,
+            &flags_grid,
+            &[],
+            &mut flyby_cds,
+        );
+        assert!(
+            !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
+            "Lightning ball outside 1.85u proximity shell must not emit HIT_LIGHTNING_FLYBY"
         );
     }
 }

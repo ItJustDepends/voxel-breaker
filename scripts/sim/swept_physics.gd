@@ -5,6 +5,8 @@ extends RefCounted
 ## Uses the native Rust VoxelKernel batch solver as primary engine path with a
 ## staged GDScript fallback sharing identical return-corridor and 1-hop semantics.
 
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+
 const MAX_SUB_BOUNCES: int = 4
 const MIN_VZ_ANGLE_DEG: float = 15.0
 const SIN_MIN_VZ_ANGLE: float = 0.25881904510252074 # sin(deg_to_rad(15.0))
@@ -32,6 +34,7 @@ const HIT_VOXEL: int = 2
 const HIT_MISS: int = 3
 const HIT_FORECOURT_HOP: int = 4
 const HIT_SPLIT_GATE: int = 5
+const HIT_LIGHTNING_FLYBY: int = BalanceConfigScript.HIT_LIGHTNING_FLYBY
 
 const RUST_BIT_ACTIVE: int = 1
 const RUST_BIT_METEOR: int = 2
@@ -482,6 +485,18 @@ static func _unpack_rust_hits(
 					})
 			HIT_SPLIT_GATE:
 				_handle_split_gate_crossing(ball, hpos, extra, split_gates, balls, events, overcharge_dmg_mult)
+			HIT_LIGHTNING_FLYBY:
+				var fcx: int = extra & 0xFF
+				var fcy: int = (extra >> 8) & 0xFF
+				var fcz: int = (extra >> 16) & 0xFF
+				var fcell := Vector3i(fcx, fcy, fcz)
+				if not grid.in_bounds(fcell.x, fcell.y, fcell.z):
+					var fcidx: int = hit_cell_idx[hi]
+					if fcidx >= 0 and fcidx < grid.materials.size():
+						var cz_f: int = fcidx / stride_z
+						var rem_f: int = fcidx - cz_f * stride_z
+						fcell = Vector3i(rem_f % gw, rem_f / gw, cz_f)
+				_apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult)
 			HIT_VOXEL:
 				var cidx: int = hit_cell_idx[hi]
 				if cidx >= 0 and cidx < grid.materials.size():
@@ -520,6 +535,8 @@ static func _apply_voxel_hit_events(
 			"pos": dmg_res.get("pos", hit_pos),
 			"mat_id": mat_id,
 			"ball_id": ball.id,
+			"hit_source": ball.last_hit_source,
+			"direct": true,
 		})
 	elif broken:
 		var brk_ev: Dictionary = {
@@ -532,6 +549,8 @@ static func _apply_voxel_hit_events(
 			"score": dmg_res.get("score", 100),
 			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
 			"source": "ball",
+			"hit_source": ball.last_hit_source,
+			"direct": true,
 			"ball_id": ball.id,
 			"element": ball.element,
 			"overcharged": ball.overcharged,
@@ -552,6 +571,8 @@ static func _apply_voxel_hit_events(
 			"kind": hit_kind,
 			"hp_left": dmg_res.get("hp_left", 1),
 			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
+			"hit_source": ball.last_hit_source,
+			"direct": true,
 			"ball_id": ball.id,
 			"element": ball.element,
 			"overcharged": ball.overcharged,
@@ -644,6 +665,8 @@ static func _handle_split_gate_crossing(
 		slot.echo_life = 6.5
 		slot.split_gen = maxi(1, ball.split_gen)
 		slot.worker_shot = ball.worker_shot
+		slot.last_hit_source = ball.last_hit_source
+		slot.missed_by_player = false
 		slot.reserved_for_player = false
 		slot.pos = gate_pos + c_dir * 0.45
 		slot.prev_pos = slot.pos
@@ -760,8 +783,142 @@ static func step_ball(
 
 	if ball.active:
 		_clamp_and_normalize_ball(ball, cmin, cmax, grid_max_z, any_bounce)
+		_scan_lightning_flyby_gd(ball, grid, dt, events, overcharge_dmg_mult)
 
 	return events
+
+
+static func _apply_lightning_flyby_shock(
+	ball: VoxelTypes.BallState,
+	grid: VoxelGrid,
+	cell: Vector3i,
+	hit_pos: Vector3,
+	events: Array[Dictionary],
+	overcharge_dmg_mult: float = 1.0
+) -> void:
+	if not grid.in_bounds(cell.x, cell.y, cell.z) or not grid.is_solid(cell.x, cell.y, cell.z):
+		return
+	var chip_dmg: int = maxi(
+		1,
+		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult)))
+	)
+	var dmg_res: Dictionary = grid.damage_cell(cell, chip_dmg, false)
+	var target_pos: Vector3 = dmg_res.get("pos", hit_pos)
+	events.append({
+		"type": "lightning_flyby",
+		"from": ball.pos,
+		"to": target_pos,
+		"cell": cell,
+		"ball_id": ball.id,
+		"intensity": clampf(ball.speed / 28.0, 0.5, 1.5),
+		"hit_source": ball.last_hit_source,
+	})
+	if bool(dmg_res.get("broken", false)):
+		events.append({
+			"type": "brick_break",
+			"cell": cell,
+			"pos": target_pos,
+			"mat_id": int(dmg_res.get("mat_id", 0)),
+			"color": dmg_res.get("color", Color(0.75, 0.55, 1.0)),
+			"kind": int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD)),
+			"score": int(dmg_res.get("score", 100)),
+			"audio_mat": int(dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE)),
+			"source": "ball",
+			"hit_source": ball.last_hit_source,
+			"direct": false,
+			"flyby": true,
+			"ball_id": ball.id,
+			"element": BalanceConfigScript.ELEM_LIGHTNING,
+			"overcharged": false,
+			"dmg_mult": ball.dmg_mult,
+			"worker_shot": ball.worker_shot,
+		})
+	elif bool(dmg_res.get("hit", false)):
+		events.append({
+			"type": "brick_hit",
+			"cell": cell,
+			"pos": target_pos,
+			"mat_id": int(dmg_res.get("mat_id", 0)),
+			"kind": int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD)),
+			"hp_left": int(dmg_res.get("hp_left", 1)),
+			"audio_mat": int(dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE)),
+			"hit_source": ball.last_hit_source,
+			"direct": false,
+			"flyby": true,
+			"ball_id": ball.id,
+			"element": BalanceConfigScript.ELEM_LIGHTNING,
+		})
+	var unlocks_var: Variant = dmg_res.get("group_unlocks", [])
+	if unlocks_var is Array:
+		for gu_var: Variant in unlocks_var:
+			if gu_var is Dictionary:
+				events.append(gu_var as Dictionary)
+
+
+static func _scan_lightning_flyby_gd(
+	ball: VoxelTypes.BallState,
+	grid: VoxelGrid,
+	dt: float,
+	events: Array[Dictionary],
+	overcharge_dmg_mult: float = 1.0
+) -> void:
+	if ball.flyby_cooldown > 0.0:
+		ball.flyby_cooldown = maxf(0.0, ball.flyby_cooldown - dt)
+	if ball.element != BalanceConfigScript.ELEM_LIGHTNING or ball.flyby_cooldown > 0.0 or grid == null:
+		return
+	var rad: float = BalanceConfigScript.LIGHTNING_FLYBY_RADIUS
+	var vs: float = grid.voxel_size
+	var inv_vs: float = 1.0 / vs
+	var orig: Vector3 = grid.origin
+	var min_x: int = maxi(0, int(floor((ball.pos.x - rad - orig.x) * inv_vs)))
+	var max_x: int = mini(grid.width - 1, int(floor((ball.pos.x + rad - orig.x) * inv_vs)))
+	var min_y: int = maxi(1, int(floor((ball.pos.y - rad - orig.y) * inv_vs)))
+	var max_y: int = mini(grid.height - 1, int(floor((ball.pos.y + rad - orig.y) * inv_vs)))
+	var min_z: int = maxi(0, int(floor((ball.pos.z - rad - orig.z) * inv_vs)))
+	var max_z: int = mini(grid.depth - 1, int(floor((ball.pos.z + rad - orig.z) * inv_vs)))
+	if min_x > max_x or min_y > max_y or min_z > max_z:
+		return
+
+	var mats: PackedByteArray = grid.materials
+	var kinds: PackedByteArray = VoxelPalettes._mat_kind
+	var gw: int = grid.width
+	var stride_z: int = gw * grid.height
+	var best_d_sq: float = rad * rad
+	var found: bool = false
+	var best_cell := Vector3i.ZERO
+	var best_pos := Vector3.ZERO
+
+	for cz: int in range(min_z, max_z + 1):
+		var wz: float = orig.z + (float(cz) + 0.5) * vs
+		var dz: float = wz - ball.pos.z
+		var dz_sq: float = dz * dz
+		var z_off: int = cz * stride_z
+		for cy: int in range(min_y, max_y + 1):
+			var wy: float = orig.y + (float(cy) + 0.5) * vs
+			var dy: float = wy - ball.pos.y
+			var dyz_sq: float = dz_sq + dy * dy
+			if dyz_sq >= best_d_sq:
+				continue
+			var row_off: int = z_off + cy * gw
+			for cx: int in range(min_x, max_x + 1):
+				var mid: int = mats[row_off + cx]
+				if mid == 0:
+					continue
+				var k: int = kinds[mid]
+				if k == VoxelTypes.BrickKind.INDESTRUCTIBLE or k == VoxelTypes.BrickKind.VAULT_GATE or k == VoxelTypes.BrickKind.BUMPER:
+					continue
+				var wx: float = orig.x + (float(cx) + 0.5) * vs
+				var dx: float = wx - ball.pos.x
+				var d_sq: float = dyz_sq + dx * dx
+				if d_sq < best_d_sq:
+					best_d_sq = d_sq
+					best_cell = Vector3i(cx, cy, cz)
+					best_pos = Vector3(wx, wy, wz)
+					found = true
+
+	if found:
+		ball.flyby_cooldown = BalanceConfigScript.LIGHTNING_FLYBY_COOLDOWN
+		_apply_lightning_flyby_shock(ball, grid, best_cell, best_pos, events, overcharge_dmg_mult)
 
 
 static func _integrate_return_gravity(

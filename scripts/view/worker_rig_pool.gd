@@ -9,12 +9,14 @@ extends Node3D
 ## - Elemental Pylons (Pyro Mortar, Cryo Spire, Tesla Coil): stepped stone/brass pedestals + rotating crystal tops
 ## - Demolition Sapper: yellow hardhat specialist beside a striped TNT keg stack
 ## - 4 Prism Split Gates: voxel projector pillars + glowing energy lattice + bold 2x/3x/5x/10x badge
-## - Golden Voxel PiÃ±ata: faceted HDR gold voxel star-crown + rotating diamond aura + 4 orbiting micro-cubes.
+## - Golden Voxel Piñata: faceted HDR gold voxel star-crown + rotating diamond aura + 4 orbiting micro-cubes.
+## - Echo Clones (up to 3): translucent cyan-rimmed holographic voxel batters + shrinking ground lifetime rings.
 
 const MAX_AI_BATTERS: int = 8
 const MAX_CANNONS: int = 2
 const MAX_DRONES: int = 2
 const MAX_SPLIT_GATES: int = 4
+const MAX_ECHO_CLONES: int = 3
 const SUB_VOX: float = 0.09
 
 const RANK_COLORS: Array[Color] = [
@@ -40,8 +42,17 @@ var _batter_r_legs: Array[Node3D] = []
 var _batter_hat_mats: Array[StandardMaterial3D] = []
 var _batter_bat_mats: Array[StandardMaterial3D] = []
 var _batter_visor_nodes: Array[MeshInstance3D] = []
+var _batter_crest_nodes: Array[MeshInstance3D] = []
 var _batter_strides: PackedFloat32Array = PackedFloat32Array()
 var _batter_style_cache: PackedInt32Array = PackedInt32Array()
+
+# 3 Translucent Cyan Holographic Echo Clones
+var _holo_mat: ShaderMaterial
+var _echo_roots: Array[Node3D] = []
+var _echo_torsos: Array[Node3D] = []
+var _echo_bats: Array[Node3D] = []
+var _echo_rings: Array[MeshInstance3D] = []
+var _echo_ring_mats: Array[StandardMaterial3D] = []
 
 # 2 Flank Pitching Cannons
 var _cannon_roots: Array[Node3D] = []
@@ -70,7 +81,7 @@ var _gate_pane_mats: Array[StandardMaterial3D] = []
 var _gate_labels: Array[Label3D] = []
 var _gate_mult_cache: PackedInt32Array = PackedInt32Array()
 
-# Faceted Golden Voxel PiÃ±ata Star-Crown + 4 Orbiting Micro-Cubes
+# Faceted Golden Voxel Piñata Star-Crown + 4 Orbiting Micro-Cubes
 var _pinata_root: Node3D
 var _pinata_star: Node3D
 var _pinata_ring: MeshInstance3D
@@ -97,6 +108,7 @@ func _ensure_built() -> void:
 		_voxel_mat.set_shader_parameter("u_dither_alpha", 1.0)
 
 	_build_ai_batters()
+	_build_echo_clones()
 	_build_pitching_cannons()
 	_build_magnet_drones()
 	_build_sideline_specialists()
@@ -204,7 +216,7 @@ func _build_ai_batters() -> void:
 		brim_mi.position = Vector3(0.0, 0.825, -0.24)
 		torso.add_child(brim_mi)
 
-		# Glowing tactical visor shown for Pro Sluggers
+		# Glowing tactical visor & helmet crest shown for Pro Sluggers
 		var visor_mi := MeshInstance3D.new()
 		visor_mi.mesh = visor_box
 		visor_mi.material_override = visor_mat
@@ -212,6 +224,16 @@ func _build_ai_batters() -> void:
 		visor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		visor_mi.visible = false
 		torso.add_child(visor_mi)
+
+		var crest_box := BoxMesh.new()
+		crest_box.size = Vector3(0.09, 0.14, 0.42)
+		var crest_mi := MeshInstance3D.new()
+		crest_mi.mesh = crest_box
+		crest_mi.material_override = visor_mat
+		crest_mi.position = Vector3(0.0, 0.96, 0.02)
+		crest_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		crest_mi.visible = false
+		torso.add_child(crest_mi)
 
 		# Sculpted two-piece Slugger Bat
 		var bat_pivot := Node3D.new()
@@ -262,6 +284,102 @@ func _build_ai_batters() -> void:
 		_batter_hat_mats.append(hat_mat)
 		_batter_bat_mats.append(bat_mat)
 		_batter_visor_nodes.append(visor_mi)
+		_batter_crest_nodes.append(crest_mi)
+
+
+func _build_echo_clones() -> void:
+	var holo_shader := Shader.new()
+	holo_shader.code = """shader_type spatial;
+render_mode blend_mix, depth_draw_opaque, cull_back, unshaded;
+uniform vec3 u_holo_col = vec3(0.24, 0.96, 1.0);
+varying vec3 v_world_p;
+void vertex() {
+	v_world_p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float fres = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 2.1);
+	float scan = 0.5 + 0.5 * sin(v_world_p.y * 34.0 - TIME * 12.0);
+	float pulse = 0.88 + 0.12 * sin(TIME * 7.0);
+	vec3 rim = mix(u_holo_col * 0.65, vec3(0.75, 1.0, 1.0), fres);
+	ALBEDO = rim * (1.25 + fres * 1.45) * pulse;
+	ALPHA = clamp(0.24 + fres * 0.56 + scan * 0.10, 0.20, 0.88);
+}
+"""
+	_holo_mat = ShaderMaterial.new()
+	_holo_mat.shader = holo_shader
+
+	var body_mesh: ArrayMesh = _make_batter_body_mesh(true)
+	var leg_mesh: ArrayMesh = _make_batter_leg_mesh()
+	var cap_box := BoxMesh.new()
+	cap_box.size = Vector3(0.40, 0.13, 0.39)
+	var bat_box := BoxMesh.new()
+	bat_box.size = Vector3(1.55, 0.16, 0.16)
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 0.82
+	ring_mesh.outer_radius = 0.98
+	ring_mesh.rings = 8
+	ring_mesh.ring_segments = 4
+
+	for i: int in range(MAX_ECHO_CLONES):
+		var root := Node3D.new()
+		root.name = "EchoClone_%d" % i
+		root.visible = false
+		add_child(root)
+
+		var torso := Node3D.new()
+		torso.position = Vector3(0.0, 0.64, 0.0)
+		root.add_child(torso)
+
+		var body_mi := MeshInstance3D.new()
+		body_mi.mesh = body_mesh
+		body_mi.material_override = _holo_mat
+		body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		torso.add_child(body_mi)
+
+		var cap_mi := MeshInstance3D.new()
+		cap_mi.mesh = cap_box
+		cap_mi.material_override = _holo_mat
+		cap_mi.position = Vector3(0.0, 0.86, 0.0)
+		cap_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		torso.add_child(cap_mi)
+
+		var bat_piv := Node3D.new()
+		bat_piv.position = Vector3(0.32, 0.30, -0.16)
+		torso.add_child(bat_piv)
+
+		var bat_mi := MeshInstance3D.new()
+		bat_mi.mesh = bat_box
+		bat_mi.material_override = _holo_mat
+		bat_mi.position = Vector3(0.76, 0.0, 0.0)
+		bat_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bat_piv.add_child(bat_mi)
+
+		for sx: float in [-0.14, 0.14]:
+			var leg_mi := MeshInstance3D.new()
+			leg_mi.mesh = leg_mesh
+			leg_mi.material_override = _holo_mat
+			leg_mi.position = Vector3(sx - 0.5 * SUB_VOX, 0.60, -0.5 * SUB_VOX)
+			leg_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(leg_mi)
+
+		var ring_mat := StandardMaterial3D.new()
+		ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		ring_mat.albedo_color = Color(0.28, 0.96, 1.0, 0.82)
+
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.mesh = ring_mesh
+		ring_mi.material_override = ring_mat
+		ring_mi.position = Vector3(0.0, 0.06, 0.0)
+		ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(ring_mi)
+
+		_echo_roots.append(root)
+		_echo_torsos.append(torso)
+		_echo_bats.append(bat_piv)
+		_echo_rings.append(ring_mi)
+		_echo_ring_mats.append(ring_mat)
 
 
 func _make_batter_body_mesh(is_pro: bool) -> ArrayMesh:
@@ -671,7 +789,7 @@ func _make_elemental_pylon(node_name: String, ped_mesh: ArrayMesh, glow_col: Col
 	glow_mat.roughness = 0.14
 
 	if variant == 0:
-		# Pyro: interlocking blazing diamond flame cubes
+		# Pyro: interlocking blazing diamond flame cubes + twin rear pressurized fuel tanks
 		var b := BoxMesh.new()
 		b.size = Vector3(0.68, 0.68, 0.68)
 		for rot: Vector3 in [Vector3(45, 0, 45), Vector3(0, 45, 0)]:
@@ -680,8 +798,31 @@ func _make_elemental_pylon(node_name: String, ped_mesh: ArrayMesh, glow_col: Col
 			mi.material_override = glow_mat
 			mi.rotation_degrees = rot
 			top_piv.add_child(mi)
+		var tank_mat := StandardMaterial3D.new()
+		tank_mat.albedo_color = Color(0.84, 0.22, 0.14)
+		tank_mat.metallic = 0.45
+		tank_mat.roughness = 0.36
+		var tank_cap_mat := StandardMaterial3D.new()
+		tank_cap_mat.albedo_color = Color(0.92, 0.72, 0.24)
+		tank_cap_mat.metallic = 0.80
+		tank_cap_mat.roughness = 0.28
+		var tank_box := BoxMesh.new()
+		tank_box.size = Vector3(0.32, 0.86, 0.32)
+		var tank_cap := BoxMesh.new()
+		tank_cap.size = Vector3(0.36, 0.14, 0.36)
+		for tx: float in [-0.24, 0.24]:
+			var tm := MeshInstance3D.new()
+			tm.mesh = tank_box
+			tm.material_override = tank_mat
+			tm.position = Vector3(tx, 0.96, 0.56)
+			root.add_child(tm)
+			var tc := MeshInstance3D.new()
+			tc.mesh = tank_cap
+			tc.material_override = tank_cap_mat
+			tc.position = Vector3(tx, 1.42, 0.56)
+			root.add_child(tc)
 	elif variant == 1:
-		# Cryo: tall faceted frost crystal spire + 2 side shards
+		# Cryo: tall faceted frost crystal spire + 2 side shards + wrapped cooling cryo-coils
 		var spire := BoxMesh.new()
 		spire.size = Vector3(0.42, 1.15, 0.42)
 		var main_s := MeshInstance3D.new()
@@ -698,8 +839,20 @@ func _make_elemental_pylon(node_name: String, ped_mesh: ArrayMesh, glow_col: Col
 			sm.position = Vector3(sx, -0.18, 0.0)
 			sm.rotation_degrees = Vector3(0.0, 0.0, -sx * 45.0)
 			top_piv.add_child(sm)
+		var coil_ring := TorusMesh.new()
+		coil_ring.inner_radius = 0.42
+		coil_ring.outer_radius = 0.54
+		coil_ring.rings = 8
+		coil_ring.ring_segments = 4
+		for cy_off: float in [0.62, 0.96, 1.30]:
+			var cm := MeshInstance3D.new()
+			cm.mesh = coil_ring
+			cm.material_override = glow_mat
+			cm.position = Vector3(0.0, cy_off, 0.0)
+			cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(cm)
 	else:
-		# Tesla: stacked copper coil rings + glowing violet plasma orb
+		# Tesla: stacked copper coil rings + twin forked brass discharge horns + violet plasma orb
 		var copper_mat := StandardMaterial3D.new()
 		copper_mat.albedo_color = Color(0.86, 0.52, 0.24)
 		copper_mat.metallic = 0.88
@@ -712,6 +865,22 @@ func _make_elemental_pylon(node_name: String, ped_mesh: ArrayMesh, glow_col: Col
 			rm.material_override = copper_mat
 			rm.position = Vector3(0.0, ry, 0.0)
 			top_piv.add_child(rm)
+		var horn_b := BoxMesh.new()
+		horn_b.size = Vector3(0.14, 0.64, 0.14)
+		var tip_b := BoxMesh.new()
+		tip_b.size = Vector3(0.20, 0.20, 0.20)
+		for hx: float in [-1.0, 1.0]:
+			var hm := MeshInstance3D.new()
+			hm.mesh = horn_b
+			hm.material_override = copper_mat
+			hm.position = Vector3(hx * 0.48, 0.48, 0.0)
+			hm.rotation_degrees = Vector3(0.0, 0.0, -hx * 28.0)
+			top_piv.add_child(hm)
+			var htip := MeshInstance3D.new()
+			htip.mesh = tip_b
+			htip.material_override = glow_mat
+			htip.position = Vector3(hx * 0.64, 0.78, 0.0)
+			top_piv.add_child(htip)
 		var orb := BoxMesh.new()
 		orb.size = Vector3(0.50, 0.50, 0.50)
 		var om := MeshInstance3D.new()
@@ -938,7 +1107,7 @@ func _build_golden_pinata() -> void:
 	_pinata_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_pinata_root.add_child(_pinata_ring)
 
-	# 4 orbiting golden micro-cubes swirling around the PiÃ±ata star
+	# 4 orbiting golden micro-cubes swirling around the Piñata star
 	var orb_box := BoxMesh.new()
 	orb_box.size = Vector3(0.28, 0.28, 0.28)
 	for k: int in range(4):
@@ -967,6 +1136,8 @@ func clear_all() -> void:
 		r.visible = false
 	for r: Node3D in _gate_roots:
 		r.visible = false
+	for r: Node3D in _echo_roots:
+		r.visible = false
 	_pyro_pylon.visible = false
 	_cryo_pylon.visible = false
 	_tesla_pylon.visible = false
@@ -980,49 +1151,36 @@ func sync_from_sim(sim: GameSim, dt: float) -> void:
 		return
 	_time += dt
 
-	var workers_var: Variant = sim.get("workers")
-	var econ_var: Variant = sim.get("economy")
 	var frac: float = clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
 
 	var used_batters: int = 0
 	var used_cannons: int = 0
 	var used_drones: int = 0
 
-	if workers_var != null:
-		var crew_var: Variant = workers_var.get("crew")
-		if crew_var is Array:
-			for m_var: Variant in (crew_var as Array):
-				if m_var == null or not bool(m_var.get("active")):
-					continue
-				var u_type: int = int(m_var.get("unit_type"))
-				var m_pos: Vector3 = m_var.get("pos")
-				var m_prev: Vector3 = m_var.get("prev_pos")
-				var vis_pos: Vector3 = m_prev.lerp(m_pos, frac)
-				var m_vel: Vector3 = m_var.get("vel")
-				var m_yaw: float = float(m_var.get("aim_yaw"))
-				var sw_t: float = float(m_var.get("swing_timer"))
-				var rank: int = clampi(int(m_var.get("rank_tier")), 0, RANK_COLORS.size() - 1)
+	if sim.workers != null:
+		for m: VoxelTypes.CrewMemberState in sim.workers.crew:
+			if m == null or not m.active:
+				continue
+			var vis_pos: Vector3 = m.prev_pos.lerp(m.pos, frac)
+			var rank: int = clampi(m.rank_tier, 0, RANK_COLORS.size() - 1)
+			if (m.unit_type == 0 or m.unit_type == 3) and used_batters < MAX_AI_BATTERS:
+				_sync_ai_batter(used_batters, m.unit_type == 3, vis_pos, m.vel, m.aim_yaw, m.swing_timer, rank, dt)
+				used_batters += 1
+			elif m.unit_type == 1 and used_cannons < MAX_CANNONS:
+				_sync_cannon(used_cannons, vis_pos, m.aim_yaw, dt)
+				used_cannons += 1
+			elif m.unit_type == 2 and used_drones < MAX_DRONES:
+				_sync_drone(used_drones, vis_pos, dt)
+				used_drones += 1
 
-				if (u_type == 0 or u_type == 3) and used_batters < MAX_AI_BATTERS:
-					_sync_ai_batter(used_batters, u_type == 3, vis_pos, m_vel, m_yaw, sw_t, rank, dt)
-					used_batters += 1
-				elif u_type == 1 and used_cannons < MAX_CANNONS:
-					_sync_cannon(used_cannons, vis_pos, m_yaw, dt)
-					used_cannons += 1
-				elif u_type == 2 and used_drones < MAX_DRONES:
-					_sync_drone(used_drones, vis_pos, dt)
-					used_drones += 1
-
-		var gates_var: Variant = workers_var.get("split_gates")
 		var used_gates: int = 0
-		if gates_var is Array:
-			for g_var: Variant in (gates_var as Array):
-				if used_gates >= MAX_SPLIT_GATES:
-					break
-				if g_var == null or not bool(g_var.get("active")):
-					continue
-				_sync_split_gate(used_gates, g_var.get("pos"), g_var.get("half_extents"), int(g_var.get("mult")))
-				used_gates += 1
+		for g: VoxelTypes.SplitGateState in sim.workers.split_gates:
+			if used_gates >= MAX_SPLIT_GATES:
+				break
+			if g == null or not g.active:
+				continue
+			_sync_split_gate(used_gates, g.pos, g.half_extents, g.mult)
+			used_gates += 1
 		for gi: int in range(used_gates, MAX_SPLIT_GATES):
 			_gate_roots[gi].visible = false
 	else:
@@ -1036,15 +1194,14 @@ func sync_from_sim(sim: GameSim, dt: float) -> void:
 	for di: int in range(used_drones, MAX_DRONES):
 		_drone_roots[di].visible = false
 
-	_sync_specialists(sim, econ_var)
+	_sync_specialists(sim)
 
-	# Sync Faceted Golden Voxel PiÃ±ata Star + 4 Orbiting Micro-Cubes
-	var pinata_var: Variant = sim.get("golden_pinata")
-	if pinata_var != null and bool(pinata_var.get("active")):
-		var p_pos: Vector3 = pinata_var.get("pos")
-		var bob: float = sin(_time * 4.5 + float(pinata_var.get("bob_phase"))) * 0.25
+	# Sync Faceted Golden Voxel Piñata Star + 4 Orbiting Micro-Cubes
+	var pinata: VoxelTypes.GoldenPinataState = sim.golden_pinata
+	if pinata != null and pinata.active:
+		var bob: float = sin(_time * 4.5 + pinata.bob_phase) * 0.25
 		_pinata_root.visible = true
-		_pinata_root.position = p_pos + Vector3(0.0, bob, 0.0)
+		_pinata_root.position = pinata.pos + Vector3(0.0, bob, 0.0)
 		_pinata_star.rotation = Vector3(_time * 1.4, _time * 2.6, _time * 0.9)
 		_pinata_ring.rotation = Vector3(PI * 0.5, _time * 3.2, 0.0)
 		var pulse_sc: float = 1.0 + 0.10 * sin(_time * 8.0)
@@ -1059,6 +1216,56 @@ func sync_from_sim(sim: GameSim, dt: float) -> void:
 		_pinata_root.visible = false
 
 
+func sync_echo_clones(clone_state: Dictionary, _dt: float) -> void:
+	_ensure_built()
+	var clones_var: Variant = clone_state.get("clones", [])
+	var used: int = 0
+	if clones_var is Array:
+		for item: Variant in (clones_var as Array):
+			if used >= MAX_ECHO_CLONES:
+				break
+			if not (item is Dictionary):
+				continue
+			var c: Dictionary = item as Dictionary
+			if not bool(c.get("active", true)):
+				continue
+			var ttl: float = float(c.get("ttl", c.get("remaining", 0.0)))
+			var max_ttl: float = maxf(0.1, float(c.get("max_ttl", c.get("duration", 4.5))))
+			var life_ratio: float = clampf(ttl / max_ttl, 0.0, 1.0)
+			if ttl <= 0.0:
+				continue
+
+			var root: Node3D = _echo_roots[used]
+			root.visible = true
+			var hover_y: float = sin(_time * 6.5 + float(used) * 2.1) * 0.045
+			root.position = (c.get("pos", Vector3.ZERO) as Vector3) + Vector3(0.0, hover_y, 0.0)
+			var yaw: float = float(c.get("aim_yaw", c.get("yaw", 0.0)))
+			root.rotation = Vector3(0.0, yaw, 0.0)
+
+			var sw_t: float = float(c.get("swing_timer", 0.0))
+			var torso: Node3D = _echo_torsos[used]
+			var bat: Node3D = _echo_bats[used]
+			if sw_t > 0.0:
+				var prog: float = clampf(1.0 - sw_t / 0.24, 0.0, 1.0)
+				var whip: float = 1.0 - pow(1.0 - prog, 3.0)
+				torso.rotation.y = deg_to_rad(lerpf(-46.0, 74.0, whip))
+				bat.rotation_degrees = Vector3(0.0, lerpf(-100.0, 82.0, whip), 10.0)
+			else:
+				torso.rotation.y = deg_to_rad(-24.0 + sin(_time * 4.0 + float(used)) * 5.0)
+				bat.rotation_degrees = Vector3(10.0, -76.0, 26.0)
+
+			var ring_sc: float = lerpf(0.28, 1.15, life_ratio)
+			_echo_rings[used].scale = Vector3(ring_sc, 1.0, ring_sc)
+			_echo_rings[used].rotation.y = _time * 2.8 + float(used)
+			var blink: float = (0.55 + 0.45 * sin(_time * 26.0)) if ttl < 1.0 else 1.0
+			_echo_ring_mats[used].albedo_color = Color(0.28, 0.96, 1.0, clampf(0.32 + life_ratio * 0.55, 0.25, 0.90) * blink)
+			used += 1
+
+	for i: int in range(used, MAX_ECHO_CLONES):
+		if _echo_roots[i].visible:
+			_echo_roots[i].visible = false
+
+
 func _sync_ai_batter(idx: int, is_pro: bool, pos: Vector3, vel: Vector3, yaw: float, swing_t: float, rank: int, dt: float) -> void:
 	var root: Node3D = _batter_roots[idx]
 	root.visible = true
@@ -1071,6 +1278,7 @@ func _sync_ai_batter(idx: int, is_pro: bool, pos: Vector3, vel: Vector3, yaw: fl
 		_batter_rookie_bodies[idx].visible = not is_pro
 		_batter_pro_bodies[idx].visible = is_pro
 		_batter_visor_nodes[idx].visible = is_pro
+		_batter_crest_nodes[idx].visible = is_pro
 		var r_col: Color = RANK_COLORS[rank]
 		_batter_hat_mats[idx].albedo_color = r_col
 		_batter_hat_mats[idx].emission = r_col
@@ -1122,48 +1330,45 @@ func _sync_drone(idx: int, pos: Vector3, dt: float) -> void:
 	_drone_cores[idx].scale = Vector3.ONE * pulse
 
 
-func _sync_specialists(sim: GameSim, econ_var: Variant) -> void:
-	if econ_var == null:
+func _sync_specialists(sim: GameSim) -> void:
+	if sim.economy == null:
 		_pyro_pylon.visible = false
 		_cryo_pylon.visible = false
 		_tesla_pylon.visible = false
 		_sapper_node.visible = false
 		return
 
-	var counts_var: Variant = econ_var.get("unit_counts")
-	if not (counts_var is PackedInt32Array):
-		return
-	var counts: PackedInt32Array = counts_var as PackedInt32Array
+	var counts: PackedInt32Array = sim.economy.unit_counts
 	if counts.size() < 10:
 		return
 
 	var half_w: float = 14.0
 	var ground_y: float = VoxelTypes.APRON_GROUND_Y
 	if sim.grid != null:
-		var cmax: Variant = sim.grid.get("court_max")
-		if cmax is Vector3:
-			half_w = maxf(6.5, (cmax as Vector3).x - 0.8)
+		half_w = maxf(6.5, sim.grid.court_max.x - 0.8)
+
+	var crew_arr: Array[VoxelTypes.CrewMemberState] = sim.workers.crew if sim.workers != null else []
 
 	_pyro_pylon.visible = counts[4] > 0
 	if _pyro_pylon.visible:
-		_pyro_pylon.position = Vector3(-half_w, ground_y, -7.2)
+		_pyro_pylon.position = crew_arr[12].pos if (crew_arr.size() > 12 and crew_arr[12].active) else Vector3(-half_w, ground_y, 7.6)
 		_pyro_top.position.y = 2.05 + sin(_time * 4.2) * 0.12
 		_pyro_top.rotation.y = _time * 2.4
 
 	_cryo_pylon.visible = counts[5] > 0
 	if _cryo_pylon.visible:
-		_cryo_pylon.position = Vector3(half_w, ground_y, -7.2)
+		_cryo_pylon.position = crew_arr[13].pos if (crew_arr.size() > 13 and crew_arr[13].active) else Vector3(half_w, ground_y, 7.6)
 		_cryo_top.position.y = 2.05 + sin(_time * 3.8 + 1.2) * 0.12
 		_cryo_top.rotation.y = -_time * 2.0
 
 	_tesla_pylon.visible = counts[6] > 0
 	if _tesla_pylon.visible:
-		_tesla_pylon.position = Vector3(-half_w, ground_y, -4.2)
+		_tesla_pylon.position = crew_arr[14].pos if (crew_arr.size() > 14 and crew_arr[14].active) else Vector3(-half_w, ground_y, 8.8)
 		_tesla_top.rotation.y = _time * 3.8
 
 	_sapper_node.visible = counts[7] > 0
 	if _sapper_node.visible:
-		_sapper_node.position = Vector3(half_w, ground_y, -4.2)
+		_sapper_node.position = crew_arr[15].pos if (crew_arr.size() > 15 and crew_arr[15].active) else Vector3(half_w, ground_y, -4.2)
 		var sp_sc: float = 0.7 + 0.55 * absf(sin(_time * 18.0))
 		_sapper_spark.scale = Vector3.ONE * sp_sc
 

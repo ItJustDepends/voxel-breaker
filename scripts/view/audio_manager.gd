@@ -29,6 +29,7 @@ const ELEM_NONE: int = 0
 const ELEM_FIRE: int = 1
 const ELEM_FROST: int = 2
 const ELEM_LIGHTNING: int = 3
+const ELEM_POISON: int = 4
 const ELEM_VOID: int = 4
 
 const GRAIN_DEBRIS: int = 0
@@ -51,7 +52,12 @@ const CD_SHOP: int = 6
 const CD_REFINERY: int = 7
 const CD_WORKER_BAT: int = 8
 const CD_BUMPER: int = 9
-const CD_COUNT: int = 10
+const CD_LIGHTNING_FLYBY: int = 10
+const CD_POISON: int = 11
+const CD_ECHO_DEPLOY: int = 12
+const CD_ECHO_SWING: int = 13
+const CD_COMBO_BREAK: int = 14
+const CD_COUNT: int = 15
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
 const GRAVITY_REF: float = 28.0
@@ -492,6 +498,8 @@ func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, 
 			for j: int in range(clampi(jumps, 1, 6)):
 				var off := Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(-0.8, 1.4), _rng.randf_range(-1.5, 1.5))
 				_enqueue_grain(0.018 * float(j + 1) + _rng.randf_range(0.0, 0.012), wpos + off, AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rng.randf_range(0.92, 1.36), GRAIN_LIGHTNING_TICK)
+		ELEM_POISON:
+			play_poison_splash(intensity, wpos)
 		_:
 			_play_impact(&"core_break", -2.5 + gain_db, _rng.randf_range(0.92, 1.08))
 
@@ -609,6 +617,63 @@ func play_currency_unlock(currency_id: String = "") -> void:
 func play_refinery_transmute() -> void:
 	if _try_cooldown_slot(CD_REFINERY, 65):
 		_play_impact(&"refinery_transmute", -1.8, _rng.randf_range(0.97, 1.05))
+
+
+func play_lightning_flyby(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_LIGHTNING_FLYBY, 42)
+	if duck_db < -100.0:
+		return
+	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.0, -4.5, 2.0)
+	_play_world(&"lightning_flyby", _world_pos(pos), -4.2 + gain_db + duck_db, _rng.randf_range(0.88, 1.24))
+
+
+func play_poison_splash(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_POISON, 55)
+	if duck_db < -100.0:
+		return
+	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.0, -4.5, 2.0)
+	_play_world(&"poison_splash", _world_pos(pos), -3.2 + gain_db + duck_db, _rng.randf_range(0.90, 1.14))
+
+
+func play_echo_clone_deploy(pos: Vector3 = Vector3.ZERO) -> void:
+	if not _try_cooldown_slot(CD_ECHO_DEPLOY, 45):
+		return
+	_play_impact(&"echo_clone_deploy", -2.6, _rng.randf_range(0.96, 1.06))
+	if pos != Vector3.ZERO:
+		_play_world(&"echo_clone_deploy", pos, -6.5, _rng.randf_range(0.98, 1.04))
+
+
+func play_echo_clone_swing(pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_ECHO_SWING, 45)
+	if duck_db < -100.0:
+		return
+	var wpos: Vector3 = pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0)
+	_play_world(&"echo_clone_swing", wpos, -4.4 + duck_db, _rng.randf_range(0.94, 1.12))
+
+
+func play_combo_break() -> void:
+	if _try_cooldown_slot(CD_COMBO_BREAK, 120):
+		_play_impact(&"combo_break", -4.2, _rng.randf_range(0.97, 1.03))
+
+
+func play_contract_offer() -> void:
+	if _ready_to_play():
+		_play_impact(&"contract_offer", -4.6, 1.0)
+
+
+func play_contract_accept() -> void:
+	if _ready_to_play():
+		_play_impact(&"contract_accept", -2.2, 1.0)
+
+
+func play_contract_progress() -> void:
+	if _ready_to_play():
+		_play_impact(&"contract_progress", -2.0, 1.0)
+
+
+func play_contract_complete() -> void:
+	if _ready_to_play():
+		_play_impact(&"contract_complete", -1.2, 1.0)
 
 
 func play_dash() -> void:

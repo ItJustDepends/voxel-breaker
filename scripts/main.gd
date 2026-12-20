@@ -55,7 +55,22 @@ var _has_move_actions: bool = false
 var _has_shop_action: bool = false
 
 
+func _bind_menu_controls() -> void:
+	var bindings := {
+		"ui_accept": JOY_BUTTON_A, "ui_cancel": JOY_BUTTON_B,
+		"ui_left": JOY_BUTTON_DPAD_LEFT, "ui_right": JOY_BUTTON_DPAD_RIGHT,
+		"ui_up": JOY_BUTTON_DPAD_UP, "ui_down": JOY_BUTTON_DPAD_DOWN
+	}
+	for action: String in bindings:
+		var button := InputEventJoypadButton.new()
+		button.device = -1
+		button.button_index = bindings[action]
+		if not InputMap.action_has_event(action, button):
+			InputMap.action_add_event(action, button)
+
+
 func _ready() -> void:
+	_bind_menu_controls()
 	_is_headless = (DisplayServer.get_name() == "headless")
 	_settings_mgr = get_node_or_null("/root/SettingsManager")
 	_steam_bridge = get_node_or_null("/root/SteamBridge")
@@ -161,7 +176,10 @@ func _connect_signals() -> void:
 		hud.next_stage_requested.connect(_on_next_stage_requested)
 		hud.restart_requested.connect(_on_restart_requested)
 		hud.settings_requested.connect(_on_toggle_pause)
+		hud.guide_requested.connect(_open_guide)
 		hud.shop_requested.connect(_toggle_shop)
+		hud.contract_accept_requested.connect(_on_contract_accept)
+		hud.contract_skip_requested.connect(_on_contract_skip)
 
 	if shop_drawer != null:
 		shop_drawer.upgrade_bought.connect(_on_upgrade_bought)
@@ -173,6 +191,9 @@ func _connect_signals() -> void:
 		settings_menu.resume_requested.connect(_on_resume_requested)
 		settings_menu.restart_requested.connect(_on_restart_requested)
 		settings_menu.quit_requested.connect(_on_quit_requested)
+		settings_menu.hide_contract_offers_toggled.connect(_on_hide_contract_offers_toggled)
+		if sim != null and "economy" in sim and sim.get("economy") != null:
+			settings_menu.set_hide_contract_offers(bool(sim.get("economy").get("hide_contract_offers")))
 
 	var settings_node := _get_settings_manager()
 	if settings_node != null and settings_node.has_signal("settings_changed"):
@@ -188,6 +209,13 @@ func _connect_signals() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if (_paused or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
+		if _is_shop_open():
+			shop_drawer.close_drawer()
+		else:
+			_set_paused(false)
+		get_viewport().set_input_as_handled()
+		return
 	if _is_action_just_pressed_event(event, "pause"):
 		if _is_shop_open():
 			shop_drawer.close_drawer()
@@ -230,7 +258,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
-	# Live A/B/C Tempo hotkeys (F1 = Fast Arcade, F2 = Balanced, F3 = Deliberate)
+	# Live A/B/C Tempo hotkeys (F1-F3), non-pausing Contract hotkeys (C/V/X), Poison [4], Echo Clone [Q/F]
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -246,9 +274,42 @@ func _unhandled_input(event: InputEvent) -> void:
 				_switch_tempo_live(VoxelTypes.TempoPreset.DELIBERATE)
 				get_viewport().set_input_as_handled()
 				return
+			elif _is_live_play_phase(sim.phase) and _handle_contract_key(ke.keycode):
+				get_viewport().set_input_as_handled()
+				return
+			elif _is_live_play_phase(sim.phase) and not _is_shop_open():
+				if ke.keycode == KEY_Q or ke.keycode == KEY_F:
+					_request_echo_clone()
+					get_viewport().set_input_as_handled()
+					return
+				elif ke.keycode == KEY_4:
+					_request_select_element(4)
+					get_viewport().set_input_as_handled()
+					return
+				elif ke.keycode == KEY_1 or ke.keycode == KEY_2 or ke.keycode == KEY_3:
+					_request_select_element(ke.keycode - KEY_0)
+					get_viewport().set_input_as_handled()
+					return
+
+	# Gamepad non-pausing Contract (D-Pad Up/Down/Left/Right) & Echo Clone (LB)
+	if event is InputEventJoypadButton:
+		var jb := event as InputEventJoypadButton
+		if jb.pressed and _is_live_play_phase(sim.phase):
+			if not _is_shop_open() and _handle_contract_joypad(jb.button_index):
+				get_viewport().set_input_as_handled()
+				return
+			if not _is_shop_open() and jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
+				_request_echo_clone()
+				get_viewport().set_input_as_handled()
+				return
 
 	# While Shop Drawer is open, clicks go to Shop UI while 3D arena keeps running live!
 	if _is_shop_open():
+		return
+
+	if _is_live_play_phase(sim.phase) and _is_action_just_pressed_event(event, "deploy_echo_clone"):
+		_request_echo_clone()
+		get_viewport().set_input_as_handled()
 		return
 
 	# Release Hold-to-Charge Cataclysm Swing cleanly on LMB/RT release
@@ -548,13 +609,14 @@ func _toggle_shop() -> void:
 		if hud != null:
 			hud.set_shop_open_state(true)
 		if arena != null and arena.has_method("set_shop_open"):
-			arena.call("set_shop_open", true)
+			arena.call("set_shop_open", not bool(_settings_mgr.get_value("reduce_menu_motion", false)) if _settings_mgr != null else true)
 
 
 func _on_shop_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.set_shop_open_state(false)
+		hud.set_focus_blocked(_paused)
 	if arena != null and arena.has_method("set_shop_open"):
 		arena.call("set_shop_open", false)
 
@@ -600,10 +662,10 @@ func _on_upgrade_bought(id: String, mode: int) -> void:
 		return
 
 	if is_ref:
-		_play_audio("play_refinery_transmute", [])
 		if int(res.get("total_transmutes", 0)) >= 5:
 			_steam_unlock("ACH_REFINERY_MASTER")
 		if not handled_by_sim:
+			_play_audio("play_refinery_transmute", [])
 			_pending_events.append({"type": "refinery_transmute", "id": id, "grants": res.get("grants", {})})
 			for uev: Variant in res.get("unlocked_events", []):
 				if uev is Dictionary:
@@ -756,6 +818,28 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 				_steam_unlock("ACH_PARRY_FIREBALL")
 				_steam_rumble(0.62, 0.90, 0.18, 4)
 
+			"combo_break":
+				_play_audio("play_combo_break", [])
+
+			"echo_clone_deployed":
+				_play_audio("play_echo_clone_deploy", [])
+				_steam_rumble(0.24, 0.42, 0.08, 2)
+
+			"contract_offered":
+				_play_audio("play_contract_offer", [])
+
+			"contract_accepted":
+				_play_audio("play_contract_accept", [])
+
+			"contract_progress", "contract_completed":
+				_play_audio("play_contract_progress", [])
+				_steam_rumble(0.32, 0.56, 0.12, 2)
+
+			"contract_settled":
+				_play_audio("play_contract_complete", [])
+				_steam_rumble(0.48, 0.78, 0.18, 3)
+				_save_incremental_state()
+
 			"explosion":
 				_steam_blast_rumble(0.90)
 
@@ -817,6 +901,11 @@ func _on_restart_requested() -> void:
 	start_new_run()
 
 
+func _open_guide(page: int) -> void:
+	_set_paused(true)
+	settings_menu.select_page(page)
+
+
 func _on_toggle_pause() -> void:
 	_set_paused(not _paused)
 
@@ -833,18 +922,111 @@ func _on_quit_requested() -> void:
 
 
 func _set_paused(paused: bool) -> void:
+	if paused and _is_shop_open():
+		shop_drawer.close_drawer()
 	_paused = paused
 	_pause_synced = false
 	if _paused:
 		_cancel_charge_input()
 	_update_mouse_capture()
 	if hud != null:
+		hud.visible = not _paused
 		hud.set_focus_blocked(_paused)
 	if settings_menu != null:
 		if _paused:
-			settings_menu.open_menu()
+			if sim != null and "economy" in sim and sim.get("economy") != null:
+				settings_menu.set_hide_contract_offers(bool(sim.get("economy").get("hide_contract_offers")))
+			settings_menu.open_menu(sim)
 		else:
 			settings_menu.close_menu()
+
+
+func _on_hide_contract_offers_toggled(hidden: bool) -> void:
+	if sim == null or not ("economy" in sim) or sim.get("economy") == null:
+		return
+	var econ: Variant = sim.get("economy")
+	econ.set("hide_contract_offers", hidden)
+	if "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("configure_flags"):
+		sim.get("contracts").call("configure_flags", bool(econ.get("contracts_enabled")), hidden)
+	_save_incremental_state()
+
+
+func _on_contract_accept(contract_id: String) -> void:
+	if sim == null:
+		return
+	var accepted: bool = false
+	var handled_by_sim: bool = false
+	if sim.has_method("accept_contract"):
+		accepted = bool(sim.call("accept_contract", contract_id))
+		handled_by_sim = true
+	elif "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("accept_offer"):
+		accepted = bool(sim.get("contracts").call("accept_offer", contract_id))
+	if accepted:
+		if not handled_by_sim:
+			_play_audio("play_contract_accept", [])
+		_steam_rumble(0.24, 0.42, 0.08, 2)
+
+
+func _on_contract_skip() -> void:
+	if sim == null:
+		return
+	if sim.has_method("skip_contract"):
+		sim.call("skip_contract")
+	elif "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("skip_offers"):
+		sim.get("contracts").call("skip_offers")
+
+
+func _handle_contract_key(keycode: Key) -> bool:
+	if hud == null:
+		return false
+	var card := hud.get_contract_card()
+	if card == null or not card.has_active_offer():
+		return false
+	if keycode == KEY_C:
+		_on_contract_accept(card.get_selected_offer_id())
+		return true
+	if keycode == KEY_V:
+		_on_contract_skip()
+		return true
+	if keycode == KEY_X:
+		card.cycle_offer_selection(1)
+		return true
+	return false
+
+
+func _handle_contract_joypad(btn_idx: int) -> bool:
+	if hud == null:
+		return false
+	var card := hud.get_contract_card()
+	if card == null or not card.has_active_offer():
+		return false
+	if btn_idx == JOY_BUTTON_DPAD_UP:
+		_on_contract_accept(card.get_selected_offer_id())
+		return true
+	if btn_idx == JOY_BUTTON_DPAD_DOWN:
+		_on_contract_skip()
+		return true
+	if btn_idx == JOY_BUTTON_DPAD_LEFT:
+		card.cycle_offer_selection(-1)
+		return true
+	if btn_idx == JOY_BUTTON_DPAD_RIGHT:
+		card.cycle_offer_selection(1)
+		return true
+	return false
+
+
+func _request_echo_clone() -> void:
+	if sim == null:
+		return
+	if sim.has_method("request_echo_clone"):
+		sim.call("request_echo_clone")
+
+
+func _request_select_element(elem_id: int) -> void:
+	if sim == null:
+		return
+	if sim.has_method("request_select_element"):
+		sim.call("request_select_element", elem_id)
 
 
 func _on_settings_changed(cfg: Dictionary) -> void:

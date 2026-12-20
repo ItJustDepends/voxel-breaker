@@ -13,10 +13,14 @@ extends SceneTree
 ##  (f) Strict schema rejection + NaN / Inf / negative currency & invalid level sanitization
 ##  (g) Seamless v1 -> v2 schema migration
 ##  (h) Independent Steam Cloud conflict resolution (local wins, cloud wins, corrupted cloud ignored)
-##      + signed offline progress cap & backward clock-skew guards.
+##      + signed offline progress cap & backward clock-skew guards
+##  (i) Milestone 3 / Demolition-Contracts save compatibility (legacy pre-M3 v2 defaults,
+##      settled totals & replay guard across save/reload/rollback, unfinished cancellation,
+##      and corrupted/wrong-type contract field sanitization).
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 
 const TEST_DIR := "user://_save_hardening_test_suite"
@@ -29,12 +33,14 @@ var _failed: int = 0
 
 class MockSim extends RefCounted:
 	var economy: RefCounted = null
+	var contracts: RefCounted = null
 	var stage_number: int = 1
 	var material_tier: int = 1
 	var high_score: int = 0
 
 	func _init() -> void:
 		economy = EconomyStateScript.new()
+		contracts = ContractStateScript.new()
 
 
 func _assert(cond: bool, label: String) -> void:
@@ -70,6 +76,7 @@ func _run_all() -> void:
 	_test_f_schema_validation_and_nan_inf_negative_sanitization()
 	_test_g_v1_to_v2_migration()
 	_test_h_cloud_conflict_resolution_and_offline_guards()
+	_test_i_milestone3_contracts_save_compatibility()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -759,6 +766,388 @@ func _test_h_cloud_conflict_resolution_and_offline_guards() -> void:
 
 	sb.call("clear_test_cloud_store")
 	sb.free()
+
+
+# ==============================================================================
+# (i) Milestone 3 / Demolition-Contracts Save Compatibility & Sanitization
+# ==============================================================================
+func _test_i_milestone3_contracts_save_compatibility() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+	var turret_ctx: Dictionary = {
+		"has_live_turret": true,
+		"turret_fired_seen": true,
+		"has_parry": true,
+		"fire_unlocked": true,
+		"frost_unlocked": true,
+		"called_shot_target": {
+			"active": true,
+			"cell": Vector3i(12, 8, 20),
+			"world_pos": Vector3(0.0, 4.0, -15.0),
+			"label": "Tower Keystone",
+		},
+	}
+
+	# --- (i1) Legacy pre-M3 v2 save (no contracts / hide_contract_offers / contracts_enabled keys) ---
+	var pre_m3_sim := MockSim.new()
+	pre_m3_sim.stage_number = 3
+	pre_m3_sim.economy.scrap = 32000.0
+	pre_m3_sim.economy.lifetime_scrap = 150000.0
+	var pre_m3_econ: Dictionary = pre_m3_sim.economy.to_dict()
+	pre_m3_econ.erase("contracts_enabled")
+	pre_m3_econ.erase("hide_contract_offers")
+	var pre_m3_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 3,
+		"material_tier": 1,
+		"high_score": 12000,
+		"highest_stage_cleared": 2,
+		"highest_post_asc_stage": 0,
+		"first_clear_stages": {"1": true, "2": true},
+		"refinery_counts": {},
+		"ledger": pre_m3_econ.get("ledger", {}),
+		"economy": pre_m3_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m3_payload, now_i), "", true))
+
+	var sim_pre_m3 := MockSim.new()
+	var res_pre: Dictionary = SaveManagerScript.load_game(sim_pre_m3, null)
+	_assert(
+		bool(res_pre.get("loaded", false))
+		and int(res_pre.get("schema", 0)) == 2
+		and not bool(res_pre.get("migrated_from_v1", true))
+		and sim_pre_m3.economy.contracts_enabled
+		and not sim_pre_m3.economy.hide_contract_offers
+		and sim_pre_m3.contracts.contracts_enabled
+		and not sim_pre_m3.contracts.hide_contract_offers
+		and sim_pre_m3.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_pre_m3.contracts.lifetime_completed == 0,
+		"(i1) Legacy pre-M3 v2 save loads cleanly with safe contract defaults (enabled=true, hide=false)"
+	)
+	sim_pre_m3.contracts.begin_stage_attempt(3, 303, turret_ctx)
+	_assert(
+		sim_pre_m3.contracts.status == ContractStateScript.STATUS_OFFERED
+		and not sim_pre_m3.contracts.offers.is_empty(),
+		"(i1) Post-load legacy pre-M3 save immediately supports fresh contract offers"
+	)
+
+	# --- (i2) Completed totals & settled_attempt_ids survive save -> reload -> rollback without duplicate payout ---
+	_reset_isolated()
+	var sim_c := MockSim.new()
+	sim_c.stage_number = 2
+	sim_c.economy.scrap = 50000.0
+	sim_c.economy.lifetime_scrap = 50000.0
+
+	# Attempt 1: Return to Sender settled
+	sim_c.contracts.begin_stage_attempt(2, 101, turret_ctx)
+	var aid_1: String = sim_c.contracts.active_attempt_id
+	_assert(sim_c.contracts.accept_offer(ContractStateScript.ID_RETURN_TO_SENDER), "(i2) Accepted Return to Sender on attempt 1")
+	var obs_1: Dictionary = sim_c.contracts.observe_event({"type": "hazard_parried", "source": "player"})
+	var set_1: Dictionary = sim_c.contracts.settle_on_stage_clear(10000.0)
+	sim_c.economy.add_contract_bonus_scrap(float(set_1.get("bonus_scrap", 0.0)))
+	_assert(
+		bool(obs_1.get("completed", false))
+		and bool(set_1.get("settled", false))
+		and is_equal_approx(float(set_1.get("bonus_scrap", 0.0)), 1000.0),
+		"(i2) Attempt 1 settled cleanly for floor(10000 * 0.10) = 1000 Scrap"
+	)
+	_assert(SaveManagerScript.save_game(sim_c, null), "(i2) Save S1 (1 completed contract) succeeds")
+
+	# Attempt 2: Thermal Shock settled -> rotates S1 into .bak1
+	sim_c.stage_number = 3
+	var ts_ctx: Dictionary = {
+		"has_live_turret": false,
+		"turret_fired_seen": false,
+		"has_parry": true,
+		"fire_unlocked": true,
+		"frost_unlocked": true,
+		"called_shot_target": {},
+	}
+	sim_c.contracts.begin_stage_attempt(3, 202, ts_ctx)
+	var aid_2: String = sim_c.contracts.active_attempt_id
+	_assert(sim_c.contracts.accept_offer(ContractStateScript.ID_THERMAL_SHOCK), "(i2) Accepted Thermal Shock on attempt 2")
+	sim_c.contracts.observe_event({"type": "reaction", "reaction": "THERMAL_SHOCK", "source": "crew"})
+	var set_2: Dictionary = sim_c.contracts.settle_on_stage_clear(25000.0)
+	sim_c.economy.add_contract_bonus_scrap(float(set_2.get("bonus_scrap", 0.0)))
+	_assert(
+		bool(set_2.get("settled", false)) and is_equal_approx(float(set_2.get("bonus_scrap", 0.0)), 2500.0),
+		"(i2) Attempt 2 settled cleanly for 2500 Scrap"
+	)
+	_assert(SaveManagerScript.save_game(sim_c, null), "(i2) Save S2 (2 completed contracts) rotates S1 -> .bak1")
+
+	# Reload primary (S2) and verify persistence + replay prevention
+	var sim_reloaded := MockSim.new()
+	var res_rel: Dictionary = SaveManagerScript.load_game(sim_reloaded, null)
+	_assert(
+		bool(res_rel.get("loaded", false))
+		and sim_reloaded.contracts.lifetime_completed == 2
+		and is_equal_approx(sim_reloaded.contracts.lifetime_bonus_scrap, 3500.0)
+		and int(sim_reloaded.contracts.completed_by_id.get(ContractStateScript.ID_RETURN_TO_SENDER, 0)) == 1
+		and int(sim_reloaded.contracts.completed_by_id.get(ContractStateScript.ID_THERMAL_SHOCK, 0)) == 1
+		and sim_reloaded.contracts.settled_attempt_ids.has(aid_1)
+		and sim_reloaded.contracts.settled_attempt_ids.has(aid_2)
+		and sim_reloaded.contracts.last_settled_attempt_id == aid_2
+		and sim_reloaded.contracts.attempt_seq == 2
+		and is_equal_approx(float(sim_reloaded.economy.ledger.get_account("scrap").source_breakdown.get("contracts", 0.0)), 3500.0),
+		"(i2) Completed totals, settled_attempt_ids & ledger contracts source survive save -> reload"
+	)
+
+	# Attempt duplicate settlement replay on both saved attempt IDs
+	sim_reloaded.contracts.active_attempt_id = aid_1
+	sim_reloaded.contracts.active_contract_id = ContractStateScript.ID_RETURN_TO_SENDER
+	sim_reloaded.contracts.status = ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR
+	var dup_1: Dictionary = sim_reloaded.contracts.settle_on_stage_clear(10000.0)
+	sim_reloaded.contracts.active_attempt_id = aid_2
+	sim_reloaded.contracts.active_contract_id = ContractStateScript.ID_THERMAL_SHOCK
+	sim_reloaded.contracts.status = ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR
+	var dup_2: Dictionary = sim_reloaded.contracts.settle_on_stage_clear(25000.0)
+	_assert(
+		not bool(dup_1.get("settled", true))
+		and is_equal_approx(float(dup_1.get("bonus_scrap", -1.0)), 0.0)
+		and not bool(dup_2.get("settled", true))
+		and is_equal_approx(float(dup_2.get("bonus_scrap", -1.0)), 0.0)
+		and sim_reloaded.contracts.lifetime_completed == 2
+		and is_equal_approx(sim_reloaded.contracts.lifetime_bonus_scrap, 3500.0),
+		"(i2) Duplicate settlement replay strictly blocked for already-settled attempt IDs after reload"
+	)
+
+	# Corrupt primary -> rollback recovery from .bak1 (S1) preserves settled_attempt_ids & blocks replay!
+	_write_text(TEST_SAVE_PATH, "{CORRUPTED_ROLLBACK_TEST")
+	var sim_rb := MockSim.new()
+	var res_rb: Dictionary = SaveManagerScript.load_game(sim_rb, null)
+	_assert(
+		bool(res_rb.get("loaded", false))
+		and bool(res_rb.get("recovered_from_backup", false))
+		and int(res_rb.get("backup_slot", 0)) == 1
+		and sim_rb.contracts.lifetime_completed == 1
+		and is_equal_approx(sim_rb.contracts.lifetime_bonus_scrap, 1000.0)
+		and sim_rb.contracts.settled_attempt_ids.has(aid_1),
+		"(i2) Rollback to .bak1 preserves completed contract totals & settled_attempt_ids"
+	)
+	sim_rb.contracts.active_attempt_id = aid_1
+	sim_rb.contracts.active_contract_id = ContractStateScript.ID_RETURN_TO_SENDER
+	sim_rb.contracts.status = ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR
+	var dup_rb: Dictionary = sim_rb.contracts.settle_on_stage_clear(10000.0)
+	_assert(
+		not bool(dup_rb.get("settled", true))
+		and is_equal_approx(float(dup_rb.get("bonus_scrap", -1.0)), 0.0)
+		and sim_rb.contracts.lifetime_completed == 1,
+		"(i2) Rollback from .bak1 still blocks duplicate settlement on attempt 1"
+	)
+
+	# --- (i3) Unfinished active/pending objectives cancel cleanly on reload & start with fresh offer ---
+	_reset_isolated()
+	var sim_u := MockSim.new()
+	sim_u.economy.scrap = 12000.0
+	sim_u.economy.lifetime_scrap = 12000.0
+	# First settle 1 contract so we also verify earned totals survive unfinished cancellation
+	sim_u.contracts.begin_stage_attempt(1, 11, turret_ctx)
+	sim_u.contracts.accept_offer(ContractStateScript.ID_RETURN_TO_SENDER)
+	sim_u.contracts.observe_event({"type": "hazard_parried", "source": "player"})
+	sim_u.contracts.settle_on_stage_clear(8000.0) # 800 bonus
+
+	# Now start attempt 2 and leave it ACCEPTED (unfinished 0/1)
+	sim_u.contracts.begin_stage_attempt(2, 22, turret_ctx)
+	sim_u.contracts.accept_offer(ContractStateScript.ID_RETURN_TO_SENDER)
+	_assert(sim_u.contracts.status == ContractStateScript.STATUS_ACCEPTED, "(i3) Pre-save attempt 2 is active (accepted)")
+	SaveManagerScript.save_game(sim_u, null)
+
+	var sim_u_rel1 := MockSim.new()
+	SaveManagerScript.load_game(sim_u_rel1, null)
+	var settle_after_cancel1: Dictionary = sim_u_rel1.contracts.settle_on_stage_clear(10000.0)
+	_assert(
+		sim_u_rel1.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_u_rel1.contracts.active_contract_id.is_empty()
+		and sim_u_rel1.contracts.active_attempt_id.is_empty()
+		and sim_u_rel1.contracts.progress == 0
+		and not bool(settle_after_cancel1.get("settled", true))
+		and sim_u_rel1.contracts.lifetime_completed == 1
+		and is_equal_approx(sim_u_rel1.contracts.lifetime_bonus_scrap, 800.0),
+		"(i3) Unfinished ACCEPTED contract cancels cleanly on reload while preserving earned totals"
+	)
+	sim_u_rel1.contracts.begin_stage_attempt(2, 23, turret_ctx)
+	_assert(
+		sim_u_rel1.contracts.status == ContractStateScript.STATUS_OFFERED
+		and not sim_u_rel1.contracts.offers.is_empty()
+		and sim_u_rel1.contracts.attempt_seq == 3,
+		"(i3) Fresh offer generated cleanly after unfinished ACCEPTED reload (attempt_seq incremented)"
+	)
+
+	# Now leave attempt in COMPLETED_PENDING_CLEAR (unsettled!) -> reload must cancel it
+	sim_u_rel1.contracts.accept_offer(ContractStateScript.ID_RETURN_TO_SENDER)
+	sim_u_rel1.contracts.observe_event({"type": "hazard_parried", "source": "player"})
+	_assert(
+		sim_u_rel1.contracts.status == ContractStateScript.STATUS_COMPLETED_PENDING_CLEAR,
+		"(i3) Pre-save attempt 3 is completed_pending_clear (unsettled)"
+	)
+	SaveManagerScript.save_game(sim_u_rel1, null)
+
+	var sim_u_rel2 := MockSim.new()
+	SaveManagerScript.load_game(sim_u_rel2, null)
+	var settle_after_cancel2: Dictionary = sim_u_rel2.contracts.settle_on_stage_clear(10000.0)
+	_assert(
+		sim_u_rel2.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_u_rel2.contracts.active_contract_id.is_empty()
+		and sim_u_rel2.contracts.progress == 0
+		and not bool(settle_after_cancel2.get("settled", true))
+		and sim_u_rel2.contracts.lifetime_completed == 1
+		and is_equal_approx(sim_u_rel2.contracts.lifetime_bonus_scrap, 800.0),
+		"(i3) Unsettled COMPLETED_PENDING_CLEAR objective cancels cleanly on reload (0 payout)"
+	)
+	sim_u_rel2.contracts.begin_stage_attempt(2, 24, turret_ctx)
+	_assert(
+		sim_u_rel2.contracts.status == ContractStateScript.STATUS_OFFERED
+		and not sim_u_rel2.contracts.offers.is_empty(),
+		"(i3) Fresh offer generated cleanly after unsettled pending reload"
+	)
+
+	# Verify hide_contract_offers = true persists and suppresses offers cleanly
+	sim_u_rel2.economy.hide_contract_offers = true
+	sim_u_rel2.contracts.configure_flags(true, true)
+	SaveManagerScript.save_game(sim_u_rel2, null)
+	var sim_hide := MockSim.new()
+	SaveManagerScript.load_game(sim_hide, null)
+	sim_hide.contracts.begin_stage_attempt(2, 25, turret_ctx)
+	_assert(
+		sim_hide.economy.hide_contract_offers
+		and sim_hide.contracts.hide_contract_offers
+		and sim_hide.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_hide.contracts.offers.is_empty(),
+		"(i3) hide_contract_offers=true persists across reload and suppresses fresh offers"
+	)
+
+	# --- (i4) Corrupted / wrong-type contract fields sanitize safely without crashing ---
+	_reset_isolated()
+	var base_econ: Dictionary = pre_m3_sim.economy.to_dict()
+
+	# Case i4a: top-level "contracts" is a wrong type (String / Array)
+	var bad_type_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 2,
+		"material_tier": 1,
+		"high_score": 500,
+		"economy": base_econ,
+		"contracts": "CORRUPT_NOT_A_DICT",
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(bad_type_payload, now_i), "", true))
+	var sim_bad1 := MockSim.new()
+	var res_bad1: Dictionary = SaveManagerScript.load_game(sim_bad1, null)
+	_assert(
+		bool(res_bad1.get("loaded", false))
+		and sim_bad1.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_bad1.contracts.lifetime_completed == 0,
+		"(i4a) Wrong-type top-level contracts field (String) ignored safely without crash"
+	)
+
+	# Case i4b: toxic dict fields (negative ints, NaN/Inf floats, wrong nested types, injected active status)
+	var toxic_contracts: Dictionary = {
+		"contracts_enabled": true,
+		"hide_contract_offers": false,
+		"attempt_seq": -50,
+		"turret_contract_ever_offered": 1,
+		"lifetime_completed": -99,
+		"lifetime_bonus_scrap": "NaN",
+		"completed_by_id": ["wrong", "type"],
+		"last_settled_attempt_id": 999999,
+		"last_settled_contract_id": null,
+		"last_settled_bonus_scrap": "-Inf",
+		"settled_attempt_ids": "not_an_array",
+		"status": "completed_pending_clear",
+		"active_contract_id": "return_to_sender",
+		"progress": 999,
+	}
+	var toxic_c_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 2,
+		"material_tier": 1,
+		"high_score": 500,
+		"economy": base_econ,
+		"contracts": toxic_contracts,
+	}
+	var toxic_c_env: Dictionary = {
+		"envelope_version": 1,
+		"sha256": SaveManagerScript.compute_payload_sha256(toxic_c_payload),
+		"saved_at_unix": now_i,
+		"payload": SaveManagerScript._canonicalize_for_hash(toxic_c_payload),
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(toxic_c_env, "", true))
+	var sim_bad2 := MockSim.new()
+	var res_bad2: Dictionary = SaveManagerScript.load_game(sim_bad2, null)
+	_assert(
+		bool(res_bad2.get("loaded", false))
+		and sim_bad2.contracts.attempt_seq == 0
+		and sim_bad2.contracts.lifetime_completed == 0
+		and not is_nan(sim_bad2.contracts.lifetime_bonus_scrap)
+		and not is_inf(sim_bad2.contracts.lifetime_bonus_scrap)
+		and is_equal_approx(sim_bad2.contracts.lifetime_bonus_scrap, 0.0)
+		and not is_nan(sim_bad2.contracts.last_settled_bonus_scrap)
+		and not is_inf(sim_bad2.contracts.last_settled_bonus_scrap)
+		and is_equal_approx(sim_bad2.contracts.last_settled_bonus_scrap, 0.0)
+		and sim_bad2.contracts.completed_by_id.is_empty()
+		and sim_bad2.contracts.status == ContractStateScript.STATUS_NONE
+		and sim_bad2.contracts.active_contract_id.is_empty()
+		and sim_bad2.contracts.progress == 0,
+		"(i4b) Toxic contract fields (NaN/Inf/negatives/wrong nested types/injected status) sanitized safely"
+	)
+
+	# Case i4c: mixed valid/invalid completed_by_id + oversized/duplicate settled_attempt_ids
+	var huge_sids: Array = ["", "   ", "dup_attempt", "dup_attempt"]
+	for idx: int in range(80):
+		huge_sids.append("attempt_%d_%s" % [idx, "x".repeat(80)])
+	var mixed_contracts: Dictionary = {
+		"contracts_enabled": true,
+		"hide_contract_offers": false,
+		"attempt_seq": 12,
+		"lifetime_completed": 3,
+		"lifetime_bonus_scrap": "Inf",
+		"completed_by_id": {
+			"return_to_sender": -5,
+			"thermal_shock": "NaN",
+			"called_shot": 3,
+		},
+		"last_settled_attempt_id": "dup_attempt",
+		"last_settled_contract_id": "called_shot",
+		"last_settled_bonus_scrap": -250.0,
+		"settled_attempt_ids": huge_sids,
+	}
+	var mixed_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 2,
+		"material_tier": 1,
+		"high_score": 500,
+		"economy": base_econ,
+		"contracts": mixed_contracts,
+	}
+	var mixed_env: Dictionary = {
+		"envelope_version": 1,
+		"sha256": SaveManagerScript.compute_payload_sha256(mixed_payload),
+		"saved_at_unix": now_i,
+		"payload": SaveManagerScript._canonicalize_for_hash(mixed_payload),
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(mixed_env, "", true))
+	var sim_bad3 := MockSim.new()
+	var res_bad3: Dictionary = SaveManagerScript.load_game(sim_bad3, null)
+	var max_sid_len: int = 0
+	for sid: String in sim_bad3.contracts.settled_attempt_ids:
+		max_sid_len = maxi(max_sid_len, sid.length())
+	_assert(
+		bool(res_bad3.get("loaded", false))
+		and sim_bad3.contracts.attempt_seq == 12
+		and sim_bad3.contracts.lifetime_completed == 3
+		and is_equal_approx(sim_bad3.contracts.lifetime_bonus_scrap, 0.0)
+		and is_equal_approx(sim_bad3.contracts.last_settled_bonus_scrap, 0.0)
+		and int(sim_bad3.contracts.completed_by_id.get("return_to_sender", 0)) == 0
+		and int(sim_bad3.contracts.completed_by_id.get("thermal_shock", 0)) == 0
+		and int(sim_bad3.contracts.completed_by_id.get("called_shot", 0)) == 3
+		and sim_bad3.contracts.settled_attempt_ids.size() <= ContractStateScript.MAX_SETTLED_HISTORY
+		and sim_bad3.contracts.settled_attempt_ids.has("dup_attempt")
+		and max_sid_len <= 64,
+		"(i4c) Mixed completed_by_id & oversized/duplicate settled_attempt_ids clamped, deduplicated & bounded (<=64)"
+	)
 
 
 # ==============================================================================

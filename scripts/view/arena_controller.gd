@@ -49,6 +49,11 @@ const BIOME_PRESETS: Dictionary = {
 @onready var _debris_vfx: DebrisVfx = $DebrisVfx
 @onready var _audio: AudioManager = $AudioManager
 
+var audio: AudioManager:
+	get:
+		_ensure_built()
+		return _audio
+
 var _built: bool = false
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
@@ -352,11 +357,13 @@ func setup_from_sim(sim: GameSim) -> void:
 		_player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
 
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
+	_ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
 	_cam_ctrl.update(sim, _player_rig, _time_elapsed, 0.016)
 	_ball_swarm.update_balls_and_trails(sim, 0.016)
 	_ball_swarm.update_orbs_and_hazards(sim, _time_elapsed)
 	if _worker_pool != null:
 		_worker_pool.sync_from_sim(sim, 0.016)
+		_worker_pool.sync_echo_clones(sim.get_echo_clone_state(), 0.016)
 	_ball_swarm.update_return_telegraphs(sim, _time_elapsed)
 
 
@@ -402,6 +409,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 
 	if _worker_pool != null:
 		_worker_pool.sync_from_sim(sim, dt)
+		_worker_pool.sync_echo_clones(sim.get_echo_clone_state(), dt)
 
 	_debris_vfx.tick(dt)
 	if _audio != null:
@@ -409,6 +417,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 		_audio.tick(dt)
 
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
+	_ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
 	_cam_ctrl.update(sim, _player_rig, _time_elapsed, dt)
 	_ball_swarm.update_balls_and_trails(sim, dt)
 	_ball_swarm.update_orbs_and_hazards(sim, _time_elapsed)
@@ -699,6 +708,39 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 
 			"charge_ready":
 				_audio.play_charge_ready(int(ev.get("tier", 1)))
+
+			"lightning_flyby":
+				var from_p: Vector3 = ev.get("from", Vector3.ZERO)
+				var to_p: Vector3 = ev.get("to", Vector3.ZERO)
+				var inten: float = float(ev.get("intensity", 1.0))
+				_debris_vfx.spawn_lightning_flyby(from_p, to_p, inten)
+				if _chunk_view != null:
+					_chunk_view.add_hit_flash(to_p, 0.55)
+				_audio.play_lightning_flyby(inten, to_p)
+
+			"poison_splash":
+				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+				var rad: float = float(ev.get("radius", 1.6))
+				var inten: float = float(ev.get("intensity", 1.0))
+				_debris_vfx.spawn_poison_splash(pos, rad, inten)
+				_audio.play_poison_splash(inten, pos)
+
+			"poison_corrode_break":
+				_debris_vfx.spawn_element_fx(4, "corrode", ev.get("pos", Vector3.ZERO), 0.75)
+
+			"echo_clone_deployed":
+				_debris_vfx.spawn_echo_clone_burst(ev.get("pos", Vector3.ZERO), false)
+
+			"echo_clone_swing":
+				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+				_debris_vfx.spawn_echo_clone_burst(pos, true)
+				_audio.play_echo_clone_swing(pos)
+
+			"called_shot_hit":
+				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+				_debris_vfx.spawn_golden_burst(pos)
+				_cam_ctrl.add_trauma(0.28)
+				_cam_ctrl.add_fov_punch(1.25)
 
 
 func _forward_rubble_list(ev: Dictionary, origin: Vector3, power: float) -> void:

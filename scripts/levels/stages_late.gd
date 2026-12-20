@@ -5,7 +5,7 @@ const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 
 
 # ==============================================================================
-# STAGE 4 (Tier 2, 96x48x112): FROSTSPIRE GRAND CITADEL (10 Cores)
+# STAGE 4 (Tier 2, 96x64x112): FROSTSPIRE GRAND CITADEL (10 Cores)
 # ==============================================================================
 static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) -> void:
 	var P := VoxelPalettes
@@ -41,6 +41,11 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 		grid.fill_box(ox + 3, 5, 41, ox + 10, 25, 49, 0)
 		grid.fill_box(ox + 2, 8, 51, ox + 11, 25, 52, P.MAT_REGEN_CRYSTAL)
 		_Kit.build_gabled_roof(grid, ox, ox + 13, 29, 38, 52, P.MAT_SNOWPACK, P.MAT_ICE_ARMOR, true, P.MAT_GLASS)
+		# Snow-capped ice needles outside the active crystal panel.
+		for x: int in [ox, ox + 13]:
+			grid.fill_box(x, 5, 53, x, 35, 53, P.MAT_ICE_ARMOR)
+			grid.fill_box(x, 36, 53, x, 38, 53, P.MAT_SNOWPACK)
+			grid.fill_box(x, 28, 52, x, 28, 54, P.MAT_SNOWPACK)
 		# Rear Regen Obelisk (z = 14..28)
 		_Kit.fill_noisy_box(grid, ox, 4, 14, ox + 13, 33, 28, P.MAT_REINFORCED, P.MAT_ICE_ARMOR, 32, seed_val + ox + 10)
 		grid.fill_box(ox + 3, 5, 17, ox + 10, 30, 25, 0)
@@ -79,9 +84,12 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 	_Kit.place_core_cluster(grid, 40, 26, 22, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Frostspire Sanctum Left
 	_Kit.place_core_cluster(grid, 54, 26, 22, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Frostspire Sanctum Right
 
+	# Called Shot contract target: protruding front Glacial Bridge Keystone
+	grid.set_called_shot_target(Vector3i(47, 17, 71), "Glacial Bridge Keystone")
+
 
 # ==============================================================================
-# STAGE 5 (Tier 2, 96x48x112): CLOCKWORK CANYON BASTION (12 Cores + 4-Lock Keep)
+# STAGE 5 (Tier 2, 96x64x112): CLOCKWORK CANYON BASTION (12 Cores + 4-Lock Keep)
 # ==============================================================================
 static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) -> void:
 	var P := VoxelPalettes
@@ -109,6 +117,15 @@ static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) ->
 		_Kit.build_crenellated_wall(grid, cx, cx + 20, 33, 34, 14, 56, P.MAT_STONE_MASONRY, P.MAT_SANDSTONE, P.MAT_COBBLE, 3, 2, seed_val + cx + 5)
 		grid.fill_box(cx + 6, 20, 56, cx + 14, 28, 56, P.MAT_GLASS)
 		grid.fill_box(cx + 6, 8, 56, cx + 14, 14, 56, P.MAT_GLASS)
+		# Clock dial with four hour marks and two offset hands.
+		for dx: int in range(-5, 6):
+			for dy: int in range(-5, 6):
+				var radius_sq := dx * dx + dy * dy
+				if radius_sq >= 18 and radius_sq <= 29:
+					var tick := dx == 0 or dy == 0
+					grid.set_voxel(cx + 10 + dx, 24 + dy, 57, P.MAT_BRICK_RED if tick else P.MAT_SANDSTONE)
+		grid.fill_box(cx + 10, 24, 57, cx + 10, 27, 57, P.MAT_SLATE_ROOF)
+		grid.fill_box(cx + 10, 24, 57, cx + 12, 24, 57, P.MAT_SLATE_ROOF)
 
 	# Dual Multi-Deck Skybridges spanning the canyon chasm (z = 56..68)
 	_Kit.build_extruded_arch(grid, 16, 4, 56, 68, 12, 10, 4, 4, P.MAT_SANDSTONE, P.MAT_BRICK_RED, seed_val + 20)
@@ -165,9 +182,12 @@ static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) ->
 	_Kit.place_core_cluster(grid, 42, 12, 23, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)         # Keep Boss Heart Lower
 	_Kit.place_core_cluster(grid, 52, 28, 23, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)         # Keep Boss Heart Crown
 
+	# Called Shot contract target: exposed front Upper Skybridge Keystone
+	grid.set_called_shot_target(Vector3i(47, 32, 67), "Upper Skybridge Keystone")
+
 
 # ==============================================================================
-# STAGE 6+ (Tier 3+, 96x48x128): COLOSSAL VOXEL MEGACOMPLEX (14..16 Cores!)
+# STAGE 6+ (Tier 3+, 96x64x128): COLOSSAL VOXEL MEGACOMPLEX (14..16 Cores!)
 # ==============================================================================
 static func build_t3_colossal_megacomplex(
 	grid: VoxelGrid,
@@ -247,6 +267,13 @@ static func build_t3_colossal_megacomplex(
 		grid.fill_box(tx + 3, 5, 51, tx + 11, 29, 61, 0)
 		grid.fill_box(tx + 2, 18, 50, tx + 12, 19, 62, P.MAT_ARMORED_STEEL)
 		_Kit.build_steel_truss(grid, tx, 17, 48, tx + 14, 20, 64, P.MAT_STEEL_REBAR, P.MAT_INDUSTRIAL_PIPE)
+		# Deep-set arched lights with stepped lintels and a projecting sill.
+		for center: int in [tx + 4, tx + 10]:
+			grid.fill_box(center - 1, 23, 64, center + 1, 28, 64, P.MAT_GLASS)
+			grid.set_voxel(center, 29, 64, P.MAT_GLASS)
+			grid.fill_box(center - 2, 22, 65, center + 2, 22, 65, trim_mat)
+			for dx: int in range(-2, 3):
+				grid.set_voxel(center + dx, 30 - absi(dx), 65, trim_mat)
 		_Kit.build_gabled_roof(grid, tx, tx + 14, 33, 48, 64, roof_mat, trim_mat, true, P.MAT_GLASS)
 
 		_Kit.fill_noisy_box(grid, tx, 4, 14, tx + 14, 36, 32, P.MAT_REINFORCED, wall_mat, 28, seed_val + tx + 100)
@@ -316,6 +343,9 @@ static func build_t3_colossal_megacomplex(
 		_Kit.place_core_cluster(grid, 46, 17, 78, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)         # 15: Viaduct Center
 		_Kit.place_core_cluster(grid, 47, 12, 14, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)         # 16: Sanctum Deep Heart
 
+	# Called Shot contract target: protruding front Megacomplex Arch Keystone
+	grid.set_called_shot_target(Vector3i(47, 17, 85), "Megacomplex Arch Keystone")
+
 
 # ==============================================================================
 # LEGACY CLASSIC STAGE 3: CLOCKWORK GORGE (7 Core Clusters)
@@ -382,6 +412,8 @@ static func build_legacy_clockwork_gorge(grid: VoxelGrid) -> void:
 	_Kit.place_core_cluster(grid, 31, 8, 25, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true, 1, true)
 	_Kit.place_core_cluster(grid, 31, 19, 25, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true, 1, true)
 	_Kit.place_core_cluster(grid, 31, 28, 24, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)
+
+	grid.set_called_shot_target(Vector3i(31, 20, 56), "Gorge Skybridge Beam")
 
 
 # ==============================================================================
@@ -465,3 +497,5 @@ static func build_legacy_grand_voxel_fortress(grid: VoxelGrid) -> void:
 	_Kit.place_core_cluster(grid, 44, 9, 32, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true, 1, true)
 	_Kit.place_core_cluster(grid, 26, 11, 14, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)
 	_Kit.place_core_cluster(grid, 36, 11, 14, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)
+
+	grid.set_called_shot_target(Vector3i(31, 14, 62), "Barbican Gate Keystone")

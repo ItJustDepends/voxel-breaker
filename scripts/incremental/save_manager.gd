@@ -73,6 +73,12 @@ static func save_game(sim: Object, steam_bridge: Node = null) -> bool:
 		"ledger": econ_dict.get("ledger", {}),
 		"economy": econ_dict,
 	}
+	if "contracts" in sim:
+		var c_obj: Variant = sim.get("contracts")
+		if c_obj != null and c_obj.has_method("serialize"):
+			var c_data: Variant = c_obj.call("serialize")
+			if c_data is Dictionary:
+				raw_payload["contracts"] = c_data
 
 	var validated: Dictionary = _validate_and_sanitize_payload(raw_payload)
 	if validated.is_empty():
@@ -131,6 +137,13 @@ static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
 	var econ_dict: Dictionary = (best_dict["economy"] as Dictionary).duplicate(true)
 
 	econ.call("from_dict", econ_dict)
+	if "contracts" in sim:
+		var c_obj: Variant = sim.get("contracts")
+		if c_obj != null:
+			if best_dict.has("contracts") and best_dict["contracts"] is Dictionary and c_obj.has_method("deserialize"):
+				c_obj.call("deserialize", (best_dict["contracts"] as Dictionary).duplicate(true))
+			if c_obj.has_method("configure_flags"):
+				c_obj.call("configure_flags", bool(econ.get("contracts_enabled")), bool(econ.get("hide_contract_offers")))
 	if "stage_number" in sim:
 		sim.set("stage_number", maxi(1, int(best_dict.get("stage_number", 1))))
 	if "material_tier" in sim:
@@ -535,6 +548,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 	var plot_tier_unlocked: int = _sanitize_int(raw_econ.get("plot_tier_unlocked", 0), 0, 3, 0)
 	var farm_current_tier: bool = bool(raw_econ.get("farm_current_tier", false))
 	var auto_advance_enabled: bool = bool(raw_econ.get("auto_advance_enabled", true))
+	var contracts_enabled: bool = bool(raw_econ.get("contracts_enabled", true))
+	var hide_contract_offers: bool = bool(raw_econ.get("hide_contract_offers", false))
 
 	# Determine v2 ledger vs v1 migration
 	var raw_ledger: Dictionary = {}
@@ -698,6 +713,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"plot_tier_unlocked": plot_tier_unlocked,
 		"farm_current_tier": farm_current_tier,
 		"auto_advance_enabled": auto_advance_enabled,
+		"contracts_enabled": contracts_enabled,
+		"hide_contract_offers": hide_contract_offers,
 		"ema_scrap_per_sec": clean_ema,
 		"levels": clean_levels,
 	}
@@ -715,11 +732,44 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"ledger": clean_ledger.duplicate(true),
 		"economy": clean_econ,
 	}
+	if src.has("contracts") and src["contracts"] is Dictionary:
+		clean_payload["contracts"] = _sanitize_contracts_dict(src["contracts"] as Dictionary)
 
 	return {
 		"payload": clean_payload,
 		"migrated_from_v1": migrated_from_v1,
 	}
+
+
+static func _sanitize_contracts_dict(raw_c: Dictionary) -> Dictionary:
+	# Mirrors ContractState.serialize() lossless schema while sanitizing all fields.
+	# Unfinished active objectives are never persisted and are cancelled on reload by ContractState.deserialize().
+	var out: Dictionary = {
+		"contracts_enabled": bool(raw_c.get("contracts_enabled", true)),
+		"hide_contract_offers": bool(raw_c.get("hide_contract_offers", false)),
+		"attempt_seq": _sanitize_int(raw_c.get("attempt_seq", 0), 0, 1000000000, 0),
+		"turret_contract_ever_offered": bool(raw_c.get("turret_contract_ever_offered", false)),
+		"lifetime_completed": _sanitize_int(raw_c.get("lifetime_completed", 0), 0, 1000000000, 0),
+		"lifetime_bonus_scrap": _sanitize_non_neg_float(raw_c.get("lifetime_bonus_scrap", 0.0), 0.0),
+		"completed_by_id": _sanitize_count_dict(raw_c.get("completed_by_id", {}), 1000000000),
+		"last_settled_attempt_id": str(raw_c.get("last_settled_attempt_id", "")).strip_edges().left(64),
+		"last_settled_contract_id": str(raw_c.get("last_settled_contract_id", "")).strip_edges().left(64),
+		"last_settled_bonus_scrap": _sanitize_non_neg_float(raw_c.get("last_settled_bonus_scrap", 0.0), 0.0),
+		"settled_attempt_ids": [],
+	}
+	var sids_v: Variant = raw_c.get("settled_attempt_ids", [])
+	var clean_sids: Array[String] = []
+	var seen: Dictionary = {}
+	if sids_v is Array:
+		for item: Variant in (sids_v as Array):
+			if clean_sids.size() >= 64:
+				break
+			var ks: String = str(item).strip_edges().left(64)
+			if not ks.is_empty() and not seen.has(ks):
+				seen[ks] = true
+				clean_sids.append(ks)
+	out["settled_attempt_ids"] = clean_sids
+	return out
 
 
 static func _sanitize_ledger_account(cur_id: String, raw_acct: Dictionary, is_int_cur: bool) -> Dictionary:

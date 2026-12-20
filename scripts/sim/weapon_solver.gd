@@ -307,6 +307,7 @@ func step_3d(
 				h.life = 4.0
 				out_events.append({
 					"type": "hazard_parried",
+					"source": "player",
 					"pos": h.pos,
 					"dir": parry_dir,
 					"hitstop": 0.045,
@@ -353,6 +354,7 @@ func step_3d(
 				_bunt_cooldown = 0.16
 				out_events.append({
 					"type": "hazard_parried",
+					"source": "player",
 					"pos": h.pos,
 					"dir": deflect_dir,
 					"hitstop": 0.025,
@@ -692,6 +694,9 @@ func _try_resolve_swing_hit_3d(
 	var speed_cap: float = minf(max_out_spd * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
 	ball.forecourt_bounces = 0
 	ball.worker_shot = false
+	ball.last_hit_source = "player"
+	ball.missed_by_player = false
+	ball.flyby_cooldown = 0.0
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
@@ -703,6 +708,7 @@ func _try_resolve_swing_hit_3d(
 
 	return {
 		"type": "bat_hit",
+		"source": "player",
 		"ball_id": ball.id,
 		"pos": ball.pos,
 		"grade": grade,
@@ -737,6 +743,9 @@ func _try_resolve_bunt_hit_3d(
 	ball.pierce_charges = 0
 	ball.forecourt_bounces = 0
 	ball.worker_shot = false
+	ball.last_hit_source = "player"
+	ball.missed_by_player = false
+	ball.flyby_cooldown = 0.0
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = 2.0
@@ -748,6 +757,7 @@ func _try_resolve_bunt_hit_3d(
 
 	return {
 		"type": "bat_hit",
+		"source": "player",
 		"ball_id": ball.id,
 		"pos": ball.pos,
 		"grade": VoxelTypes.HitGrade.BUNT,
@@ -833,6 +843,8 @@ func _try_resolve_swing_hit(
 			ball.pierce_charges = 0
 
 	ball.forecourt_bounces = 0
+	ball.last_hit_source = "player"
+	ball.missed_by_player = false
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, VoxelTypes.STRIKE_Z - 0.05))
 	ball.speed = out_speed
 	ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_speed, out_speed)
@@ -874,6 +886,8 @@ func _try_resolve_bunt_hit(
 	ball.meteor = false
 	ball.pierce_charges = 0
 	ball.forecourt_bounces = 0
+	ball.last_hit_source = "player"
+	ball.missed_by_player = false
 	ball.pos.z = minf(ball.pos.z, VoxelTypes.STRIKE_Z - 0.05)
 	ball.speed = out_speed
 	ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_speed, out_speed)

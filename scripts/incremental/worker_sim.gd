@@ -2,10 +2,10 @@ class_name WorkerSim
 extends RefCounted
 
 ## Deterministic 120 Hz Hired Demolition Crew & Mid-Corridor Split-Gate Simulation.
-## Manages up to 8 visible moving AI batters (Rookie Batters + Pro Sluggers, with higher
-## counts folded into Bronze->Cosmic Elite Ranks), 2 sideline Pitching Cannons, 2 hovering
-## Scrap Magnet Drones, Elemental Specialists (Pyro/Cryo/Tesla), Demolition Sapper,
-## Split-Gate Projectors (2x/3x/5x/10x), and the Orbital Wrecking Beam.
+## Batting helpers patrol the back-line catcher zone strictly behind the player's
+## forecourt batting zone so they only catch/return balls that slip past the player.
+
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 
 const PLAYER_RESERVE_RADIUS: float = 3.5
 const PLAYER_RESERVE_CONE_COS: float = 0.9271838545667874 # cos(deg_to_rad(22.0))
@@ -41,6 +41,8 @@ var _infield_min_x: float = VoxelTypes.PLAYER_MIN_X
 var _infield_max_x: float = VoxelTypes.PLAYER_MAX_X
 var _infield_min_z: float = VoxelTypes.PLAYER_MIN_Z
 var _infield_max_z: float = VoxelTypes.PLAYER_MAX_Z
+var _backline_min_z: float = VoxelTypes.PLAYER_MAX_Z + BalanceConfigScript.BACKLINE_HELPER_Z_OFFSET
+var _backline_max_z: float = VoxelTypes.COURT_MAX.z - 0.85
 
 var _cannon_timers: PackedFloat32Array = PackedFloat32Array([0.0, 0.35])
 var _drone_scrap_timer: float = 0.0
@@ -102,8 +104,10 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 	var half_w: float = maxf(5.5, (court_max.x - court_min.x) * 0.5)
 	_infield_min_x = maxf(court_min.x + 0.9, -half_w + 0.9)
 	_infield_max_x = minf(court_max.x - 0.9, half_w - 0.9)
-	_infield_min_z = maxf(-12.5, court_min.z + 9.0)
-	_infield_max_z = minf(7.5, court_max.z - 2.5)
+	_infield_min_z = maxf(-13.0, court_min.z + 9.0)
+	_infield_max_z = clampf(court_max.z - 3.5, 6.5, 8.0)
+	_backline_min_z = minf(court_max.z - 1.2, _infield_max_z + BalanceConfigScript.BACKLINE_HELPER_Z_OFFSET)
+	_backline_max_z = maxf(_backline_min_z + 0.35, court_max.z - 0.75)
 
 	if econ == null:
 		return
@@ -141,9 +145,12 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 			m.rank_tier = _stack_to_rank(stack)
 			m.lane_x = _compute_lane_x(i, vis_batters, lane_span)
 			if not was_active:
-				m.pos = Vector3(m.lane_x, VoxelTypes.APRON_GROUND_Y, clampf(1.2, _infield_min_z + 1.5, _infield_max_z - 1.0))
+				m.pos = Vector3(m.lane_x, VoxelTypes.APRON_GROUND_Y, _backline_min_z)
 				m.prev_pos = m.pos
 				m.vel = Vector3.ZERO
+			elif m.pos.z < _backline_min_z:
+				m.pos.z = _backline_min_z
+				m.prev_pos = m.pos
 		elif i < vis_pro + vis_rookie:
 			var r_idx: int = i - vis_pro
 			var was_active: bool = m.active
@@ -154,10 +161,13 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 			m.rank_tier = _stack_to_rank(stack)
 			m.lane_x = _compute_lane_x(i, vis_batters, lane_span)
 			if not was_active:
-				var init_z: float = clampf(2.2 - float(r_idx % 2) * 2.0, _infield_min_z + 1.5, _infield_max_z - 0.8)
+				var init_z: float = minf(_backline_max_z, _backline_min_z + float(r_idx % 2) * 0.45)
 				m.pos = Vector3(m.lane_x, VoxelTypes.APRON_GROUND_Y, init_z)
 				m.prev_pos = m.pos
 				m.vel = Vector3.ZERO
+			elif m.pos.z < _backline_min_z:
+				m.pos.z = _backline_min_z
+				m.prev_pos = m.pos
 		else:
 			m.active = false
 			m.stack_count = 0
@@ -198,13 +208,13 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 			md.active = false
 			md.stack_count = 0
 
-	# 4. Sideline Elemental Specialists, Demolition Sapper & Orbital Spire
+	# 4. Back-Line Elemental Specialists, Demolition Sapper & Orbital Spire
 	_sync_static_specialist(crew[SLOT_PYRO], VoxelTypes.CrewUnitId.PYRO_PITCHER, n_pyro,
-		Vector3(_infield_min_x + 0.35, VoxelTypes.APRON_GROUND_Y, -4.5), VoxelTypes.Element.FIRE)
+		Vector3(_infield_min_x + 0.55, VoxelTypes.APRON_GROUND_Y, _backline_min_z), VoxelTypes.Element.FIRE)
 	_sync_static_specialist(crew[SLOT_CRYO], VoxelTypes.CrewUnitId.CRYO_GUNNER, n_cryo,
-		Vector3(_infield_max_x - 0.35, VoxelTypes.APRON_GROUND_Y, -4.5), VoxelTypes.Element.FROST)
+		Vector3(_infield_max_x - 0.55, VoxelTypes.APRON_GROUND_Y, _backline_min_z), VoxelTypes.Element.FROST)
 	_sync_static_specialist(crew[SLOT_TESLA], VoxelTypes.CrewUnitId.TESLA_COIL, n_tesla,
-		Vector3(_infield_min_x + 0.35, VoxelTypes.APRON_GROUND_Y, clampf(-8.5, _infield_min_z + 0.8, -4.0)), VoxelTypes.Element.LIGHTNING)
+		Vector3(_infield_min_x + 1.85, VoxelTypes.APRON_GROUND_Y, _backline_max_z), VoxelTypes.Element.LIGHTNING)
 
 	var msap: VoxelTypes.CrewMemberState = crew[SLOT_SAPPER]
 	if n_sapper > 0:
@@ -348,43 +358,48 @@ func _step_ai_batters(
 		var is_pro: bool = (m.unit_type == VoxelTypes.CrewUnitId.PRO_SLUGGER)
 		var run_spd: float = (PRO_RUN_SPEED if is_pro else ROOKIE_RUN_SPEED) * clampf(hype_mult, 1.0, 2.8)
 
-		# Pick soonest unclaimed returning ball (respecting PLAYER_RESERVED unless dive-save!)
+		# Back-Line Catcher Rule: helpers stay behind the player's forecourt batting zone
+		# and ONLY catch/return balls that have already slipped past the player!
 		var target_ball: VoxelTypes.BallState = null
 		var best_score: float = INF
 		var intercept_x: float = m.lane_x
-		var intercept_z: float = clampf(1.5, _infield_min_z + 1.5, _infield_max_z - 0.8)
+		var intercept_z: float = _backline_min_z
+		var slip_z: float = player_pos.z + DIVE_SAVE_Z_OFFSET
 
 		for b: VoxelTypes.BallState in sim.balls:
 			if not b.active or b.vel.z <= 0.5:
 				continue
-			if b.reserved_for_player and b.pos.z <= player_pos.z + DIVE_SAVE_Z_OFFSET:
+			if b.reserved_for_player and b.pos.z <= slip_z:
 				continue
 			if claimed_ids.has(b.id):
 				continue
 
-			var z_hit: float = clampf(m.pos.z - 0.65, _infield_min_z + 1.0, _infield_max_z - 0.5)
+			var z_hit: float = maxf(_backline_min_z - 0.55, m.pos.z - 0.55)
 			var tti: float = maxf(0.0, (z_hit - b.pos.z) / maxf(1.0, b.vel.z))
 			var pred_x: float = clampf(b.pos.x + b.vel.x * tti, _infield_min_x, _infield_max_x)
-			# Dive-save priority if ball is past player!
-			var urgent_bonus: float = -4.0 if b.pos.z > player_pos.z + DIVE_SAVE_Z_OFFSET else 0.0
+			var urgent_bonus: float = -4.0 if b.pos.z > slip_z else 0.0
 			var lane_cost: float = absf(pred_x - m.lane_x) * 0.22
 			var score_v: float = tti + lane_cost + urgent_bonus
 			if score_v < best_score:
 				best_score = score_v
 				target_ball = b
 				intercept_x = pred_x
-				intercept_z = clampf(maxf(b.pos.z + 0.5, z_hit + 0.55), _infield_min_z + 1.0, _infield_max_z - 0.4)
+				intercept_z = clampf(maxf(_backline_min_z, b.pos.z + 0.45), _backline_min_z, _backline_max_z)
 
 		if target_ball != null:
 			claimed_ids.append(target_ball.id)
 
-		# Compute desired velocity toward intercept (or idle lane patrol)
+		# Patrol strictly inside the back-line catcher corridor
 		var goal := Vector3(intercept_x, VoxelTypes.APRON_GROUND_Y, intercept_z)
 		if target_ball == null:
-			var idle_z: float = clampf(1.6 + sin(_time * 1.4 + float(i) * 1.1) * 0.85, _infield_min_z + 1.5, _infield_max_z - 0.8)
+			var idle_z: float = clampf(
+				_backline_min_z + (0.5 + 0.5 * sin(_time * 1.4 + float(i) * 1.1)) * (_backline_max_z - _backline_min_z),
+				_backline_min_z,
+				_backline_max_z
+			)
 			goal = Vector3(m.lane_x, VoxelTypes.APRON_GROUND_Y, idle_z)
 
-		# Soft 3.5u repulsion halo away from player so teammates never crowd your OTS camera!
+		# Soft repulsion away from player + clamp goal strictly to back-line zone
 		var away_x: float = m.pos.x - player_pos.x
 		var away_z: float = m.pos.z - player_pos.z
 		var away_sq: float = away_x * away_x + away_z * away_z
@@ -392,7 +407,7 @@ func _step_ai_batters(
 			var away_d: float = sqrt(away_sq)
 			var push: float = (PLAYER_REPULSION_RADIUS - away_d) * 1.6
 			goal.x += (away_x / away_d) * push
-			goal.z += (away_z / away_d) * push
+			goal.z = clampf(goal.z + (away_z / away_d) * push, _backline_min_z, _backline_max_z)
 
 		var delta_x: float = goal.x - m.pos.x
 		var delta_z: float = goal.z - m.pos.z
@@ -403,15 +418,16 @@ func _step_ai_batters(
 		else:
 			m.vel = Vector3.ZERO
 
+		var z_floor: float = minf(m.pos.z, _backline_min_z)
 		m.pos.x = clampf(m.pos.x + m.vel.x * dt, _infield_min_x, _infield_max_x)
-		m.pos.z = clampf(m.pos.z + m.vel.z * dt, _infield_min_z + 0.8, _infield_max_z)
+		m.pos.z = clampf(m.pos.z + m.vel.z * dt, z_floor, _backline_max_z)
 		m.pos.y = VoxelTypes.APRON_GROUND_Y
 		m.aim_yaw = clampf(-delta_x * 0.12, -0.55, 0.55)
 
-		# Swing if assigned returning ball enters reach!
-		if target_ball != null and m.swing_timer <= 0.0:
+		# Only swing once the returning ball has slipped past the player's batting zone!
+		if target_ball != null and m.swing_timer <= 0.0 and target_ball.pos.z > slip_z:
 			var dx_b: float = target_ball.pos.x - m.pos.x
-			var dz_b: float = target_ball.pos.z - (m.pos.z - 0.65)
+			var dz_b: float = target_ball.pos.z - (m.pos.z - 0.55)
 			var dy_b: float = absf(target_ball.pos.y - (m.pos.y + 1.25))
 			var reach_xz: float = BATTER_SWING_REACH_XZ + (0.40 if is_pro else 0.0)
 			if (dx_b * dx_b + dz_b * dz_b) <= reach_xz * reach_xz and dy_b <= BATTER_SWING_REACH_Y:
@@ -427,6 +443,8 @@ func _step_ai_batters(
 				var rank_mult: float = 1.0 + 0.25 * float(m.rank_tier)
 
 				target_ball.worker_shot = true
+				target_ball.last_hit_source = "crew"
+				target_ball.missed_by_player = false
 				target_ball.reserved_for_player = false
 				target_ball.forecourt_bounces = 0
 				target_ball.split_gen = 0
@@ -438,17 +456,17 @@ func _step_ai_batters(
 				target_ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_spd, out_spd)
 				target_ball.pos.z = minf(target_ball.pos.z, m.pos.z - 0.70)
 
-				# Team Hype Tier 2+: crew swings inherit player's active bat element!
+				# Team Hype Tier 2+: crew swings inherit player's active bat element
 				if econ.team_hype_tier >= 2 and sim.player.state.bat_element != VoxelTypes.Element.NONE:
 					target_ball.element = sim.player.state.bat_element
 					target_ball.elem_charges = maxi(target_ball.elem_charges, 3)
 
-				# Gentle idle Fever contribution (capped at 2.0x from crew alone)
 				if econ.rally_fever < 2.0:
 					econ.rally_fever = minf(2.0, econ.rally_fever + 0.04)
 
 				out_events.append({
 					"type": "worker_hit",
+					"source": "crew",
 					"unit_type": m.unit_type,
 					"slot_idx": m.slot_idx,
 					"pos": target_ball.pos,
@@ -488,6 +506,8 @@ func _step_pitching_cannons(
 				b_storm.is_split_echo = true
 				b_storm.echo_life = 14.0
 				b_storm.worker_shot = true
+				b_storm.last_hit_source = "crew"
+				b_storm.missed_by_player = false
 				b_storm.pos = launch_p
 				b_storm.prev_pos = launch_p
 				b_storm.speed = spd
@@ -547,6 +567,8 @@ func _step_pitching_cannons(
 		ready_ball.echo_life = 0.0
 		ready_ball.recycle_timer = 0.0
 		ready_ball.worker_shot = true
+		ready_ball.last_hit_source = "crew"
+		ready_ball.missed_by_player = false
 		ready_ball.reserved_for_player = false
 		ready_ball.pos = muzzle
 		ready_ball.prev_pos = muzzle
@@ -661,25 +683,24 @@ func _step_elemental_specialists(
 		_cryo_timer -= dt * clampf(hype_mult, 1.0, 2.2)
 		if _cryo_timer <= 0.0:
 			_cryo_timer = maxf(1.2, 3.2 / (1.0 + 0.18 * float(n_cryo - 1)))
-			if sim.grid.has_method("get_turret_cells"):
-				var turrets: PackedInt32Array = sim.grid.call("get_turret_cells")
-				for k: int in range(turrets.size()):
-					var tidx: int = turrets[k]
-					if tidx >= 0 and tidx < sim.grid.materials.size() and sim.grid.materials[tidx] != 0:
-						if not sim.elemental.is_cell_frozen(sim.grid, tidx):
-							var w: int = sim.grid.width
-							var slice: int = w * sim.grid.height
-							var cz: int = tidx / slice
-							var rem: int = tidx - cz * slice
-							var cy: int = rem / w
-							var cx: int = rem - cy * w
-							var tcell := Vector3i(cx, cy, cz)
-							var tpos: Vector3 = sim.grid.cell_to_world_center(tcell)
-							var fevs: Array[Dictionary] = sim.elemental.apply_element_hit(sim.grid, tcell, tpos, VoxelTypes.Element.FROST, false)
-							if not fevs.is_empty():
-								out_events.append_array(fevs)
-							crew[SLOT_CRYO].swing_timer = 0.25
-							break
+			var turrets: PackedInt32Array = sim.grid.get_turret_cells()
+			for k: int in range(turrets.size()):
+				var tidx: int = turrets[k]
+				if tidx >= 0 and tidx < sim.grid.materials.size() and sim.grid.materials[tidx] != 0:
+					if not sim.elemental.is_cell_frozen(sim.grid, tidx):
+						var w: int = sim.grid.width
+						var slice: int = w * sim.grid.height
+						var cz: int = tidx / slice
+						var rem: int = tidx - cz * slice
+						var cy: int = rem / w
+						var cx: int = rem - cy * w
+						var tcell := Vector3i(cx, cy, cz)
+						var tpos: Vector3 = sim.grid.cell_to_world_center(tcell)
+						var fevs: Array[Dictionary] = sim.elemental.apply_element_hit(sim.grid, tcell, tpos, VoxelTypes.Element.FROST, false)
+						if not fevs.is_empty():
+							out_events.append_array(fevs)
+						crew[SLOT_CRYO].swing_timer = 0.25
+						break
 
 	# Pyro Pitcher: periodic incendiary ember mortar on fortress structures
 	if n_pyro > 0:
@@ -743,26 +764,13 @@ func _step_demo_sapper(
 	crater_r = minf(crater_r, 10.5)
 	var dmg: int = maxi(8, int(roundf(10.0 * float(sim.economy.cached_ball_dmg))))
 
-	if sim.grid.has_method("queue_crater"):
-		sim.grid.call("queue_crater", blast_pos, crater_r, dmg, VoxelTypes.Element.FIRE, _next_hash())
-		out_events.append({
-			"type": "sapper_blast",
-			"pos": blast_pos,
-			"radius": crater_r * sim.grid.voxel_size,
-		})
-	elif sim.grid.has_method("carve_crater"):
-		var cres: Dictionary = sim.grid.call("carve_crater", blast_pos, crater_r, dmg, VoxelTypes.Element.FIRE, _next_hash())
-		out_events.append({
-			"type": "explosion",
-			"pos": blast_pos,
-			"radius": crater_r * sim.grid.voxel_size,
-			"chain_depth": 0,
-			"destroyed_count": int(cres.get("destroyed_count", 0)),
-			"score_add": int(cres.get("score_add", 0)),
-			"dominant_audio_mat": int(cres.get("dominant_audio_mat", VoxelTypes.AudioMaterial.EXPLOSIVE)),
-			"rubble_positions": cres.get("rubble_positions", PackedVector3Array()),
-			"rubble_colors": cres.get("rubble_colors", PackedColorArray()),
-		})
+	sim.grid.queue_crater(blast_pos, crater_r, dmg, VoxelTypes.Element.FIRE, _next_hash())
+	out_events.append({
+		"type": "sapper_blast",
+		"source": "crew",
+		"pos": blast_pos,
+		"radius": crater_r * sim.grid.voxel_size,
+	})
 
 
 func _step_split_gates(dt: float) -> void:
@@ -805,31 +813,31 @@ func _step_orbital_beam(
 	var crater_score: int = 0
 	var r_pos := PackedVector3Array()
 	var r_col := PackedColorArray()
-	if sim.grid.has_method("carve_crater"):
-		var cres: Dictionary = sim.grid.call("carve_crater", strike_pos, crater_r, dmg, VoxelTypes.Element.LIGHTNING, _next_hash())
-		destroyed_cnt = int(cres.get("destroyed_count", 0))
-		crater_score = int(cres.get("score_add", 0))
-		r_pos = cres.get("rubble_positions", PackedVector3Array())
-		r_col = cres.get("rubble_colors", PackedColorArray())
-		var cbs: Variant = cres.get("core_breaks", [])
-		if cbs is Array:
-			for cb: Variant in cbs:
-				if cb is Dictionary:
-					var cbd: Dictionary = cb
-					out_events.append({
-						"type": "brick_break",
-						"pos": cbd.get("pos", strike_pos),
-						"mat_id": int(cbd.get("mat_id", 0)),
-						"color": cbd.get("color", Color.MAGENTA),
-						"kind": VoxelTypes.BrickKind.CORE,
-						"score": 1000,
-						"source": "orbital",
-					})
-		var unlocks: Variant = cres.get("group_unlocks", [])
-		if unlocks is Array:
-			for ul: Variant in unlocks:
-				if ul is Dictionary:
-					out_events.append(ul)
+	var cres: Dictionary = sim.grid.carve_crater(strike_pos, crater_r, dmg, VoxelTypes.Element.LIGHTNING, _next_hash())
+	destroyed_cnt = int(cres.get("destroyed_count", 0))
+	crater_score = int(cres.get("score_add", 0))
+	r_pos = cres.get("rubble_positions", PackedVector3Array())
+	r_col = cres.get("rubble_colors", PackedColorArray())
+	var cbs: Variant = cres.get("core_breaks", [])
+	if cbs is Array:
+		for cb: Variant in cbs:
+			if cb is Dictionary:
+				var cbd: Dictionary = cb
+				out_events.append({
+					"type": "brick_break",
+					"pos": cbd.get("pos", strike_pos),
+					"mat_id": int(cbd.get("mat_id", 0)),
+					"color": cbd.get("color", Color.MAGENTA),
+					"kind": VoxelTypes.BrickKind.CORE,
+					"score": 1000,
+					"source": "orbital",
+					"hit_source": "crew",
+				})
+	var unlocks: Variant = cres.get("group_unlocks", [])
+	if unlocks is Array:
+		for ul: Variant in unlocks:
+			if ul is Dictionary:
+				out_events.append(ul)
 
 	out_events.append({
 		"type": "orbital_strike",

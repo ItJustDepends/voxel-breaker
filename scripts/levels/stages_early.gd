@@ -5,7 +5,7 @@ const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 
 
 # ==============================================================================
-# STAGE 0 (Tier 0, 64x32x80): GRAND TIMBER MILL & STONE COMPOUND (6 Cores)
+# STAGE 0 (Tier 0, 64x48x80): GRAND TIMBER MILL & STONE COMPOUND (6 Cores)
 # ==============================================================================
 static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	var P := VoxelPalettes
@@ -33,6 +33,13 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	# Central Gatehouse Bastion bridging both arches
 	_Kit.fill_noisy_box(grid, 26, 4, 38, 37, 15, 46, P.MAT_STONE_MASONRY, P.MAT_BRICK_RED, 24, seed_val + 13)
 	grid.fill_box(29, 4, 40, 34, 10, 46, 0) # Recessed front archway port
+	# Timber portcullis surround and a stone lintel above the mill gate.
+	for x: int in [28, 35]:
+		grid.fill_box(x, 4, 47, x, 12, 47, P.MAT_TIMBER_DARK)
+	grid.fill_box(27, 11, 47, 36, 11, 47, P.MAT_TIMBER_OAK)
+	grid.fill_box(29, 12, 47, 34, 12, 47, P.MAT_SANDSTONE)
+	for x: int in [29, 31, 33]:
+		grid.fill_box(x, 9, 46, x, 10, 46, P.MAT_TIMBER_DARK)
 	# Spaced timber scaffolding & fuel barrels under arch piers
 	grid.fill_box(11, 4, 44, 12, 11, 46, P.MAT_TIMBER_OAK)
 	grid.fill_box(51, 4, 44, 52, 11, 46, P.MAT_TIMBER_OAK)
@@ -47,6 +54,10 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	grid.fill_box(10, 5, 17, 22, 18, 28, 0)
 	grid.fill_box(10, 11, 17, 22, 12, 28, P.MAT_TIMBER_DARK) # Mezzanine loft floor
 	grid.fill_box(12, 14, 30, 20, 17, 30, P.MAT_GLASS)
+	for post: int in [8, 11, 16, 21, 24]:
+		grid.fill_box(post, 10, 31, post, 19, 31, P.MAT_TIMBER_DARK)
+	grid.fill_box(8, 13, 31, 24, 13, 31, P.MAT_TIMBER_OAK)
+	grid.fill_box(8, 19, 31, 24, 19, 31, P.MAT_TIMBER_DARK)
 	_Kit.build_gabled_roof(grid, 8, 24, 20, 15, 30, P.MAT_TERRACOTTA_ROOF, P.MAT_TIMBER_OAK, true, P.MAT_GLASS)
 	_Kit.place_fuel_barrel(grid, 26, 4, 28, P.MAT_FUEL_BARREL)
 
@@ -78,9 +89,12 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_core_cluster(grid, 43, 9, 22, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)   # Brick Silo Heart
 	_Kit.place_core_cluster(grid, 31, 10, 10, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Rear Granary Keep
 
+	# Called Shot contract target: protruding front Left Viaduct Arch Keystone
+	grid.set_called_shot_target(Vector3i(17, 13, 47), "Left Viaduct Arch Keystone")
+
 
 # ==============================================================================
-# STAGE 1 (Tier 0, 64x32x80): FORTIFIED BRICK FOUNDRY (7 Cores)
+# STAGE 1 (Tier 0, 64x48x80): FORTIFIED BRICK FOUNDRY (7 Cores)
 # ==============================================================================
 static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> void:
 	var P := VoxelPalettes
@@ -117,7 +131,13 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 		grid.fill_box(sx + 2, 5, 16, sx + 8, 14, 24, 0)
 		_Kit.fill_noisy_box(grid, sx + 2, 17, 16, sx + 8, 28, 24, P.MAT_BRICK_RED, P.MAT_CONCRETE, 22, seed_val + sx + 1)
 		grid.fill_box(sx + 4, 17, 18, sx + 6, 28, 22, 0)
-		grid.fill_box(sx + 2, 28, 16, sx + 8, 28, 24, P.MAT_ARMORED_STEEL)
+		# Stagger the chimney heights with double bands and open flues.
+		var lip := 36 if sx == 8 else 32
+		for y: int in range(28, lip + 1):
+			var ring := y == lip or y == 29
+			var lining := P.MAT_BRICK_TAN if ring else P.MAT_BRICK_RED
+			grid.fill_box(sx + 2, y, 16, sx + 8, y, 24, lining)
+			grid.fill_box(sx + 4, y, 18, sx + 6, y, 22, 0)
 	# Overhead conductive steel catwalk linking both smokestacks
 	_Kit.build_steel_truss(grid, 18, 17, 17, 45, 20, 23, P.MAT_STEEL_REBAR, P.MAT_INDUSTRIAL_PIPE)
 	grid.fill_box(18, 18, 20, 45, 18, 20, P.MAT_INDUSTRIAL_PIPE)
@@ -145,6 +165,9 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 	_Kit.place_core_cluster(grid, 49, 9, 20, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Smokestack
 	_Kit.place_core_cluster(grid, 31, 9, 13, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Rear Smelter Lower
 	_Kit.place_core_cluster(grid, 31, 18, 13, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)    # Rear Smelter Crown
+
+	# Called Shot contract target: exposed front Casting Hall Roof Lintel
+	grid.set_called_shot_target(Vector3i(31, 18, 45), "Casting Hall Roof Lintel")
 
 
 # ==============================================================================
@@ -191,6 +214,10 @@ static func build_t1_industrial_refinery_complex(grid: VoxelGrid, seed_val: int)
 	grid.fill_box(31, 7, 50, 48, 12, 50, P.MAT_GLASS)
 	grid.fill_box(29, 14, 41, 50, 14, 49, P.MAT_GLASS)
 
+	# Control room sunshade, paired supports and steel window mullions.
+	grid.fill_box(28, 13, 51, 51, 13, 52, P.MAT_CONCRETE)
+	for x: int in [29, 34, 39, 40, 45, 50]:
+		grid.fill_box(x, 6, 51, x, 12, 51, P.MAT_STEEL_REBAR)
 	# Massive Central Cracking Citadel (x = 25..54, z = 8..34, y = 4..34) + Shield Group 1
 	_Kit.fill_noisy_box(grid, 25, 4, 8, 54, 33, 34, P.MAT_REINFORCED, P.MAT_CONCRETE, 30, seed_val + 30)
 	grid.fill_box(28, 5, 11, 51, 30, 31, 0)
@@ -221,6 +248,9 @@ static func build_t1_industrial_refinery_complex(grid: VoxelGrid, seed_val: int)
 	_Kit.place_core_cluster(grid, 33, 10, 22, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true, 1, true)  # Cracking Vault Left
 	_Kit.place_core_cluster(grid, 45, 10, 22, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true, 1, true)  # Cracking Vault Right
 	_Kit.place_core_cluster(grid, 39, 24, 21, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true, 1, true)     # Citadel Crown
+
+	# Called Shot contract target: exposed front Refinery Gantry Keystone
+	grid.set_called_shot_target(Vector3i(39, 22, 59), "Refinery Gantry Keystone")
 
 
 # ==============================================================================
@@ -262,6 +292,10 @@ static func build_t1_alpine_viaduct_quarry(grid: VoxelGrid, seed_val: int) -> vo
 		_Kit.fill_noisy_box(grid, qx + 2, 17, 22, qx + 13, 30, 35, P.MAT_TIMBER_OAK, P.MAT_TIMBER_DARK, 24, seed_val + qx + 5)
 		grid.fill_box(qx + 4, 18, 24, qx + 11, 28, 33, 0)
 		_Kit.build_gabled_roof(grid, qx + 2, qx + 13, 31, 22, 35, P.MAT_TERRACOTTA_ROOF, P.MAT_TIMBER_OAK, true, P.MAT_GLASS)
+		for x: int in [qx + 3, qx + 12]:
+			grid.fill_box(x, 17, 36, x, 30, 36, P.MAT_TIMBER_DARK)
+		grid.fill_box(qx + 4, 23, 35, qx + 11, 26, 35, P.MAT_GLASS)
+		grid.fill_box(qx + 7, 23, 35, qx + 8, 26, 35, P.MAT_TIMBER_DARK)
 		# Overhanging oak crane boom toward center quarry
 		var boom_x0: int = qx + 13 if qx < 30 else qx - 7
 		grid.fill_box(boom_x0, 27, 28, boom_x0 + 8, 28, 29, P.MAT_TIMBER_DARK)
@@ -296,6 +330,9 @@ static func build_t1_alpine_viaduct_quarry(grid: VoxelGrid, seed_val: int) -> vo
 	_Kit.place_core_cluster(grid, 65, 22, 28, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Crane Loft
 	_Kit.place_core_cluster(grid, 39, 10, 18, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Stronghold Lower
 	_Kit.place_core_cluster(grid, 39, 24, 18, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Stronghold Crown
+
+	# Called Shot contract target: protruding front Center Viaduct Arch Keystone
+	grid.set_called_shot_target(Vector3i(39, 17, 57), "Center Viaduct Arch Keystone")
 
 
 # ==============================================================================
@@ -373,6 +410,8 @@ static func build_legacy_timber_mill_viaduct(grid: VoxelGrid) -> void:
 	_Kit.place_core_cluster(grid, 17, 19, 26, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)
 	_Kit.place_core_cluster(grid, 31, 10, 14, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)
 
+	grid.set_called_shot_target(Vector3i(31, 14, 62), "Viaduct Arch Keystone")
+
 
 # ==============================================================================
 # LEGACY CLASSIC STAGE 1: REFINERY FUEL DEPOT (5 Core Clusters)
@@ -439,6 +478,8 @@ static func build_legacy_refinery_fuel_depot(grid: VoxelGrid) -> void:
 	_Kit.place_core_cluster(grid, 31, 19, 24, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true, 1, true)
 	_Kit.place_core_cluster(grid, 31, 8, 11, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)
 
+	grid.set_called_shot_target(Vector3i(31, 14, 57), "Control House Roof Lintel")
+
 
 # ==============================================================================
 # LEGACY CLASSIC STAGE 2: FROSTSPIRE CITADEL (6 Core Clusters)
@@ -499,3 +540,5 @@ static func build_legacy_frostspire_citadel(grid: VoxelGrid) -> void:
 	_Kit.place_core_cluster(grid, 49, 15, 30, P.MAT_CORE_MAGENTA, P.MAT_REGEN_CRYSTAL, true)
 	_Kit.place_core_cluster(grid, 31, 9, 20, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)
 	_Kit.place_core_cluster(grid, 31, 22, 20, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)
+
+	grid.set_called_shot_target(Vector3i(31, 17, 55), "Ice Bridge Keystone")

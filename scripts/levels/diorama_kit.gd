@@ -2,10 +2,10 @@ class_name DioramaKit
 extends RefCounted
 
 # Deterministic procedural voxel diorama toolkit for monumental 16^3-aligned Plot Tiers:
-#   Tier 0: 64 x 32 x 80  @ 0.46875 (Timber Mill & Stone Compound — 30 x 15 x 37.5 u)
+#   Tier 0: 64 x 48 x 80  @ 0.46875 (Timber Mill & Stone Compound — 30 x 22.5 x 37.5 u)
 #   Tier 1: 80 x 48 x 96  @ 0.46875 (Industrial Refinery Complex  — 37.5 x 22.5 x 45 u)
-#   Tier 2: 96 x 48 x 112 @ 0.46875 (Grand Citadel Stronghold     — 45 x 22.5 x 52.5 u)
-#   Tier 3+: 96 x 48 x 128 @ 0.46875 (Colossal Voxel Megacomplex  — 45 x 22.5 x 60 u)
+#   Tier 2: 96 x 64 x 112 @ 0.46875 (Grand Citadel Stronghold     — 45 x 30 x 52.5 u)
+#   Tier 3+: 96 x 64 x 128 @ 0.46875 (Colossal Voxel Megacomplex  — 45 x 30 x 60 u)
 # All builders assume grid.begin_bulk_edit() is active and use pure integer hashes
 # so every stage builds identically across platforms with zero RNG drift.
 
@@ -20,7 +20,7 @@ static func get_plot_spec(plot_tier: int) -> Dictionary:
 				"tier": 0,
 				"name": "Timber Mill & Stone Compound",
 				"w": 64,
-				"h": 32,
+				"h": 48,
 				"d": 80,
 				"origin": Vector3(-15.0, 0.0, -40.5),
 				"half_w": 15.0,
@@ -50,7 +50,7 @@ static func get_plot_spec(plot_tier: int) -> Dictionary:
 				"tier": 2,
 				"name": "Grand Citadel Stronghold",
 				"w": 96,
-				"h": 48,
+				"h": 64,
 				"d": 112,
 				"origin": Vector3(-22.5, 0.0, -55.5),
 				"half_w": 22.5,
@@ -65,7 +65,7 @@ static func get_plot_spec(plot_tier: int) -> Dictionary:
 				"tier": 3,
 				"name": "Colossal Voxel Megacomplex",
 				"w": 96,
-				"h": 48,
+				"h": 64,
 				"d": 128,
 				"origin": Vector3(-22.5, 0.0, -63.0),
 				"half_w": 22.5,
@@ -239,7 +239,7 @@ static func _set_grouped_voxel(
 		grid.set_shielded(x, y, z, true, group_id)
 
 
-# Builds 4-layer stratified destructible earth dynamically for any plot tier (32x20x40 .. 96x48x128):
+# Builds 4-layer stratified destructible earth dynamically for any plot tier (64x48x80 .. 96x64x128):
 #   y = 0             : Indestructible BEDROCK (prevents ball leaks & anchors BFS collapse)
 #   y = 1             : Flat walkable infield (z = foul_z..d-1, top = APRON_GROUND_Y = 0.9375) + subsoil
 #   y = 2             : Midsoil / concrete sub-base (z = 0..foul_z-2)
@@ -387,6 +387,18 @@ static func build_extruded_arch(
 			if mat_trim > 0:
 				grid.fill_box(x, base_y + open_h + 1, z0, x, base_y + open_h + 1, z1, mat_trim)
 
+	# Project the arch ring one cell toward the batter. Keep the opening clear.
+	if mat_trim > 0 and z1 + 1 < grid.depth:
+		for dx: int in range(-half_span, half_span + 1):
+			var rise := floori(ry * sqrt(maxf(0.0, 1.0 - float(dx * dx) / (rx * rx))))
+			var foot := base_y + rise + 1
+			var cap := foot + (2 if dx == 0 else 1)
+			grid.fill_box(cx + dx, foot, z1 + 1, cx + dx, cap, z1 + 1, mat_trim)
+		for edge: int in [outer_x0, outer_x1]:
+			grid.fill_box(edge, base_y, z1 + 1, edge, top_y - 1, z1 + 1, mat_stone)
+			for y: int in [base_y, base_y + 1, top_y - 2]:
+				grid.set_voxel(edge, y, z1 + 1, mat_trim)
+
 	# Parapet cornice along top deck
 	if mat_trim > 0:
 		grid.fill_box(outer_x0, top_y, z0, outer_x1, top_y, z0, mat_trim)
@@ -455,7 +467,10 @@ static func build_gabled_roof(
 				grid.fill_box(x1, cur_y, cz0 + 1, x1, cur_y, cz1 - 1, gable_mat)
 			# Optional glass skylight strips on mid-slope
 			if skylight_mat > 0 and s >= 2 and s <= steps - 1 and (x1 - x0) >= 8:
-				grid.fill_box(x0 + 3, cur_y, cz1, x1 - 3, cur_y, cz1, skylight_mat)
+				# Divide long glass runs into individual lights with supporting ribs.
+				for x: int in range(x0 + 3, x1 - 2):
+					var rib := (x - x0 - 2) % 4 == 0
+					grid.set_voxel(x, cur_y, cz1, gable_mat if rib else skylight_mat)
 	else:
 		var span: int = x1 - x0
 		var steps: int = maxi(1, span / 2)

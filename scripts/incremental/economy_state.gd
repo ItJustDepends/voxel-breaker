@@ -10,6 +10,7 @@ extends RefCounted
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -107,6 +108,8 @@ var total_refinery_transmutes: int = 0
 var plot_tier_unlocked: int = 0
 var farm_current_tier: bool = false
 var auto_advance_enabled: bool = true
+var contracts_enabled: bool = true
+var hide_contract_offers: bool = false
 
 var levels: Dictionary = {}
 var unit_counts: PackedInt32Array = PackedInt32Array()
@@ -153,6 +156,9 @@ var cached_elem_specialist_mult: float = 1.0
 var cached_elem_bat_charge_bonus: int = 0
 var cached_elem_magma_mult: float = 1.0
 var cached_elem_trinity_lv: int = 0
+var cached_poison_unlocked: bool = false
+var cached_poison_dps_mult: float = 1.0
+var cached_echo_clone_rank: int = 0
 var cached_relic_twin_pinata: int = 0
 var cached_relic_overcharge_lv: int = 0
 var cached_relic_essence_retain: float = 0.0
@@ -236,6 +242,8 @@ func reset_all() -> void:
 	plot_tier_unlocked = 0
 	farm_current_tier = false
 	auto_advance_enabled = true
+	contracts_enabled = true
+	hide_contract_offers = false
 	levels.clear()
 	unit_counts.fill(0)
 	active_frenzies.clear()
@@ -259,6 +267,28 @@ func has_turbo_advance() -> bool:
 
 func get_superconduct_grid_mult() -> float:
 	return 1.0 + 0.20 * float(get_level("syn_superconduct_grid"))
+
+
+func get_echo_clone_params() -> Dictionary:
+	return BalanceConfigScript.get_echo_clone_rank(get_level("upg_echo_clone"))
+
+
+func is_poison_unlocked() -> bool:
+	return get_level("elem_poison_unlock") > 0
+
+
+func get_poison_dps_mult() -> float:
+	return BalanceConfigScript.poison_dps_multiplier(get_level("elem_poison_corrosion"))
+
+
+func add_contract_bonus_scrap(amount: float) -> float:
+	# Strictly raw grant under ledger source "contracts" — NEVER double-applies global Scrap multipliers
+	if amount <= 0.0 or is_nan(amount) or is_inf(amount):
+		return 0.0
+	var floored: float = floor(amount)
+	if floored <= 0.0:
+		return 0.0
+	return ledger.grant_raw("scrap", floored, "contracts")
 
 
 func get_level(id: String) -> int:
@@ -501,6 +531,9 @@ func _is_entry_unlocked(entry: Dictionary) -> bool:
 		return false
 	var req_cur: String = str(entry.get("req_currency", ""))
 	if not req_cur.is_empty() and not ledger.is_unlocked(req_cur):
+		return false
+	var req_id: String = str(entry.get("req_id", ""))
+	if not req_id.is_empty() and get_level(req_id) <= 0:
 		return false
 	var req_stage: int = int(entry.get("req_stage", 0))
 	if req_stage > 0 and highest_stage_cleared < req_stage:
@@ -812,6 +845,9 @@ func recompute_stats() -> void:
 	cached_elem_bat_charge_bonus = get_level("elem_bat_reservoir") * 2
 	cached_elem_magma_mult = pow(2.0, float(get_level("elem_magma_harvest")))
 	cached_elem_trinity_lv = get_level("elem_trinity_overclock")
+	cached_poison_unlocked = get_level("elem_poison_unlock") > 0
+	cached_poison_dps_mult = 1.0 + 0.35 * float(get_level("elem_poison_corrosion"))
+	cached_echo_clone_rank = clampi(get_level("upg_echo_clone"), 0, 5)
 
 	cached_relic_twin_pinata = get_level("rel_twin_pinata")
 	cached_relic_overcharge_lv = get_level("rel_overcharge_cascade")
@@ -988,6 +1024,8 @@ func to_dict() -> Dictionary:
 		"plot_tier_unlocked": plot_tier_unlocked,
 		"farm_current_tier": farm_current_tier,
 		"auto_advance_enabled": auto_advance_enabled,
+		"contracts_enabled": contracts_enabled,
+		"hide_contract_offers": hide_contract_offers,
 		"ema_scrap_per_sec": ema_scrap_per_sec,
 		"levels": levels.duplicate(true),
 	}
@@ -1036,6 +1074,8 @@ func from_dict(d: Dictionary) -> void:
 	plot_tier_unlocked = clampi(int(d.get("plot_tier_unlocked", 0)), 0, 3)
 	farm_current_tier = bool(d.get("farm_current_tier", false))
 	auto_advance_enabled = bool(d.get("auto_advance_enabled", true))
+	contracts_enabled = bool(d.get("contracts_enabled", true))
+	hide_contract_offers = bool(d.get("hide_contract_offers", false))
 
 	first_clear_stages.clear()
 	var fcs: Variant = d.get("first_clear_stages", {})
