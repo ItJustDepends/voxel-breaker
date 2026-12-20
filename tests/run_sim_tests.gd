@@ -1,0 +1,1241 @@
+extends SceneTree
+
+## Consolidated 5-Currency Incremental Demolition + Rust VoxelKernel 0.3.0 Simulation Test Suite
+## Uses BalanceConfig as single source of truth (zero hardcoded drifted dimensions/thresholds).
+## Covers:
+## - BigNum formatting & O(1) geometric cost_of_n / max_affordable
+## - EconomyCatalog (59 entries / 6 tabs), EconomyState, CurrencyLedger (5 currencies + unlock events)
+## - Permit int64 overflow clamping (1e30/1e120/INF/NAN) + logarithmic >100 permit softcap
+## - exp_auto_advance (Turbo Advance), syn_superconduct_grid, exp_plot_tier_1/2/3 non-bypass
+## - SaveManager v2 SHA-256 envelope + offline progress + clock-skew guard (isolated save path)
+## - IconFactory (all 40 procedural 32x32 icons) & all split modules (BalanceConfig, VoxelDestruction,
+##   StagesEarly, StagesLate, AudioSynthBank, ArenaCamera, BallSwarmView, HudOverlays)
+## - Rust VoxelKernel 0.3.0 dynamic Tier 0..3 (64x32x80..96x48x128), 50-ball batch (0% overhead),
+##   Split-Gates + >50 Overcharge, spatial crater & 80ms collapse coalescing
+## - WorkerSim (10 crew + PLAYER_RESERVED + dive-save), Charge Swings, Bunt 0.65x, Golden Piñata, Zero Game Over
+## - Anti-tunneling (120 vox/s + forecourt-outside-grid fat-ray DDA), ghost-edge, crater step-up + airborne no-snap
+## - Elements + 3 Reactions, Tactical Bricks, Monumental Incremental Stages 0..8 + Legacy 0..4 + .vox
+## - 50-Ball Storm Peak Benchmark on Tier 3 Megaplot (96x48x128, 144 Chunks)
+
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
+const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
+const ElementalResolverScript := preload("res://scripts/sim/elemental_resolver.gd")
+const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
+const StagesEarlyScript := preload("res://scripts/levels/stages_early.gd")
+const StagesLateScript := preload("res://scripts/levels/stages_late.gd")
+const VoxImporterScript := preload("res://scripts/levels/vox_importer.gd")
+const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const HudOverlaysScript := preload("res://scripts/ui/hud_overlays.gd")
+const ArenaCameraScript := preload("res://scripts/view/arena_camera.gd")
+const BallSwarmViewScript := preload("res://scripts/view/ball_swarm_view.gd")
+const AudioSynthBankScript := preload("res://scripts/view/audio_synth_bank.gd")
+const VoxelChunkViewScript := preload("res://scripts/view/voxel_chunk_view.gd")
+const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
+
+const DT: float = 1.0 / 120.0
+const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
+
+var _passed: int = 0
+var _failed: int = 0
+
+
+func _init() -> void:
+	print("=== Voxel Slugger Consolidated 5-Currency & Rust 0.3.0 Simulation Test Suite ===")
+	_test_split_modules_and_icon_factory()
+	_test_bignum_formatting_and_geometric_series()
+	_test_economy_catalog_five_currencies_and_hardening()
+	_test_save_manager_v2_envelope_and_offline_progress()
+	_test_rust_kernel_030_tiers_and_palettes()
+	_test_50_ball_rust_batch_split_gates_and_coalescing()
+	_test_workers_charge_swing_bunt_pinata_and_zero_gameover()
+	_test_incremental_stages_plot_tier_gate_and_vox_importer()
+	_test_player_controller_locomotion_dash_jump_stepup_and_airborne()
+	_test_3d_batting_ballistic_returns_and_1hop_rule()
+	_test_live_tempo_presets_abc()
+	_test_anti_tunneling_forecourt_dda_and_min_vz()
+	_test_teardown_crater_hardness_soot_and_collapse()
+	_test_elements_and_three_reactions()
+	_test_tactical_bricks_multiball_turret_and_parry()
+	_test_50_ball_storm_tier3_peak_benchmark()
+
+	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
+	quit(0 if _failed == 0 else 1)
+
+
+func _assert(cond: bool, label: String) -> void:
+	if cond:
+		_passed += 1
+		print("[PASS] %s" % label)
+	else:
+		_failed += 1
+		printerr("[FAIL] %s" % label)
+
+
+# ==============================================================================
+# 1. Consolidated Split Modules & Procedural 32x32 IconFactory (40 Icons)
+# ==============================================================================
+func _test_split_modules_and_icon_factory() -> void:
+	_assert(
+		BalanceConfigScript != null
+		and VoxelDestructionScript != null
+		and StagesEarlyScript != null
+		and StagesLateScript != null
+		and AudioSynthBankScript != null
+		and ArenaCameraScript != null
+		and BallSwarmViewScript != null
+		and HudOverlaysScript != null,
+		"All 8 consolidated split modules preload cleanly"
+	)
+
+	var all_ids: PackedStringArray = IconFactoryScript.get_all_icon_ids()
+	_assert(all_ids.size() == 40, "IconFactory exposes all 40 procedural icons (got %d)" % all_ids.size())
+	IconFactoryScript.clear_cache()
+	var t0: int = Time.get_ticks_usec()
+	var all_ok: bool = true
+	for icon_id: String in all_ids:
+		var tex: ImageTexture = IconFactoryScript.get_icon(icon_id)
+		if tex == null or tex.get_width() != 32 or tex.get_height() != 32:
+			all_ok = false
+			break
+	var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
+	var fallback_tex: ImageTexture = IconFactoryScript.get_icon("nonexistent_icon_id_probe")
+	_assert(all_ok and fallback_tex != null and fallback_tex.get_width() == 32,
+		"IconFactory builds all 40 32x32 ImageTextures + safe fallback cleanly (%.2f ms)" % elapsed_ms)
+	IconFactoryScript.clear_cache()
+
+
+# ==============================================================================
+# 2. BigNum Formatting & O(1) Geometric Series Parity
+# ==============================================================================
+func _test_bignum_formatting_and_geometric_series() -> void:
+	_assert(BigNumScript.fmt(0.0) == "0", "BigNum.fmt(0) == '0'")
+	_assert(BigNumScript.fmt(999.0) == "999", "BigNum.fmt(999) == '999'")
+	_assert(BigNumScript.fmt(1500.0) == "1.50K", "BigNum.fmt(1500) == '1.50K' (got %s)" % BigNumScript.fmt(1500.0))
+	_assert(BigNumScript.fmt(2.5e6) == "2.50M", "BigNum.fmt(2.5e6) == '2.50M' (got %s)" % BigNumScript.fmt(2.5e6))
+	_assert(BigNumScript.fmt(3.45e9) == "3.45B", "BigNum.fmt(3.45e9) == '3.45B' (got %s)" % BigNumScript.fmt(3.45e9))
+	_assert(BigNumScript.fmt(4.2e12) == "4.20T", "BigNum.fmt(4.2e12) == '4.20T' (got %s)" % BigNumScript.fmt(4.2e12))
+	_assert(BigNumScript.fmt(7.8e15) == "7.80Qa", "BigNum.fmt(7.8e15) == '7.80Qa' (got %s)" % BigNumScript.fmt(7.8e15))
+	_assert(BigNumScript.fmt(9.1e18) == "9.10Qi", "BigNum.fmt(9.1e18) == '9.10Qi' (got %s)" % BigNumScript.fmt(9.1e18))
+	_assert(BigNumScript.fmt_rate(12500.0) == "+12.5K/s", "BigNum.fmt_rate(12500) == '+12.5K/s' (got %s)" % BigNumScript.fmt_rate(12500.0))
+	_assert(BigNumScript.fmt_duration(3725.0) == "1h 02m", "BigNum.fmt_duration(3725) == '1h 02m' (got %s)" % BigNumScript.fmt_duration(3725.0))
+
+	var base: float = 450.0
+	var growth: float = 1.20
+	var owned: int = 7
+	var count: int = 10
+	var closed_cost: float = BigNumScript.cost_of_n(base, growth, owned, count)
+	var iter_cost: float = 0.0
+	for k: int in range(count):
+		iter_cost += base * pow(growth, float(owned + k))
+	var rel_err: float = absf(closed_cost - iter_cost) / maxf(1.0, iter_cost)
+	_assert(rel_err < 1e-6, "BigNum.cost_of_n O(1) matches iterative sum (err=%.8f)" % rel_err)
+
+	var max_n: int = BigNumScript.max_affordable(base, growth, owned, closed_cost * 1.001)
+	_assert(max_n == count, "BigNum.max_affordable matches exact geometric threshold (got %d, expected %d)" % [max_n, count])
+	_assert(BigNumScript.max_affordable(base, 1.0, 0, 1400.0) == 3, "BigNum.max_affordable handles growth==1.0 linear cost")
+
+
+# ==============================================================================
+# 3. 5-Currency EconomyCatalog (59 Entries / 6 Tabs), CurrencyLedger & Hardening
+# ==============================================================================
+func _test_economy_catalog_five_currencies_and_hardening() -> void:
+	var all_entries: Array[Dictionary] = EconomyCatalogScript.get_all_entries()
+	_assert(all_entries.size() == 59, "EconomyCatalog registers all 59 5-currency entries (got %d)" % all_entries.size())
+	_assert(EconomyCatalogScript.TABS.size() == 6, "EconomyCatalog exposes 6 crisp shop tabs (%d)" % EconomyCatalogScript.TABS.size())
+
+	var crew_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("CREW")
+	var balls_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("BALLS_BAT")
+	var elem_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("ELEM")
+	var exp_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("EXPAND")
+	var ref_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("REFINE")
+	var asc_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("ASCEND")
+	_assert(
+		crew_tab.size() == 10
+		and balls_tab.size() == 13
+		and elem_tab.size() == 8
+		and exp_tab.size() == 6
+		and ref_tab.size() == 4
+		and asc_tab.size() == 18,
+		"EconomyCatalog 6-tab split exact (CREW=%d, BALLS=%d, ELEM=%d, EXP=%d, REF=%d, ASC=%d)"
+		% [crew_tab.size(), balls_tab.size(), elem_tab.size(), exp_tab.size(), ref_tab.size(), asc_tab.size()]
+	)
+
+	# Verify BalanceConfig parity with EconomyState constants
+	_assert(
+		is_equal_approx(EconomyStateScript.PERMIT_DIVISOR, BalanceConfigScript.ASCENSION_SCRAP_BASE)
+		and is_equal_approx(BalanceConfigScript.ASCENSION_SCRAP_BASE, 100_000_000.0),
+		"EconomyState.PERMIT_DIVISOR matches BalanceConfig.ASCENSION_SCRAP_BASE (100M)"
+	)
+
+	var econ := EconomyStateScript.new()
+	_assert(not econ.has_any_affordable_upgrade(), "EconomyState: fresh state has_any_affordable_upgrade() == false")
+	_assert(econ.ledger.is_unlocked("scrap") and not econ.ledger.is_unlocked("essence") and not econ.ledger.is_unlocked("relics"),
+		"CurrencyLedger: scrap unlocked at start, essence & relics strictly locked")
+
+	# Atomic multi-currency spend rejects partial balance without deducting anything
+	econ.scrap = 100000.0
+	_assert(not econ.ledger.can_afford({"scrap": 50000.0, "shards": 15.0}),
+		"CurrencyLedger.can_afford rejects missing compound currency")
+	_assert(not econ.ledger.spend({"scrap": 50000.0, "shards": 15.0}) and is_equal_approx(econ.scrap, 100000.0),
+		"CurrencyLedger.spend is atomic (0 partial deduction on failed multi-currency spend)")
+
+	# Rally Fever (1x..10x), Team Hype, and all 4 Golden Frenzies
+	econ.bump_rally_fever(12.0)
+	_assert(is_equal_approx(econ.rally_fever, BalanceConfigScript.RALLY_FEVER_MAX),
+		"EconomyState: Rally Fever clamps at %.1fx" % BalanceConfigScript.RALLY_FEVER_MAX)
+	econ.trigger_team_hype(4)
+	_assert(econ.team_hype_tier == 3 and econ.team_hype_timer > 0.0,
+		"EconomyState: Sweet-Spot streak 4 activates Team Hype Tier 3")
+
+	econ.activate_frenzy(VoxelTypes.FrenzyType.DEMOLITION_FRENZY, 15.0)
+	econ.activate_frenzy(VoxelTypes.FrenzyType.BALL_STORM, 15.0)
+	econ.activate_frenzy(VoxelTypes.FrenzyType.CRATER_JACKPOT, 15.0)
+	econ.activate_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER, 15.0)
+	_assert(
+		econ.has_frenzy(VoxelTypes.FrenzyType.DEMOLITION_FRENZY)
+		and econ.cached_frenzy_scrap_mult >= 20.9
+		and econ.cached_frenzy_swing_mult >= 49.9
+		and econ.cached_frenzy_crater_mult >= 1.8
+		and econ.cached_ball_storm_bonus >= 15,
+		"EconomyState: all 4 Golden Frenzies active with expected multipliers"
+	)
+
+	# Stage Clear 3x First-Clear Shards + Stage 2 Elemental Essence Unlock
+	var c1: Dictionary = econ.record_stage_clear(1, 0)
+	var c1_repeat: Dictionary = econ.record_stage_clear(1, 0)
+	_assert(bool(c1["is_first_clear"]) and int(c1["shards_gained"]) == 3 * int(c1_repeat["shards_gained"]),
+		"Stage 1 clear grants 3x First-Clear Core Shards milestone (%d vs %d)"
+		% [int(c1["shards_gained"]), int(c1_repeat["shards_gained"])])
+
+	var c2: Dictionary = econ.record_stage_clear(2, 0)
+	var saw_essence_unlock: bool = false
+	for uev: Dictionary in (c2.get("unlocked_events", []) as Array):
+		if str(uev.get("currency", "")) == "essence":
+			saw_essence_unlock = true
+	_assert(saw_essence_unlock and econ.ledger.is_unlocked("essence"),
+		"Clearing Stage 2 unlocks Elemental Essence and emits currency_unlocked('essence')")
+
+	# Bulk buy x1 / x10 / MAX + exp_auto_advance (Turbo Advance) + syn_superconduct_grid + exp_plot_tier_1
+	econ.scrap = 1e11
+	econ.run_scrap = 1e11
+	econ.lifetime_scrap = 1e11
+	econ.add_core_shards(100)
+	_assert(econ.has_any_affordable_upgrade(), "EconomyState: O(1) has_any_affordable_upgrade() == true")
+	var b1: Dictionary = econ.try_buy("crew_rookie_batter", EconomyStateScript.BUY_MODE_ONE)
+	var b10: Dictionary = econ.try_buy("crew_rookie_batter", EconomyStateScript.BUY_MODE_TEN)
+	_assert(bool(b1.get("ok", false)) and bool(b10.get("ok", false)) and econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == 11,
+		"EconomyState: x1 + x10 bulk buy yields 11 Rookie Batters")
+
+	_assert(not econ.has_turbo_advance(), "exp_auto_advance: has_turbo_advance() false before purchase")
+	var buy_turbo: Dictionary = econ.try_buy("exp_auto_advance", 1)
+	_assert(bool(buy_turbo.get("ok", false)) and econ.has_turbo_advance(), "exp_auto_advance unlocks Turbo Stage Advance")
+
+	var sc_before: float = econ.get_superconduct_grid_mult()
+	var buy_sc: Dictionary = econ.try_buy("syn_superconduct_grid", 1)
+	_assert(bool(buy_sc.get("ok", false)) and econ.get_superconduct_grid_mult() > sc_before + 0.19,
+		"syn_superconduct_grid scales Overcharge/Lightning multiplier (+20%%/rank: %.2f -> %.2f)" % [sc_before, econ.get_superconduct_grid_mult()])
+
+	var buy_t1: Dictionary = econ.try_buy("exp_plot_tier_1", 1)
+	_assert(bool(buy_t1.get("ok", false)) and bool(buy_t1.get("plot_tier_changed", false)) and econ.plot_tier_unlocked == 1,
+		"exp_plot_tier_1 compound Scrap+Shards purchase unlocks Plot Tier 1")
+
+	# Cube-root Ascension (100M * 27 = 2.7B -> 3 permits) + BalanceConfig threshold parity
+	var econ_asc := EconomyStateScript.new()
+	var thresh_3: float = BalanceConfigScript.next_permit_scrap_threshold(2) # 3rd permit threshold = 2.7B
+	_assert(is_equal_approx(thresh_3, 27.0 * BalanceConfigScript.ASCENSION_SCRAP_BASE),
+		"BalanceConfig.next_permit_scrap_threshold(2) == 2.7B")
+	econ_asc.scrap = thresh_3
+	econ_asc.run_scrap = thresh_3
+	econ_asc.lifetime_scrap = thresh_3
+	econ_asc.add_core_shards(40)
+	_assert(econ_asc.calc_pending_permits() == 3, "EconomyState: cbrt Ascension at 2.7B yields 3 Permits (got %d)" % econ_asc.calc_pending_permits())
+
+	# int64 Permit Overflow Clamping (1e30, 1e120, INF, NAN)
+	var econ_ov := EconomyStateScript.new()
+	econ_ov.lifetime_scrap = 1e30
+	econ_ov.run_scrap = 1e30
+	var p_1e30: int = econ_ov.calc_pending_permits()
+	econ_ov.lifetime_scrap = 1e120
+	econ_ov.run_scrap = 1e120
+	var p_1e120: int = econ_ov.calc_pending_permits()
+	econ_ov.lifetime_scrap = INF
+	econ_ov.run_scrap = INF
+	var p_inf: int = econ_ov.calc_pending_permits()
+	econ_ov.lifetime_scrap = NAN
+	econ_ov.run_scrap = NAN
+	var p_nan: int = econ_ov.calc_pending_permits()
+	_assert(
+		p_1e30 > 0 and p_1e30 <= int(BalanceConfigScript.MAX_SAFE_PERMITS)
+		and p_1e120 == int(BalanceConfigScript.MAX_SAFE_PERMITS)
+		and p_inf == int(BalanceConfigScript.MAX_SAFE_PERMITS)
+		and p_nan == 0,
+		"int64 Permit overflow guard: 1e30=%d, 1e120=%d, INF=%d, NAN=%d (all non-negative & bounded)"
+		% [p_1e30, p_1e120, p_inf, p_nan]
+	)
+
+	# Perform Ascension -> unlock Permits -> Post-Ascension Stage 4 Clear emits currency_unlocked('relics')!
+	var asc_res: Dictionary = econ_asc.perform_ascension()
+	_assert(
+		bool(asc_res.get("ok", false))
+		and econ_asc.demolition_permits == 3
+		and econ_asc.total_ascensions == 1
+		and econ_asc.core_shards == 40
+		and econ_asc.ledger.is_unlocked("permits")
+		and not econ_asc.ledger.is_unlocked("relics"),
+		"perform_ascension unlocks Permits, preserves Core Shards, keeps Relics double-locked until Stage 4+"
+	)
+
+	var c4_post: Dictionary = econ_asc.record_stage_clear(4, 0)
+	var saw_relic_unlock: bool = false
+	for uev: Dictionary in (c4_post.get("unlocked_events", []) as Array):
+		if str(uev.get("currency", "")) == "relics":
+			saw_relic_unlock = true
+	_assert(saw_relic_unlock and econ_asc.ledger.is_unlocked("relics") and econ_asc.relics >= 2,
+		"Post-Ascension Stage 4 clear emits currency_unlocked('relics') without swallowing (relics=%d)" % econ_asc.relics)
+
+	# Veteran Crew Charter survives Ascension
+	var buy_charter: Dictionary = econ_asc.try_buy("asc_starter_squad", 1)
+	_assert(bool(buy_charter.get("ok", false)), "Buys Ascension Blueprint asc_starter_squad")
+	econ_asc.lifetime_scrap = BalanceConfigScript.next_permit_scrap_threshold(4) # 5 total permits (+2 new)
+	econ_asc.run_scrap = econ_asc.lifetime_scrap
+	var asc2: Dictionary = econ_asc.perform_ascension()
+	_assert(
+		bool(asc2.get("ok", false))
+		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == 1
+		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 1
+		and econ_asc.relics >= 2,
+		"Veteran Crew Charter & Obsidian Relics persist cleanly across subsequent Ascensions"
+	)
+
+
+# ==============================================================================
+# 4. SaveManager v2 SHA-256 Envelope + Offline Progress (Isolated Save Path!)
+# ==============================================================================
+func _test_save_manager_v2_envelope_and_offline_progress() -> void:
+	SaveManagerScript.set_save_path_override(TEST_SAVE_PATH)
+	SaveManagerScript.reset_save(null)
+
+	var sim_a := GameSim.new()
+	sim_a.start_new_run()
+	sim_a.economy.scrap = 123456.0
+	sim_a.economy.run_scrap = 123456.0
+	sim_a.economy.lifetime_scrap = 987654.0
+	sim_a.economy.add_core_shards(17)
+	sim_a.economy.demolition_permits = 4
+	sim_a.economy.total_permits_earned = 6
+	sim_a.economy.ema_scrap_per_sec = 1000.0
+	sim_a.economy.try_buy("crew_rookie_batter", 1)
+	sim_a.economy.try_buy("crew_pitching_cannon", 1)
+	sim_a.stage_number = 3
+
+	var saved_ok: bool = SaveManagerScript.save_game(sim_a, null)
+	_assert(saved_ok and FileAccess.file_exists(TEST_SAVE_PATH), "SaveManager v2 writes SHA-256 enveloped JSON")
+
+	# Immediate reload (< 30s -> 0 offline payout)
+	var sim_b := GameSim.new()
+	var load_imm: Dictionary = SaveManagerScript.load_game(sim_b, null)
+	_assert(
+		bool(load_imm.get("loaded", false))
+		and int(load_imm.get("schema", 0)) == 2
+		and is_equal_approx(float(load_imm.get("offline_scrap", -1.0)), 0.0)
+		and sim_b.economy.core_shards == 17
+		and sim_b.economy.demolition_permits == 4
+		and sim_b.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 1
+		and sim_b.stage_number == 3,
+		"SaveManager v2 immediate load restores 5-currency state with 0s offline payout (<30s guard)"
+	)
+
+	# Re-sign payload with SaveManager.wrap_envelope() at -10h -> clamped to 4.0h base cap (60% eff)
+	var raw_f: FileAccess = FileAccess.open(TEST_SAVE_PATH, FileAccess.READ)
+	var env_root: Dictionary = JSON.parse_string(raw_f.get_as_text()) as Dictionary
+	raw_f.close()
+	var payload: Dictionary = (env_root["payload"] as Dictionary).duplicate(true)
+	var now_u: int = int(Time.get_unix_time_from_system())
+	var ts_10h_ago: int = now_u - int(10.0 * 3600.0)
+	var signed_10h: Dictionary = SaveManagerScript.wrap_envelope(payload, ts_10h_ago)
+	var wf: FileAccess = FileAccess.open(TEST_SAVE_PATH, FileAccess.WRITE)
+	wf.store_string(JSON.stringify(signed_10h, "", true))
+	wf.close()
+
+	var sim_off := GameSim.new()
+	var load_off: Dictionary = SaveManagerScript.load_game(sim_off, null)
+	var expected_4h: float = 1000.0 * (BalanceConfigScript.OFFLINE_BASE_HOURS * 3600.0) * BalanceConfigScript.OFFLINE_BASE_EFFICIENCY
+	_assert(
+		bool(load_off.get("loaded", false))
+		and is_equal_approx(float(load_off.get("offline_seconds", 0.0)), BalanceConfigScript.OFFLINE_BASE_HOURS * 3600.0)
+		and absf(float(load_off.get("offline_scrap", 0.0)) - expected_4h) < 10.0,
+		"SaveManager v2 signed envelope offline progress clamps 10h to 4h base cap (payout=%.0f)"
+		% float(load_off.get("offline_scrap", 0.0))
+	)
+
+	# Re-sign payload with future timestamp (+2h clock skew) -> strictly 0 payout
+	var signed_future: Dictionary = SaveManagerScript.wrap_envelope(payload, now_u + 7200)
+	var wf2: FileAccess = FileAccess.open(TEST_SAVE_PATH, FileAccess.WRITE)
+	wf2.store_string(JSON.stringify(signed_future, "", true))
+	wf2.close()
+	var sim_skew := GameSim.new()
+	var load_skew: Dictionary = SaveManagerScript.load_game(sim_skew, null)
+	_assert(
+		bool(load_skew.get("loaded", false))
+		and float(load_skew.get("offline_seconds", -1.0)) == 0.0
+		and float(load_skew.get("offline_scrap", -1.0)) == 0.0,
+		"SaveManager v2 backward clock-skew guard grants strictly 0 offline payout"
+	)
+
+	SaveManagerScript.reset_save(null)
+	SaveManagerScript.clear_save_path_override()
+
+
+# ==============================================================================
+# 5. Rust gdext VoxelKernel 0.3.0 + Dynamic Plot Tiers 0..3 (BalanceConfig) + Palettes
+# ==============================================================================
+func _test_rust_kernel_030_tiers_and_palettes() -> void:
+	var grid := VoxelGrid.new()
+	var kernel: Object = grid.get_kernel()
+	_assert(kernel != null, "Rust gdext VoxelKernel loaded and active")
+	var kver: String = str(kernel.call(&"get_kernel_version")) if kernel != null and kernel.has_method(&"get_kernel_version") else ""
+	_assert(kver == "voxel_kernel_rust_0.3.0", "Rust VoxelKernel version == voxel_kernel_rust_0.3.0 (got %s)" % kver)
+
+	for t: int in range(BalanceConfigScript.PLOT_TIER_MIN, BalanceConfigScript.PLOT_TIER_MAX + 1):
+		var spec: Dictionary = BalanceConfigScript.PLOT_TIERS[t]
+		var ew: int = int(spec["grid_w"])
+		var eh: int = int(spec["grid_h"])
+		var ed: int = int(spec["grid_d"])
+		var exp_chunks: int = (ew / BalanceConfigScript.CHUNK_SIZE) * (eh / BalanceConfigScript.CHUNK_SIZE) * (ed / BalanceConfigScript.CHUNK_SIZE)
+		var exp_origin: Vector3 = spec["origin"]
+		grid.set_plot_tier(t)
+		var wb: Dictionary = kernel.call(&"get_world_bounds")
+		_assert(
+			grid.width == ew and grid.height == eh and grid.depth == ed
+			and grid.total_chunks == exp_chunks
+			and grid.origin.is_equal_approx(exp_origin)
+			and (wb.get("origin", Vector3.ZERO) as Vector3).is_equal_approx(exp_origin),
+			"Plot Tier %d synced to BalanceConfig & Rust 0.3.0 (%dx%dx%d, %d chunks)"
+			% [t, grid.width, grid.height, grid.depth, grid.total_chunks]
+		)
+
+	grid.set_plot_tier(2)
+	var all_mats: Dictionary = VoxelPalettes.get_all_materials()
+	_assert(all_mats.size() >= 48, "Palettes defines full material set (%d materials)" % all_mats.size())
+	_assert(VoxelPalettes.get_material(VoxelPalettes.MAT_BEDROCK).hardness == 255, "MAT_BEDROCK has hardness 255")
+	_assert(VoxelPalettes.get_material(VoxelPalettes.MAT_REINFORCED).hp == 5, "MAT_REINFORCED has 5 HP")
+	_assert(VoxelPalettes.get_material(VoxelPalettes.MAT_TURRET).kind == VoxelTypes.BrickKind.TURRET, "MAT_TURRET is TURRET")
+	_assert(VoxelPalettes.get_material(VoxelPalettes.MAT_MAGMA_SLAG).kind == VoxelTypes.BrickKind.MAGMA_SLAG, "MAT_MAGMA_SLAG is MAGMA_SLAG")
+	_assert(VoxelTypes.MAX_SIM_BALLS == BalanceConfigScript.MAX_SIM_BALLS, "VoxelTypes.MAX_SIM_BALLS matches BalanceConfig (50)")
+
+
+# ==============================================================================
+# 6. 50-Ball Rust Batch + 0% Overhead + Split-Gates + >50 Overcharge + Coalescing
+# ==============================================================================
+func _test_50_ball_rust_batch_split_gates_and_coalescing() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	var cx_mid: int = grid.width / 2
+	grid.begin_bulk_edit()
+	grid.fill_box(0, 0, 0, grid.width - 1, 0, grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	# Full-width centered rebound wall on Tier 2 (96x48x112)
+	grid.fill_box(8, 2, 26, grid.width - 9, 36, 27, VoxelPalettes.MAT_BEDROCK)
+	grid.end_bulk_edit()
+
+	var wall_z: float = grid.origin.z + 28.0 * grid.voxel_size
+	var tempo := VoxelTypes.TempoConfig.for_preset(VoxelTypes.TempoPreset.BALANCED)
+	var ppos := VoxelTypes.PLAYER_SPAWN_POS
+
+	var balls: Array[VoxelTypes.BallState] = []
+	for i: int in range(50):
+		var b := VoxelTypes.BallState.new()
+		b.id = i
+		b.active = true
+		var bx: float = lerpf(-14.0, 14.0, float(i) / 49.0)
+		var by: float = lerpf(3.0, 15.0, float(i % 10) / 9.0)
+		b.pos = Vector3(bx, by, wall_z + 1.1)
+		b.prev_pos = b.pos
+		b.speed = 32.0
+		b.vel = Vector3(sin(float(i)) * 4.0, 4.0, -30.0).normalized() * 32.0
+		b.return_gravity = tempo.return_gravity
+		balls.append(b)
+
+	var bounced_seen := PackedByteArray()
+	bounced_seen.resize(50)
+	bounced_seen.fill(0)
+	var arrived_ok: int = 0
+	var overhead_count: int = 0
+	var arrived_flag := PackedByteArray()
+	arrived_flag.resize(50)
+	arrived_flag.fill(0)
+
+	for _step: int in range(420):
+		SweptPhysics.step_balls(balls, grid, DT, ppos, tempo)
+		for i: int in range(50):
+			var b: VoxelTypes.BallState = balls[i]
+			if not b.active or arrived_flag[i] == 1:
+				continue
+			if b.vel.z > 0.0:
+				bounced_seen[i] = 1
+				if b.pos.z >= ppos.z - 1.0:
+					arrived_flag[i] = 1
+					if b.pos.y > 4.0:
+						overhead_count += 1
+					elif b.pos.y >= 0.8:
+						arrived_ok += 1
+
+	var total_bounced: int = 0
+	for i: int in range(50):
+		total_bounced += int(bounced_seen[i])
+	_assert(
+		total_bounced == 50 and arrived_ok >= 45 and overhead_count == 0,
+		"Rust 0.3.0 step_balls_batch (50 simultaneous balls): %d/50 bounced, %d/50 hittable, 0%% overhead (%d overhead)"
+		% [total_bounced, arrived_ok, overhead_count]
+	)
+
+	# Split-Gate cloning (x2) + >50 Overcharge dmg_mult conversion
+	var sg := VoxelTypes.SplitGateState.new()
+	sg.active = true
+	sg.pos = Vector3(0.0, 5.0, -14.0)
+	sg.half_extents = Vector3(3.0, 3.0, 0.7)
+	sg.mult = 2
+	var gates: Array[VoxelTypes.SplitGateState] = [sg]
+
+	var sb_pool: Array[VoxelTypes.BallState] = []
+	for i: int in range(50):
+		var bb := VoxelTypes.BallState.new()
+		bb.id = i
+		bb.active = false
+		bb.dmg_mult = 1.0
+		sb_pool.append(bb)
+
+	sb_pool[0].active = true
+	sb_pool[0].pos = Vector3(0.0, 5.0, -13.0)
+	sb_pool[0].prev_pos = sb_pool[0].pos
+	sb_pool[0].vel = Vector3(0.0, 0.0, -24.0)
+	sb_pool[0].speed = 24.0
+	var saw_split: bool = false
+	for _s: int in range(15):
+		for ev: Dictionary in SweptPhysics.step_balls(sb_pool, grid, DT, ppos, tempo, gates):
+			if str(ev.get("type", "")) == "split_gate":
+				saw_split = true
+	var active_after_split: int = 0
+	for bb: VoxelTypes.BallState in sb_pool:
+		if bb.active:
+			active_after_split += 1
+	_assert(saw_split and active_after_split >= 2, "Split-Gate clones passing ball cleanly (active=%d)" % active_after_split)
+
+	for i: int in range(50):
+		sb_pool[i].active = true
+		sb_pool[i].split_gen = 0
+		sb_pool[i].dmg_mult = 1.0
+		sb_pool[i].pos = Vector3(lerpf(-6.0, 6.0, float(i) / 49.0), 6.0, -20.0)
+		sb_pool[i].prev_pos = sb_pool[i].pos
+		sb_pool[i].vel = Vector3(0.0, 0.0, -18.0)
+		sb_pool[i].speed = 18.0
+	sb_pool[0].pos = Vector3(0.0, 5.0, -13.0)
+	sb_pool[0].prev_pos = sb_pool[0].pos
+	sb_pool[0].vel = Vector3(0.0, 0.0, -24.0)
+	sb_pool[0].speed = 24.0
+	for _s: int in range(15):
+		SweptPhysics.step_balls(sb_pool, grid, DT, ppos, tempo, gates)
+	_assert(sb_pool[0].dmg_mult >= 3.9,
+		"Split-Gate >50 ball cap converts excess into Overcharge dmg_mult (got %.2fx)" % sb_pool[0].dmg_mult)
+
+	# Spatial Crater Coalescing (<= 6/frame) & 80ms Collapse Coalescing
+	grid.clear()
+	grid.begin_bulk_edit()
+	grid.fill_box(0, 0, 0, grid.width - 1, 0, grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	grid.fill_box(cx_mid - 16, 1, 44, cx_mid + 16, 12, 52, VoxelPalettes.MAT_TIMBER_OAK)
+	grid.end_bulk_edit()
+
+	for k: int in range(12):
+		var cpos: Vector3 = grid.cell_to_world_center(Vector3i(cx_mid - 12 + k * 2, 6, 48))
+		grid.queue_crater(cpos, 2.2, 6.0, VoxelTypes.Element.FIRE, 100 + k)
+	_assert(grid.has_queued_craters(), "VoxelGrid.queue_crater enqueues craters for spatial coalescing")
+	var flushed: Array[Dictionary] = grid.flush_craters(6)
+	_assert(flushed.size() > 0 and flushed.size() <= 6,
+		"VoxelGrid.flush_craters caps execution at <= 6 coalesced craters/frame (flushed=%d)" % flushed.size())
+	_assert(is_equal_approx(VoxelGrid.COLLAPSE_CHECK_INTERVAL, 0.080),
+		"VoxelGrid.COLLAPSE_CHECK_INTERVAL == 0.080s")
+
+
+# ==============================================================================
+# 7. WorkerSim (10 Crew + PLAYER_RESERVED), Charge Swings, Bunt 0.65x, Piñata, Zero Game Over
+# ==============================================================================
+func _test_workers_charge_swing_bunt_pinata_and_zero_gameover() -> void:
+	var sim := GameSim.new()
+	sim.start_new_run()
+
+	sim.economy.scrap = 1e18
+	sim.economy.run_scrap = 1e18
+	sim.economy.lifetime_scrap = 1e18
+	sim.economy.add_core_shards(500)
+	for entry: Dictionary in EconomyCatalogScript.get_tab_entries("CREW"):
+		var res: Dictionary = sim.try_buy_upgrade(str(entry["id"]), 1)
+		_assert(bool(res.get("ok", false)), "Hire crew unit: %s" % str(entry["id"]))
+
+	_assert(sim.phase == VoxelTypes.GamePhase.PLAYING, "Hiring Pitching Cannon auto-resumes PLAYING")
+	_assert(sim.workers.split_gates.size() >= 1, "Hiring Split-Gate Projector activates in-arena Split Gate")
+
+	# PLAYER_RESERVED non-stealing + backline dive-save
+	var rb := sim.balls[0]
+	rb.active = true
+	rb.reserved_for_player = true
+	rb.worker_shot = false
+	rb.pos = Vector3(sim.player.state.pos.x, 2.0, sim.player.state.pos.z - 0.3)
+	rb.prev_pos = rb.pos
+	rb.vel = Vector3(0.0, 0.0, 14.0)
+	rb.speed = 14.0
+	for w: VoxelTypes.CrewMemberState in sim.workers.crew:
+		if w.active and (w.unit_type == VoxelTypes.CrewUnitId.ROOKIE_BATTER or w.unit_type == VoxelTypes.CrewUnitId.PRO_SLUGGER):
+			w.swing_timer = 0.0
+			w.pos = Vector3(rb.pos.x, VoxelTypes.APRON_GROUND_Y, rb.pos.z + 0.55)
+	var stolen: bool = false
+	for we: Dictionary in sim.workers.step(sim, DT):
+		if str(we.get("type", "")) == "worker_hit" and int(we.get("ball_id", -1)) == rb.id:
+			stolen = true
+	_assert(not stolen and rb.vel.z > 0.0 and rb.reserved_for_player,
+		"WorkerSim: AI Batters NEVER steal PLAYER_RESERVED ball in player's zone")
+
+	rb.pos = Vector3(sim.player.state.pos.x + 2.0, 2.0, sim.player.state.pos.z + WorkerSimScript.DIVE_SAVE_Z_OFFSET + 0.45)
+	rb.prev_pos = rb.pos
+	rb.vel = Vector3(0.0, 0.0, 14.0)
+	for w: VoxelTypes.CrewMemberState in sim.workers.crew:
+		if w.active and (w.unit_type == VoxelTypes.CrewUnitId.ROOKIE_BATTER or w.unit_type == VoxelTypes.CrewUnitId.PRO_SLUGGER):
+			w.swing_timer = 0.0
+			w.pos = Vector3(rb.pos.x, VoxelTypes.APRON_GROUND_Y, rb.pos.z + 0.55)
+	var saved_by_dive: bool = false
+	for we: Dictionary in sim.workers.step(sim, DT):
+		if str(we.get("type", "")) == "worker_hit" and int(we.get("ball_id", -1)) == rb.id:
+			saved_by_dive = true
+	_assert(saved_by_dive and rb.vel.z < 0.0, "WorkerSim: AI Batter executes backline dive-save rescue")
+
+	# Orbital Wrecking Beam & TNT Sapper
+	for w: VoxelTypes.CrewMemberState in sim.workers.crew:
+		w.swing_timer = 0.0
+	sim.workers._orbital_cooldown = 0.01
+	sim.workers._sapper_timer = 0.01
+	var saw_orbital: bool = false
+	var saw_sapper: bool = false
+	for _t: int in range(30):
+		for ev: Dictionary in sim.step(DT):
+			if str(ev.get("type", "")) == "orbital_strike":
+				saw_orbital = true
+			elif str(ev.get("type", "")) == "sapper_blast":
+				saw_sapper = true
+	_assert(saw_orbital and saw_sapper, "WorkerSim: Orbital Wrecking Beam & TNT Sapper fire cleanly")
+
+	# Hold-to-Charge Cataclysm Swing (zero extra windup when coiled!)
+	var sim_c := GameSim.new()
+	sim_c.start_new_run()
+	sim_c.launch_serve()
+	sim_c.economy.ema_scrap_per_sec = 25000.0
+	sim_c.set_charge_held(true)
+	for _t: int in range(110):
+		sim_c.step(DT)
+	_assert(sim_c.weapon_solver.charge_tier == 3 and sim_c.charge_ratio >= 0.99, "Hold-to-Charge Cataclysm reaches Tier 3")
+	var sc: Vector3 = sim_c.player.get_strike_center()
+	var cb := sim_c.balls[0]
+	cb.active = true
+	cb.pos = Vector3(sc.x, sc.y, sc.z - 0.05)
+	cb.prev_pos = Vector3(sc.x, sc.y, sc.z - 0.25)
+	cb.vel = Vector3(0.0, 0.0, 15.0)
+	cb.speed = 15.0
+	sim_c.set_charge_held(false)
+	_assert(sim_c.weapon_solver.swing_phase == VoxelTypes.SwingPhase.ACTIVE,
+		"Hold-to-Charge release enters ACTIVE immediately (0ms windup lag)")
+	var saw_charge_hit: bool = false
+	for _t: int in range(10):
+		for ev: Dictionary in sim_c.step(DT):
+			if str(ev.get("type", "")) == "bat_hit" and int(ev.get("charge_tier", 0)) >= 3:
+				saw_charge_hit = true
+	_assert(saw_charge_hit and cb.dmg_mult >= 5.0, "Cataclysm Tier-3 Swing deals >= 5x damage + Crew DPS scaling (%.2fx)" % cb.dmg_mult)
+
+	# Bunt 0.65x slow-down
+	sim_c.weapon_solver.reset()
+	sim_c.set_bunt(true)
+	cb.active = true
+	cb.pos = Vector3(sc.x, sc.y, sc.z - 0.04)
+	cb.prev_pos = Vector3(sc.x, sc.y, sc.z - 0.22)
+	cb.vel = Vector3(0.0, 0.0, 16.0)
+	cb.speed = 16.0
+	var saw_bunt: bool = false
+	for _t: int in range(8):
+		for ev: Dictionary in sim_c.step(DT):
+			if str(ev.get("type", "")) == "bat_hit" and int(ev.get("grade", 0)) == VoxelTypes.HitGrade.BUNT:
+				saw_bunt = true
+	_assert(saw_bunt and cb.vel.z < 0.0 and cb.speed <= 16.0 * WeaponSolver.BUNT_SLOW_MULT + 2.5,
+		"Bunt (RMB) absorbs returning speed to ~0.65x (spd=%.2f)" % cb.speed)
+	sim_c.set_bunt(false)
+
+	# Golden Voxel Piñata direct bat smash
+	sim_c.golden_pinata.active = true
+	sim_c.golden_pinata.pos = sim_c.player.get_strike_center() + Vector3(0.0, 0.0, -0.1)
+	sim_c.golden_pinata.radius = 0.9
+	sim_c.weapon_solver.reset()
+	sim_c.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_c.weapon_solver.phase_timer = sim_c.weapon.active_time
+	var saw_pinata: bool = false
+	for ev: Dictionary in sim_c.step(DT):
+		if str(ev.get("type", "")) == "golden_pinata_smashed":
+			saw_pinata = true
+	_assert(saw_pinata and not sim_c.golden_pinata.active and not sim_c.economy.active_frenzies.is_empty(),
+		"Golden Voxel Piñata direct player smash activates Frenzy")
+
+	# Zero Game Over ball recycling
+	var sim_z := GameSim.new()
+	sim_z.start_new_run()
+	sim_z.launch_serve()
+	var z_b := sim_z.balls[0]
+	z_b.pos = Vector3(0.0, 3.0, sim_z.grid.court_max.z - 0.1)
+	z_b.prev_pos = z_b.pos - Vector3(0.0, 0.0, 0.2)
+	z_b.vel = Vector3(0.0, 0.0, 18.0)
+	z_b.speed = 18.0
+	for _t: int in range(10):
+		sim_z.step(DT)
+	_assert(sim_z.phase != VoxelTypes.GamePhase.GAME_OVER and sim_z.lives == GameSim.STARTING_LIVES,
+		"Zero Game Over: missed ball never enters GAME_OVER")
+
+
+# ==============================================================================
+# 8. Monumental Incremental Stages 0..8, Plot Tier Non-Bypass, Legacy 0..4 & .vox
+# ==============================================================================
+func _test_incremental_stages_plot_tier_gate_and_vox_importer() -> void:
+	var grid := VoxelGrid.new()
+	for s_idx: int in range(9):
+		var meta: VoxelTypes.StageMetadata = StageBuilder.build_incremental_stage(s_idx, -1, 1 + (s_idx / 4), grid)
+		var cores: Array[Vector3] = grid.get_core_world_positions()
+		var bedrock_ok: bool = (
+			grid.get_mat(0, 0, 0) == VoxelPalettes.MAT_BEDROCK
+			and grid.get_mat(grid.width - 1, 0, grid.depth - 1) == VoxelPalettes.MAT_BEDROCK
+		)
+		_assert(
+			meta != null and not meta.name.is_empty()
+			and grid.total_cores >= 6
+			and cores.size() == grid.total_cores
+			and grid.solid_count >= 20000
+			and bedrock_ok,
+			"Incremental Stage %d (%s, Tier %d): %d voxels, %d cores, bedrock=%s"
+			% [s_idx, meta.name, grid.plot_tier, grid.solid_count, grid.total_cores, str(bedrock_ok)]
+		)
+
+	# Verify Plot Expansion Non-Bypass: advancing stages without buying exp_plot_tier_1 stays on Tier 0!
+	var sim := GameSim.new()
+	sim.start_new_run()
+	sim.next_stage()
+	sim.next_stage()
+	_assert(sim.economy.plot_tier_unlocked == 0 and sim.plot_tier == 0 and sim.stage_number == 3,
+		"Plot Tier non-bypass: advancing to Stage 3 does NOT freely unlock Plot Tier 1")
+
+	# Auto-Advance + Farm Current Tier
+	sim.start_new_run()
+	sim.launch_serve()
+	sim.economy.auto_advance_enabled = true
+	sim.economy.farm_current_tier = true
+	var start_stage_num: int = sim.stage_number
+	for i: int in range(sim.grid.materials.size()):
+		var m: int = sim.grid.materials[i]
+		if m != 0 and VoxelPalettes._mat_kind[m] == VoxelTypes.BrickKind.CORE:
+			var slice: int = sim.grid.width * sim.grid.height
+			var cz: int = i / slice
+			var rem: int = i - cz * slice
+			var cy: int = rem / sim.grid.width
+			var cx: int = rem - cy * sim.grid.width
+			sim.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	sim.step(DT)
+	_assert(sim.phase == VoxelTypes.GamePhase.EXPANDING, "Auto-Advance enters EXPANDING avalanche on stage clear")
+	for _t: int in range(260):
+		sim.step(DT)
+	_assert(sim.stage_number == start_stage_num, "Farm Current Tier rebuilds same stage without forced jump")
+
+	# Legacy 5 Stages backward compatibility
+	grid.set_plot_tier(2)
+	for s: int in range(StageBuilder.get_stage_count()):
+		var title: String = StageBuilder.build_stage(s, grid)
+		_assert(not title.is_empty() and grid.total_cores >= 4 and grid.solid_count > 10000,
+			"Legacy Stage %d (%s): valid (%d voxels, %d cores)" % [s, title, grid.solid_count, grid.total_cores])
+
+	# MagicaVoxel .vox binary round-trip
+	var vox_list: Array[Vector4i] = [
+		Vector4i(1, 1, 0, 10),
+		Vector4i(2, 1, 0, 10),
+		Vector4i(1, 2, 1, 241),
+		Vector4i(2, 2, 1, 243),
+		Vector4i(2, 2, 2, 250),
+	]
+	var bytes: PackedByteArray = VoxImporterScript.encode_minimal_vox(Vector3i(4, 4, 4), vox_list)
+	var vgrid := VoxelGrid.new()
+	var imp: Dictionary = VoxImporterScript.load_from_bytes(bytes, vgrid)
+	_assert(
+		bool(imp.get("ok", false)) and int(imp.get("voxels_placed", 0)) == 5
+		and int(imp.get("cores", 0)) >= 1 and vgrid.get_mat(0, 0, 0) == VoxelPalettes.MAT_BEDROCK,
+		"VoxImporter binary round-trip: ok=true, placed=5, cores>=1"
+	)
+
+
+# ==============================================================================
+# 9. PlayerController Locomotion, Grounded Crater Step-Up & Airborne No-Ledge-Snap
+# ==============================================================================
+func _test_player_controller_locomotion_dash_jump_stepup_and_airborne() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	var cx: int = grid.width / 2 # Centered on X = 0.0 (cell 48 on Tier 2 width 96!)
+	var z_ledge_hi: int = grid.world_to_cell(Vector3(0.0, 1.0, -7.5)).z
+	var z_ledge_lo: int = z_ledge_hi - 6
+	grid.begin_bulk_edit()
+	grid.fill_box(0, 0, 0, grid.width - 1, 0, grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	grid.fill_box(0, 1, z_ledge_lo - 4, grid.width - 1, 1, grid.depth - 1, VoxelPalettes.MAT_COBBLE)
+	# 2-voxel (0.9375u <= 0.96u MAX_STEP_UP) crater ledge centered on X = 0.0
+	grid.fill_box(cx - 5, 2, z_ledge_lo, cx + 5, 3, z_ledge_hi, VoxelPalettes.MAT_COBBLE)
+	grid.end_bulk_edit()
+
+	var pspec: Dictionary = BalanceConfigScript.PLOT_TIERS[2]
+	var pc := PlayerController.new()
+	pc.set_infield_bounds(float(pspec["player_min_x"]), float(pspec["player_max_x"]), float(pspec["player_min_z"]), float(pspec["player_max_z"]))
+	pc.reset(Vector3(0.0, BalanceConfigScript.APRON_GROUND_Y, -6.2))
+	pc.set_aim(0.0, 0.05, Vector3(0.0, 5.0, -35.0))
+	pc.set_move_input(Vector2(0.0, -1.0))
+	for _i: int in range(40):
+		pc.step(grid, DT)
+	_assert(pc.state.pos.z < -7.8 and pc.state.pos.y >= 1.80 and pc.state.grounded,
+		"PlayerController: grounded WASD steps smoothly up 0.9375u crater ledge (z=%.2f, y=%.2f)" % [pc.state.pos.z, pc.state.pos.y])
+
+	# Airborne no-ledge-snap guard: falling near 1.875u ledge at y=1.30 must NOT snap upward to 1.875!
+	pc.reset(Vector3(0.0, 1.30, -8.5))
+	pc.state.grounded = false
+	pc.state.vel = Vector3(0.0, -2.5, 0.0)
+	pc.set_move_input(Vector2.ZERO)
+	pc.step(grid, DT)
+	_assert(pc.state.pos.y < 1.45, "PlayerController: airborne falling player does NOT snap upward onto 2-voxel ledge (y=%.2f)" % pc.state.pos.y)
+
+	# Dash + cooldown reset + Jump + Air-Slam
+	pc.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	pc.set_move_input(Vector2(1.0, 0.0))
+	pc.request_dash()
+	var saw_dash: bool = false
+	for ev: Dictionary in pc.step(grid, DT):
+		if str(ev.get("type", "")) == "player_dash":
+			saw_dash = true
+	_assert(saw_dash and pc.state.dashing and pc.state.dash_cooldown > 0.0, "PlayerController: Dash activates burst & cooldown")
+	pc.reset_dash_cooldown()
+	_assert(pc.state.dash_cooldown == 0.0, "PlayerController: Sweet-Spot reset_dash_cooldown() clears cooldown")
+
+	pc.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	pc.set_move_input(Vector2.ZERO)
+	pc.request_jump()
+	pc.step(grid, DT)
+	for _i: int in range(18):
+		pc.step(grid, DT)
+	pc.trigger_air_slam_stall()
+	_assert(pc.state.air_slam, "PlayerController: Air-Slam hang-time activates while airborne")
+	for _i: int in range(160):
+		pc.step(grid, DT)
+	_assert(pc.state.grounded and not pc.state.air_slam, "PlayerController: lands cleanly on apron & clears Air-Slam")
+
+
+# ==============================================================================
+# 10. 3D Batting, Zero-Assist Serve, Ballistic Returns & 1-Hop Tennis Rule
+# ==============================================================================
+func _test_3d_batting_ballistic_returns_and_1hop_rule() -> void:
+	var cfg: VoxelTypes.WeaponConfig = VoxelTypes.WeaponConfig.slugger_bat()
+	var solver := WeaponSolver.new(cfg)
+	var pc := PlayerController.new()
+	pc.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+
+	var target_pt := Vector3(-6.0, 8.5, -34.0)
+	pc.set_aim(0.18, 0.14, target_pt)
+	var serve_pos: Vector3 = pc.get_serve_ball_pos()
+	var serve_vel: Vector3 = solver.compute_serve_velocity(pc, serve_pos)
+	var angle_err_deg: float = rad_to_deg((target_pt - serve_pos).normalized().angle_to(serve_vel.normalized()))
+	_assert(angle_err_deg < 0.25, "3D Serve: strictly 0.0 deg aim-assist along crosshair ray (err=%.3f deg)" % angle_err_deg)
+
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	var b := VoxelTypes.BallState.new()
+	b.active = true
+	b.id = 0
+	b.pos = Vector3(0.0, 2.0, -2.5)
+	b.prev_pos = b.pos
+	b.speed = 16.0
+	b.vel = Vector3(0.0, -8.5, 13.5)
+	b.return_gravity = 13.0
+	var saw_hop: bool = false
+	for _i: int in range(30):
+		for ev: Dictionary in SweptPhysics.step_ball(b, grid, DT):
+			if str(ev.get("type", "")) == "forecourt_hop":
+				saw_hop = true
+		if saw_hop:
+			break
+	_assert(saw_hop and b.active and b.forecourt_bounces == 1 and b.vel.y > 4.0 and b.vel.y < 10.5,
+		"1-Hop Tennis Rule: 1st forecourt bounce pops cleanly (vy=%.2f)" % b.vel.y)
+
+	b.pos = Vector3(0.0, 1.9, 0.5)
+	b.prev_pos = b.pos
+	b.vel = Vector3(0.0, -10.0, 14.0)
+	b.speed = 16.0
+	var saw_double_bounce: bool = false
+	for _i: int in range(35):
+		for ev: Dictionary in SweptPhysics.step_ball(b, grid, DT):
+			if str(ev.get("type", "")) == "ball_missed" and str(ev.get("reason", "")) == "double_bounce":
+				saw_double_bounce = true
+	_assert(saw_double_bounce and not b.active, "1-Hop Tennis Rule: 2nd forecourt bounce emits double_bounce miss")
+
+	var sim := GameSim.new()
+	sim.load_stage(0)
+	sim.launch_serve()
+	_assert(sim.time_to_impact < 0.0 and sim.return_arc_points.is_empty(), "Return-only telegraph: inactive on outbound serve")
+
+	sim.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	sim.player.state.dash_cooldown = 0.5
+	var b0: VoxelTypes.BallState = sim.balls[0]
+	b0.active = true
+	b0.pos = Vector3(2.2, 2.4, 0.2)
+	b0.prev_pos = Vector3(2.2, 2.4, 0.0)
+	b0.speed = 17.0
+	b0.vel = Vector3(0.0, 1.5, 17.0)
+	b0.return_gravity = sim.tempo.return_gravity
+	sim.step(DT)
+	_assert(sim.time_to_impact > 0.0 and sim.return_arc_points.size() == GameSim.RETURN_ARC_SAMPLES,
+		"Return-only ballistic telegraph active on returning ball (%d arc points)" % sim.return_arc_points.size())
+
+	sim.weapon_solver.reset()
+	sim.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	sim.player.state.dash_cooldown = 0.5
+	var sc: Vector3 = sim.player.get_strike_center()
+	b0.pos = Vector3(sc.x, sc.y, sc.z - 0.08)
+	b0.prev_pos = Vector3(sc.x, sc.y, sc.z - 0.25)
+	b0.vel = Vector3(0.0, 0.0, 17.0)
+	b0.speed = 17.0
+	sim.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim.weapon_solver.phase_timer = sim.weapon.active_time
+	var got_sweet: bool = false
+	for ev: Dictionary in sim.step(DT):
+		if str(ev.get("type", "")) == "bat_hit" and int(ev.get("grade", 0)) == VoxelTypes.HitGrade.SWEET_SPOT:
+			got_sweet = true
+	_assert(got_sweet and sim.player.state.dash_cooldown == 0.0, "3D Batting: Sweet-Spot detected & resets Dash cooldown")
+
+
+# ==============================================================================
+# 11. Live A/B/C Tempo Switching Mid-Rally
+# ==============================================================================
+func _test_live_tempo_presets_abc() -> void:
+	var sim := GameSim.new()
+	sim.load_stage(0)
+	sim.launch_serve()
+	_assert(sim.tempo_preset == VoxelTypes.TempoPreset.BALANCED and sim.tempo.code == "B", "Tempo defaults to Preset B")
+
+	sim.set_tempo_preset(VoxelTypes.TempoPreset.FAST)
+	var fast_base: float = sim.weapon.base_speed
+	var fast_sweet: float = sim.weapon.sweet_spot_window
+	sim.set_tempo_preset(VoxelTypes.TempoPreset.DELIBERATE)
+	var delib_base: float = sim.weapon.base_speed
+	var delib_sweet: float = sim.weapon.sweet_spot_window
+	_assert(sim.tempo.code == "C" and delib_base < fast_base and delib_sweet > fast_sweet,
+		"Tempo A/B/C scales speeds & windows cleanly (base %.1f>%.1f, sweet %.3f<%.3f)"
+		% [fast_base, delib_base, fast_sweet, delib_sweet])
+
+
+# ==============================================================================
+# 12. Anti-Tunneling (Centered Tier-2 Wall + Forecourt Outside-Grid Fat-Ray DDA) & Min-Vz
+# ==============================================================================
+func _test_anti_tunneling_forecourt_dda_and_min_vz() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	var cx: int = grid.width / 2 # 48 on Tier 2 (X = 0.0)
+	grid.begin_bulk_edit()
+	for y: int in range(6, 28):
+		for x: int in range(cx - 16, cx + 16):
+			grid.set_voxel(x, y, 48, VoxelPalettes.MAT_ARMORED_STEEL)
+	grid.end_bulk_edit()
+
+	var wall_front_z: float = grid.origin.z + 49.0 * grid.voxel_size
+	var speed: float = 120.0 * grid.voxel_size
+	var ball := VoxelTypes.BallState.new()
+	ball.active = true
+	ball.pos = Vector3(0.0, 6.5, wall_front_z + 1.5)
+	ball.prev_pos = ball.pos
+	ball.speed = speed
+	ball.vel = Vector3(0.0, 0.0, -speed)
+
+	var hit_brick: bool = false
+	var tunneled: bool = false
+	for _i: int in range(6):
+		for ev: Dictionary in SweptPhysics.step_ball(ball, grid, 1.0 / 30.0):
+			var t: String = str(ev.get("type", ""))
+			if t == "brick_hit" or t == "brick_break":
+				hit_brick = true
+		if ball.pos.z < grid.origin.z + 48.0 * grid.voxel_size:
+			tunneled = true
+	_assert(hit_brick and not tunneled and ball.vel.z > 0.0,
+		"Anti-tunneling (Tier 2 centered wall): 120 vox/s ball reflects cleanly without tunneling")
+
+	# Forecourt outside-grid fat-ray DDA sweep (span_cells > 256) against thin 1-voxel wall
+	grid.clear()
+	grid.begin_bulk_edit()
+	for y: int in range(4, 24):
+		for x: int in range(cx - 14, cx + 14):
+			grid.set_voxel(x, y, grid.depth - 20, VoxelPalettes.MAT_BEDROCK)
+	grid.end_bulk_edit()
+	var thin_z: float = grid.origin.z + float(grid.depth - 20) * grid.voxel_size
+	var fast_b := VoxelTypes.BallState.new()
+	fast_b.id = 0
+	fast_b.active = true
+	fast_b.pos = Vector3(0.0, 6.0, 5.5) # Strictly outside grid_max_z (-3.0 on Tier 2)
+	fast_b.prev_pos = fast_b.pos
+	fast_b.speed = 420.0
+	fast_b.vel = Vector3(0.0, 0.0, -420.0) # Sweeps 21u (~45 cells, span > 256!) in 0.05s
+	var dda_evs: Array[Dictionary] = SweptPhysics.step_balls([fast_b], grid, 0.05)
+	var dda_hit: bool = false
+	for ev: Dictionary in dda_evs:
+		var t: String = str(ev.get("type", ""))
+		if t == "brick_hit" or t == "brick_break":
+			dda_hit = true
+	_assert(dda_hit and fast_b.pos.z >= thin_z and fast_b.vel.z > 0.0,
+		"Fat-ray DDA anti-tunneling: forecourt-outside-grid sweep hits 1-voxel wall without exhausting steps")
+
+	# Min-Vz guard
+	grid.clear()
+	var lb := VoxelTypes.BallState.new()
+	lb.active = true
+	lb.pos = Vector3(grid.court_max.x - 0.6, 8.0, -20.0)
+	lb.prev_pos = lb.pos
+	lb.speed = 24.0
+	lb.vel = Vector3(23.99, 0.0, -0.05)
+	for _i: int in range(15):
+		SweptPhysics.step_ball(lb, grid, DT)
+	var min_vz: float = sin(deg_to_rad(15.0)) * lb.speed
+	_assert(absf(lb.vel.z) >= min_vz - 0.05, "Min-Vz guard enforced (|vz|=%.2f >= %.2f)" % [absf(lb.vel.z), min_vz])
+
+
+# ==============================================================================
+# 13. Teardown Crater Hardness, Soot & Structural Collapse BFS
+# ==============================================================================
+func _test_teardown_crater_hardness_soot_and_collapse() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	grid.begin_bulk_edit()
+	grid.fill_box(0, 0, 0, grid.width - 1, 0, grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	grid.fill_box(22, 1, 40, 24, 8, 42, VoxelPalettes.MAT_TIMBER_OAK)
+	grid.fill_box(34, 1, 40, 36, 8, 42, VoxelPalettes.MAT_TIMBER_OAK)
+	grid.fill_box(22, 9, 40, 36, 11, 42, VoxelPalettes.MAT_BRICK_RED)
+	grid.fill_box(48, 1, 40, 50, 10, 42, VoxelPalettes.MAT_STONE_MASONRY)
+	grid.fill_box(10, 1, 40, 12, 3, 42, VoxelPalettes.MAT_TIMBER_OAK)
+	grid.fill_box(10, 1, 48, 12, 3, 50, VoxelPalettes.MAT_REINFORCED)
+	grid.end_bulk_edit()
+
+	var res_soft: Dictionary = grid.carve_crater(grid.cell_to_world_center(Vector3i(11, 2, 41)), 2.5, 5.5, VoxelTypes.Element.NONE, 42)
+	var res_hard: Dictionary = grid.carve_crater(grid.cell_to_world_center(Vector3i(11, 2, 49)), 2.5, 5.5, VoxelTypes.Element.NONE, 42)
+	_assert(int(res_soft["destroyed_count"]) > int(res_hard["destroyed_count"]),
+		"carve_crater respects mat_hardness (%d > %d)" % [int(res_soft["destroyed_count"]), int(res_hard["destroyed_count"])])
+
+	var c1: Dictionary = grid.carve_crater(grid.cell_to_world_center(Vector3i(23, 3, 41)), 4.2, 16.0, VoxelTypes.Element.FIRE, 101)
+	var c2: Dictionary = grid.carve_crater(grid.cell_to_world_center(Vector3i(35, 3, 41)), 4.2, 16.0, VoxelTypes.Element.FIRE, 202)
+	_assert(int(c1["soot_count"]) > 0 or int(c2["soot_count"]) > 0, "carve_crater paints charred soot rim")
+	_assert(grid.get_mat(23, 0, 41) == VoxelPalettes.MAT_BEDROCK, "carve_crater preserves y=0 BEDROCK immunity")
+
+	var col_evs: Array[Dictionary] = grid.step_structural_collapse(0.10)
+	var collapsed_voxels: int = 0
+	var had_falling_body: bool = false
+	for cev: Dictionary in col_evs:
+		if str(cev.get("type", "")) == "collapse":
+			collapsed_voxels += int(cev.get("count", 0))
+			if bool(cev.get("is_falling_body", false)) and not (cev.get("mesh_arrays", []) as Array).is_empty():
+				had_falling_body = true
+	_assert(collapsed_voxels >= 60 and had_falling_body and grid.is_solid(49, 10, 41),
+		"Structural collapse BFS detaches unsupported deck (%d vox) with Rust FallingBody mesh" % collapsed_voxels)
+
+
+# ==============================================================================
+# 14. Elements (Fire, Frost, Lightning) & 3 Synergistic Reactions
+# ==============================================================================
+func _test_elements_and_three_reactions() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	var er := ElementalResolverScript.new()
+
+	grid.begin_bulk_edit()
+	grid.fill_box(20, 4, 40, 24, 4, 40, VoxelPalettes.MAT_TIMBER_OAK)
+	grid.set_voxel(30, 4, 40, VoxelPalettes.MAT_FUEL_BARREL)
+	grid.end_bulk_edit()
+	er.apply_element_hit(grid, Vector3i(20, 4, 40), grid.cell_to_world_center(Vector3i(20, 4, 40)), VoxelTypes.Element.FIRE, false)
+	var spread_seen: bool = false
+	for _t: int in range(180):
+		er.tick(grid, DT)
+		if grid.get_elem_status(21, 4, 40) == VoxelTypes.ElemStatus.BURNING:
+			spread_seen = true
+	_assert(spread_seen and not grid.is_solid(20, 4, 40), "Fire spreads BURNING & DoT destroys voxel")
+
+	var saw_exp: bool = false
+	for ev: Dictionary in er.apply_element_hit(grid, Vector3i(30, 4, 40), grid.cell_to_world_center(Vector3i(30, 4, 40)), VoxelTypes.Element.FIRE, false):
+		if str(ev.get("type", "")) == "explosion":
+			saw_exp = true
+	_assert(saw_exp and not grid.is_solid(30, 4, 40), "Fire instant-detonates EXPLOSIVE fuel barrel")
+
+	grid.clear()
+	er.clear()
+	grid.set_voxel(20, 5, 40, VoxelPalettes.MAT_REINFORCED)
+	grid.set_voxel(28, 6, 40, VoxelPalettes.MAT_TURRET)
+	grid.set_voxel(36, 6, 40, VoxelPalettes.MAT_MAGMA_SLAG)
+	er.apply_element_hit(grid, Vector3i(20, 5, 40), grid.cell_to_world_center(Vector3i(20, 5, 40)), VoxelTypes.Element.FROST, false)
+	var fhit: Dictionary = grid.damage_cell(Vector3i(20, 5, 40), 1, false)
+	_assert(int(fhit.get("hp_left", -1)) == 3, "Frost 2x brittle damage (5 HP -> 3 HP)")
+	er.apply_element_hit(grid, Vector3i(28, 6, 40), grid.cell_to_world_center(Vector3i(28, 6, 40)), VoxelTypes.Element.FROST, false)
+	_assert(er.is_cell_frozen(grid, grid.idx(28, 6, 40)), "Frost locks TURRET solid")
+	er.apply_element_hit(grid, Vector3i(36, 6, 40), grid.cell_to_world_center(Vector3i(36, 6, 40)), VoxelTypes.Element.FROST, false)
+	_assert(not grid.is_solid(36, 6, 40), "Frost hitting MAGMA_SLAG triggers Thermal Shock quench shatter")
+
+	grid.clear()
+	er.clear()
+	grid.set_voxel(15, 6, 40, VoxelPalettes.MAT_REINFORCED)
+	er.apply_element_hit(grid, Vector3i(15, 6, 40), grid.cell_to_world_center(Vector3i(15, 6, 40)), VoxelTypes.Element.FROST, false)
+	var saw_ts: bool = false
+	for ev: Dictionary in er.apply_element_hit(grid, Vector3i(15, 6, 40), grid.cell_to_world_center(Vector3i(15, 6, 40)), VoxelTypes.Element.FIRE, false):
+		if str(ev.get("reaction", "")) == "THERMAL_SHOCK":
+			saw_ts = true
+	_assert(saw_ts, "Reaction 1: THERMAL_SHOCK (Fire + Frost)")
+
+	grid.fill_box(28, 5, 39, 32, 7, 41, VoxelPalettes.MAT_BRICK_RED)
+	er.apply_element_hit(grid, Vector3i(30, 6, 40), grid.cell_to_world_center(Vector3i(30, 6, 40)), VoxelTypes.Element.LIGHTNING, false)
+	var saw_ov: bool = false
+	for ev: Dictionary in er.apply_element_hit(grid, Vector3i(30, 6, 40), grid.cell_to_world_center(Vector3i(30, 6, 40)), VoxelTypes.Element.FIRE, false):
+		if str(ev.get("reaction", "")) == "OVERLOAD":
+			saw_ov = true
+	_assert(saw_ov, "Reaction 2: OVERLOAD (Fire + Lightning)")
+
+	grid.fill_box_grouped(42, 6, 40, 46, 6, 40, VoxelPalettes.MAT_HOLO_BARRIER, 1, true)
+	er.apply_element_hit(grid, Vector3i(42, 6, 40), grid.cell_to_world_center(Vector3i(42, 6, 40)), VoxelTypes.Element.LIGHTNING, false)
+	var saw_sc: bool = false
+	for ev: Dictionary in er.apply_element_hit(grid, Vector3i(42, 6, 40), grid.cell_to_world_center(Vector3i(42, 6, 40)), VoxelTypes.Element.FROST, false):
+		if str(ev.get("reaction", "")) == "SUPERCONDUCT":
+			saw_sc = true
+	_assert(saw_sc and (grid.get_flags(45, 6, 40) & VoxelTypes.FLAG_SHIELDED) == 0,
+		"Reaction 3: SUPERCONDUCT (Frost + Lightning) strips linked shields")
+
+
+# ==============================================================================
+# 15. Tactical Bricks (Shield Gen, Vault Lock, Turret + Parry)
+# ==============================================================================
+func _test_tactical_bricks_multiball_turret_and_parry() -> void:
+	var grid := VoxelGrid.new()
+	grid.set_plot_tier(2)
+	grid.fill_box_grouped(20, 6, 40, 20, 6, 40, VoxelPalettes.MAT_SHIELD_GEN_A, 1, false)
+	grid.fill_box_grouped(24, 6, 40, 25, 6, 40, VoxelPalettes.MAT_HOLO_BARRIER, 1, true)
+	_assert(bool(grid.damage_cell(Vector3i(24, 6, 40), 1, false).get("shielded", false)), "Shielded brick deflects normal hit")
+	grid.damage_cell(Vector3i(20, 6, 40), 10, false)
+	_assert((grid.get_flags(24, 6, 40) & VoxelTypes.FLAG_SHIELDED) == 0, "Breaking SHIELD_GEN drops linked shields")
+
+	grid.fill_box_grouped(30, 6, 40, 30, 6, 40, VoxelPalettes.MAT_LOCK_NODE, 2, false)
+	grid.fill_box_grouped(34, 6, 40, 35, 7, 40, VoxelPalettes.MAT_VAULT_GATE, 2, false)
+	_assert(bool(grid.damage_cell(Vector3i(34, 6, 40), 50, false).get("indestructible", false)), "VAULT_GATE resists hits while locked")
+	grid.damage_cell(Vector3i(30, 6, 40), 10, false)
+	_assert(not grid.is_solid(34, 6, 40), "Breaking LOCK_NODE unlocks & shatters VAULT_GATE")
+
+	var sim := GameSim.new()
+	sim.load_stage(0)
+	sim.launch_serve()
+	sim.grid.clear()
+	sim.grid.fill_box(0, 0, 0, sim.grid.width - 1, 0, sim.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim.grid.set_voxel(10, 1, 20, VoxelPalettes.MAT_BRICK_RED)
+	sim.grid.set_voxel(sim.grid.width / 2, 8, 50, VoxelPalettes.MAT_TURRET)
+	var saw_tfire: bool = false
+	for _i: int in range(360):
+		for ev: Dictionary in sim.step(DT):
+			if str(ev.get("type", "")) == "turret_fire":
+				saw_tfire = true
+		if saw_tfire:
+			break
+	_assert(saw_tfire, "Adversarial Turret telegraphs & fires HazardOrb")
+
+	var hz: VoxelTypes.HazardOrbState = sim.hazards[0]
+	var sc: Vector3 = sim.player.get_strike_center()
+	hz.active = true
+	hz.parried = false
+	hz.pos = sc + Vector3(0.0, 0.0, -0.3)
+	hz.prev_pos = hz.pos - Vector3(0.0, 0.0, 0.2)
+	hz.vel = Vector3(0.0, 0.0, 11.5)
+	hz.life = 4.0
+	sim.weapon_solver.reset()
+	sim.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim.weapon_solver.phase_timer = sim.weapon.active_time
+	var score_before: int = sim.score
+	var saw_parry: bool = false
+	for ev: Dictionary in sim.step(DT):
+		if str(ev.get("type", "")) == "hazard_parried":
+			saw_parry = true
+	_assert(saw_parry and hz.parried and sim.score >= score_before + GameSim.PARRY_HAZARD_BONUS,
+		"Fireball Counter-Parry reflects HazardOrb & awards bonus")
+
+
+# ==============================================================================
+# 16. 50-Ball Storm Peak Performance Benchmark on Tier 3 Megaplot (96x48x128)
+# ==============================================================================
+func _test_50_ball_storm_tier3_peak_benchmark() -> void:
+	print("--- 50-Ball Storm Tier 3 Megaplot (96x48x128, 144 Chunks) Peak Benchmark ---")
+	var sim := GameSim.new()
+	sim.load_incremental_stage(6, 3, 2, false)
+	sim.economy.scrap = 1e18
+	sim.economy.run_scrap = 1e18
+	sim.economy.lifetime_scrap = 1e18
+	sim.economy.add_core_shards(500)
+	for entry: Dictionary in EconomyCatalogScript.get_tab_entries("CREW"):
+		sim.try_buy_upgrade(str(entry["id"]), 1)
+	sim.try_buy_upgrade("upg_max_balls", EconomyStateScript.BUY_MODE_MAX)
+
+	var chunk_view: Node3D = VoxelChunkViewScript.new()
+	root.add_child(chunk_view)
+	var t_mesh0: int = Time.get_ticks_usec()
+	chunk_view.rebuild_all(sim.grid)
+	var t_mesh1: int = Time.get_ticks_usec()
+	var t3_mesh_ms: float = float(t_mesh1 - t_mesh0) / 1000.0
+	print("[PERF] Tier 3 Megaplot 144-chunk Rust greedy rebuild (%d vis chunks): %.2f ms"
+		% [chunk_view.get_visible_chunk_count(), t3_mesh_ms])
+	_assert(t3_mesh_ms < 120.0 and chunk_view.get_visible_chunk_count() >= 30,
+		"Perf: Tier 3 144-chunk Rust rebuild fast (%.2f ms, %d visible chunks)"
+		% [t3_mesh_ms, chunk_view.get_visible_chunk_count()])
+
+	sim.phase = VoxelTypes.GamePhase.PLAYING
+	for i: int in range(50):
+		var b: VoxelTypes.BallState = sim.balls[i]
+		b.active = true
+		b.is_split_echo = false
+		b.pos = Vector3(lerpf(-16.0, 16.0, float(i) / 49.0), lerpf(3.0, 12.0, float(i % 8) / 7.0), -12.0)
+		b.prev_pos = b.pos
+		b.speed = 28.0
+		b.vel = Vector3(sin(float(i) * 0.7) * 6.0, cos(float(i) * 0.5) * 3.0, -26.0).normalized() * 28.0
+		b.return_gravity = sim.tempo.return_gravity
+		b.element = (i % 4)
+		b.elem_charges = 5
+
+	var rubble: Node3D = VoxelRubbleSimScript.new()
+	root.add_child(rubble)
+	rubble.setup(2048)
+	var spawn_c: Vector3 = sim.grid.cell_to_world_center(Vector3i(48, 14, 60))
+	for _b: int in range(10):
+		rubble.spawn_burst(spawn_c, Color(0.7, 0.45, 0.3), 160, 14.0, 2.5, false)
+
+	var t_storm0: int = Time.get_ticks_usec()
+	for tick: int in range(120):
+		if sim.phase != VoxelTypes.GamePhase.PLAYING:
+			sim.phase = VoxelTypes.GamePhase.PLAYING
+		for i: int in range(50):
+			if not sim.balls[i].active:
+				sim.balls[i].active = true
+				sim.balls[i].pos = Vector3(lerpf(-15.0, 15.0, float(i) / 49.0), 6.0, -10.0)
+				sim.balls[i].prev_pos = sim.balls[i].pos
+				sim.balls[i].vel = Vector3(0.0, 1.5, -26.0)
+				sim.balls[i].speed = 26.0
+		sim.step(DT)
+		if (tick % 2) == 1:
+			chunk_view.sync_dirty_chunks(sim.grid)
+			rubble.step_and_upload(sim.grid, 1.0 / 60.0)
+	var t_storm1: int = Time.get_ticks_usec()
+	var total_storm_ms: float = float(t_storm1 - t_storm0) / 1000.0
+	var avg_tick_ms: float = total_storm_ms / 120.0
+	print("[PERF] 50-Ball Storm Peak (Tier 3 + 10 crew + coalesced craters + chunk remesh + %d rubble): %.3f ms/tick avg (%.2f ms for 120 ticks)"
+		% [rubble.get_total_visible_count(), avg_tick_ms, total_storm_ms])
+	_assert(avg_tick_ms < 8.33,
+		"Perf: 50-Ball Storm Tier 3 peak stays well under 8.33 ms/tick 120Hz budget (%.3f ms/tick)" % avg_tick_ms)
+
+	rubble.free()
+	chunk_view.free()

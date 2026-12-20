@@ -1,0 +1,31 @@
+#!/bin/sh
+# Pre-commit quality gate for Voxel Slugger.
+# Blocks commits whenever Rust clippy/tests, Godot --check-only, or headless test suites fail.
+
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+echo "[pre-commit] Running Voxel Slugger verification gate..."
+
+EXIT_CODE=0
+if command -v powershell.exe >/dev/null 2>&1; then
+    WIN_ROOT="$REPO_ROOT"
+    if command -v cygpath >/dev/null 2>&1; then
+        WIN_ROOT="$(cygpath -w "$REPO_ROOT")"
+    fi
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT\\build_and_test.ps1" -SkipRustBuild || EXIT_CODE=$?
+elif command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -File "$REPO_ROOT/build_and_test.ps1" -SkipRustBuild || EXIT_CODE=$?
+else
+    echo "[pre-commit] ERROR: Neither powershell.exe nor pwsh was found on PATH." >&2
+    exit 1
+fi
+
+if [ "$EXIT_CODE" -ne 0 ]; then
+    echo "[pre-commit] Commit blocked: verification gate failed (exit $EXIT_CODE)." >&2
+    exit "$EXIT_CODE"
+fi
+
+echo "[pre-commit] All checks passed."
+exit 0

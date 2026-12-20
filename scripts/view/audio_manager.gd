@@ -1,0 +1,846 @@
+class_name AudioManager
+extends Node
+
+## Teardown-grade 32 kHz procedural destruction audio engine.
+## - Bus mastering: SFX_Impact (dry) & SFX_World (3D spatial + 14% reverb) -> SFX (Comp + -1 dB Limiter).
+## - 32-voice priority-partitioned pool (10 hero dry + 10 3D primary + 12 3D granular debris).
+## - 50-ball token-bucket rate limiter & zero-alloc 48-slot granular debris-clatter scheduler.
+## - Delegates pure PCM synthesis to AudioSynthBank; headless / Dummy driver safe (0 ObjectDB leaks).
+
+const AudioSynthBankScript = preload("res://scripts/view/audio_synth_bank.gd")
+
+const SAMPLE_RATE: int = 32000
+const IMPACT_POOL_SIZE: int = 10
+const WORLD_POOL_SIZE: int = 10
+const DEBRIS_POOL_SIZE: int = 12
+const MAX_GRAINS: int = 48
+const PENTATONIC_SEMITONES: Array[int] = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
+
+const AUDIO_STONE: int = 0
+const AUDIO_DIRT: int = 1
+const AUDIO_WOOD: int = 2
+const AUDIO_METAL: int = 3
+const AUDIO_GLASS: int = 4
+const AUDIO_EXPLOSIVE: int = 5
+const AUDIO_CORE: int = 6
+const AUDIO_MAT_COUNT: int = 7
+
+const ELEM_NONE: int = 0
+const ELEM_FIRE: int = 1
+const ELEM_FROST: int = 2
+const ELEM_LIGHTNING: int = 3
+const ELEM_VOID: int = 4
+
+const GRAIN_DEBRIS: int = 0
+const GRAIN_FIRE_CRACKLE: int = 1
+const GRAIN_LIGHTNING_TICK: int = 2
+const GRAIN_TTI_TICK: int = 3
+
+const SRC_BALL: int = 1
+const SRC_EXPLOSION: int = 2
+const SRC_COLLAPSE: int = 4
+const SRC_ELEMENT: int = 8
+
+const CD_HIT: int = 0
+const CD_SHATTER: int = 1
+const CD_COLLAPSE: int = 2
+const CD_BOUNCE: int = 3
+const CD_WALL: int = 4
+const CD_SPLIT: int = 5
+const CD_SHOP: int = 6
+const CD_REFINERY: int = 7
+const CD_WORKER_BAT: int = 8
+const CD_BUMPER: int = 9
+const CD_COUNT: int = 10
+
+const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
+const GRAVITY_REF: float = 28.0
+const BALL_IMPACT_RATE_PER_SEC: float = 24.0
+const BALL_IMPACT_BURST_CAP: float = 6.0
+
+var _impact_voices: Array[AudioStreamPlayer] = []
+var _world_voices: Array[AudioStreamPlayer3D] = []
+var _debris_voices: Array[AudioStreamPlayer3D] = []
+var _tti_voice: AudioStreamPlayer3D = null
+var _collapse_voice: AudioStreamPlayer3D = null
+var _impact_cursor: int = 0
+var _world_cursor: int = 0
+var _debris_cursor: int = 0
+
+var _streams: Dictionary = {}
+var _rng := RandomNumberGenerator.new()
+var _cat_last_ms: PackedInt64Array = PackedInt64Array()
+var _ball_impact_tokens: float = BALL_IMPACT_BURST_CAP
+var _ball_impact_refill_ms: int = 0
+var _initialized: bool = false
+var _is_silent_env: bool = false
+
+# Per-frame destruction aggregator (zero runtime allocations)
+var _frame_break_count: int = 0
+var _frame_pos_sum: Vector3 = Vector3.ZERO
+var _frame_min_x: float = 1e9
+var _frame_max_x: float = -1e9
+var _frame_mat_counts: PackedInt32Array = PackedInt32Array()
+var _frame_has_direct: bool = false
+var _frame_direct_pos: Vector3 = DEFAULT_WORLD_POS
+var _frame_direct_mat: int = AUDIO_STONE
+var _frame_direct_combo: int = 0
+var _frame_has_core: bool = false
+var _frame_source_mask: int = 0
+
+# Fixed 48-slot timed granular debris-clatter scheduler (zero heap churn)
+var _grain_active: PackedByteArray = PackedByteArray()
+var _grain_delay: PackedFloat32Array = PackedFloat32Array()
+var _grain_pos: PackedVector3Array = PackedVector3Array()
+var _grain_mat: PackedInt32Array = PackedInt32Array()
+var _grain_vol_db: PackedFloat32Array = PackedFloat32Array()
+var _grain_pitch: PackedFloat32Array = PackedFloat32Array()
+var _grain_kind: PackedByteArray = PackedByteArray()
+var _active_grain_count: int = 0
+var _grain_cooldown: float = 0.0
+var _grain_write_cursor: int = 0
+
+
+func _ready() -> void:
+	_ensure_initialized()
+
+
+func _exit_tree() -> void:
+	for p: AudioStreamPlayer in _impact_voices:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	_clear_3d_pool(_world_voices)
+	_clear_3d_pool(_debris_voices)
+	if is_instance_valid(_tti_voice):
+		_tti_voice.stop()
+		_tti_voice.stream = null
+	if is_instance_valid(_collapse_voice):
+		_collapse_voice.stop()
+		_collapse_voice.stream = null
+	_impact_voices.clear()
+	_tti_voice = null
+	_collapse_voice = null
+	_streams.clear()
+	_reset_grain_pool()
+	_reset_frame_aggregator()
+
+
+func _clear_3d_pool(pool: Array[AudioStreamPlayer3D]) -> void:
+	for p: AudioStreamPlayer3D in pool:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	pool.clear()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_rng.seed = 9481723
+
+	_cat_last_ms.resize(CD_COUNT)
+	_cat_last_ms.fill(0)
+	_frame_mat_counts.resize(AUDIO_MAT_COUNT)
+	_frame_mat_counts.fill(0)
+	_grain_active.resize(MAX_GRAINS)
+	_grain_delay.resize(MAX_GRAINS)
+	_grain_pos.resize(MAX_GRAINS)
+	_grain_mat.resize(MAX_GRAINS)
+	_grain_vol_db.resize(MAX_GRAINS)
+	_grain_pitch.resize(MAX_GRAINS)
+	_grain_kind.resize(MAX_GRAINS)
+	_reset_grain_pool()
+	_reset_frame_aggregator()
+
+	_is_silent_env = AudioServer.get_driver_name() == "Dummy" or DisplayServer.get_name() == "headless"
+	var sfx_idx: int = _ensure_bus(&"SFX", &"Master")
+	if _is_silent_env:
+		return
+
+	if sfx_idx >= 0 and AudioServer.get_bus_effect_count(sfx_idx) == 0:
+		var comp := AudioEffectCompressor.new()
+		comp.threshold = -8.0
+		comp.ratio = 3.0
+		comp.attack_us = 6000.0
+		comp.release_ms = 90.0
+		AudioServer.add_bus_effect(sfx_idx, comp)
+
+		var lim := AudioEffectLimiter.new()
+		lim.ceiling_db = -1.0
+		lim.threshold_db = -1.5
+		AudioServer.add_bus_effect(sfx_idx, lim)
+
+	_ensure_bus(&"SFX_Impact", &"SFX")
+	var world_idx: int = _ensure_bus(&"SFX_World", &"SFX")
+	if world_idx >= 0 and AudioServer.get_bus_effect_count(world_idx) == 0:
+		var rev := AudioEffectReverb.new()
+		rev.room_size = 0.32
+		rev.damping = 0.62
+		rev.spread = 0.80
+		rev.wet = 0.14
+		rev.dry = 0.94
+		AudioServer.add_bus_effect(world_idx, rev)
+
+	for i: int in range(IMPACT_POOL_SIZE):
+		var p := AudioStreamPlayer.new()
+		p.name = "ImpactVoice_%d" % i
+		p.bus = &"SFX_Impact"
+		add_child(p)
+		_impact_voices.append(p)
+	for i: int in range(WORLD_POOL_SIZE):
+		var p3: AudioStreamPlayer3D = _create_world_player("WorldVoice_%d" % i, &"SFX_World")
+		add_child(p3)
+		_world_voices.append(p3)
+	for i: int in range(DEBRIS_POOL_SIZE):
+		var pd: AudioStreamPlayer3D = _create_world_player("DebrisVoice_%d" % i, &"SFX_World")
+		add_child(pd)
+		_debris_voices.append(pd)
+
+	_tti_voice = _create_world_player("TtiStereoVoice", &"SFX_Impact")
+	_tti_voice.panning_strength = 0.78
+	_tti_voice.unit_size = 32.0
+	add_child(_tti_voice)
+
+	_collapse_voice = _create_world_player("CollapseRumbleVoice", &"SFX_World")
+	_collapse_voice.unit_size = 36.0
+	_collapse_voice.panning_strength = 0.45
+	add_child(_collapse_voice)
+
+	_generate_all_streams()
+
+
+func _generate_all_streams() -> void:
+	_streams = AudioSynthBankScript.build_all_streams()
+
+
+func _ready_to_play() -> bool:
+	_ensure_initialized()
+	return not _is_silent_env
+
+
+func _world_pos(pos: Vector3) -> Vector3:
+	return pos if pos != Vector3.ZERO else DEFAULT_WORLD_POS
+
+
+func _ensure_bus(bus_name: StringName, send_to: StringName) -> int:
+	var idx: int = AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		idx = AudioServer.bus_count
+		AudioServer.add_bus(idx)
+		AudioServer.set_bus_name(idx, bus_name)
+		AudioServer.set_bus_send(idx, send_to)
+	return idx
+
+
+func _create_world_player(node_name: String, bus_name: StringName) -> AudioStreamPlayer3D:
+	var p := AudioStreamPlayer3D.new()
+	p.name = node_name
+	p.bus = bus_name
+	p.unit_size = 28.0
+	p.max_distance = 96.0
+	p.max_db = 3.0
+	p.panning_strength = 0.65
+	p.attenuation_filter_cutoff_hz = 18500.0
+	p.attenuation_filter_db = -6.0
+	return p
+
+
+func _reset_grain_pool() -> void:
+	_grain_active.fill(0)
+	_grain_delay.fill(0.0)
+	_active_grain_count = 0
+	_grain_cooldown = 0.0
+	_grain_write_cursor = 0
+
+
+func _reset_frame_aggregator() -> void:
+	_frame_break_count = 0
+	_frame_pos_sum = Vector3.ZERO
+	_frame_min_x = 1e9
+	_frame_max_x = -1e9
+	if _frame_mat_counts.size() == AUDIO_MAT_COUNT:
+		_frame_mat_counts.fill(0)
+	_frame_has_direct = false
+	_frame_direct_pos = DEFAULT_WORLD_POS
+	_frame_direct_mat = AUDIO_STONE
+	_frame_direct_combo = 0
+	_frame_has_core = false
+	_frame_source_mask = 0
+
+
+# ==============================================================================
+# PUBLIC API
+# ==============================================================================
+
+func play_swing_start(meteor_ready: bool = false) -> void:
+	if not _ready_to_play():
+		return
+	var pitch: float = _rng.randf_range(1.08, 1.18) if meteor_ready else _rng.randf_range(0.94, 1.06)
+	_play_impact(&"bat_whoosh", -4.2 if meteor_ready else -6.4, pitch)
+	if meteor_ready:
+		_play_impact(&"elem_fire_crackle", -9.5, _rng.randf_range(0.95, 1.12))
+
+
+func play_bat_hit(grade: int, meteor: bool, streak: int = 0) -> void:
+	if not _ready_to_play():
+		return
+	if meteor:
+		_play_impact(&"bat_meteor", -0.6, _rng.randf_range(0.98, 1.03))
+		return
+	match grade:
+		VoxelTypes.HitGrade.SWEET_SPOT:
+			var sp: float = 1.0 + clampf(float(maxi(0, streak - 1)) * 0.045, 0.0, 0.14)
+			_play_impact(&"bat_sweet", -1.0, sp * _rng.randf_range(0.985, 1.015))
+		VoxelTypes.HitGrade.BUNT:
+			_play_impact(&"bat_bunt", -3.8, _rng.randf_range(0.96, 1.04))
+		_:
+			_play_impact(&"bat_good", -2.0, _rng.randf_range(0.95, 1.06))
+
+
+func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_HIT, 36)
+	if duck_db < -100.0:
+		return
+	var am: int = clampi(audio_mat if audio_mat >= 0 else _infer_audio_mat_from_kind(mat_kind), 0, AUDIO_MAT_COUNT - 1)
+	_play_world(AudioSynthBankScript.HIT_STREAM_BY_MAT[am], _world_pos(pos), AudioSynthBankScript.HIT_VOL_BY_MAT[am] + duck_db, _rng.randf_range(0.90, 1.15))
+
+
+func play_brick_break(combo: int, kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
+	_ensure_initialized()
+	var am: int = audio_mat if audio_mat >= 0 else _infer_audio_mat_from_kind(kind)
+	if kind == VoxelTypes.BrickKind.CORE or am == AUDIO_CORE:
+		_play_impact(&"core_break", -0.8, 1.0)
+		return
+	queue_voxel_break(_world_pos(pos), am, "ball", combo)
+
+
+func queue_voxel_break(pos: Vector3, audio_mat: int = AUDIO_STONE, source: String = "ball", combo: int = 0) -> void:
+	_ensure_initialized()
+	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+	if am == AUDIO_CORE:
+		_frame_has_core = true
+	_frame_break_count += 1
+	_frame_pos_sum += pos
+	_frame_min_x = minf(_frame_min_x, pos.x)
+	_frame_max_x = maxf(_frame_max_x, pos.x)
+	_frame_mat_counts[am] += 1
+
+	match source:
+		"explosion":
+			_frame_source_mask |= SRC_EXPLOSION
+		"collapse":
+			_frame_source_mask |= SRC_COLLAPSE
+		"element":
+			_frame_source_mask |= SRC_ELEMENT
+		_:
+			_frame_source_mask |= SRC_BALL
+			if not _frame_has_direct:
+				_frame_has_direct = true
+				_frame_direct_pos = pos
+				_frame_direct_mat = am
+				_frame_direct_combo = combo
+
+
+func flush_frame_destruction() -> void:
+	if _frame_break_count <= 0:
+		return
+
+	var count: int = _frame_break_count
+	var pos_sum: Vector3 = _frame_pos_sum
+	var min_x: float = _frame_min_x
+	var max_x: float = _frame_max_x
+	var has_direct: bool = _frame_has_direct
+	var direct_pos: Vector3 = _frame_direct_pos
+	var direct_mat: int = _frame_direct_mat
+	var direct_combo: int = _frame_direct_combo
+	var has_core: bool = _frame_has_core
+	var src_mask: int = _frame_source_mask
+
+	var dom_mat: int = AUDIO_STONE
+	var dom_cnt: int = -1
+	var sec_mat: int = -1
+	var sec_cnt: int = 0
+	for m: int in range(AUDIO_MAT_COUNT):
+		var c: int = _frame_mat_counts[m]
+		if c > dom_cnt:
+			sec_mat = dom_mat
+			sec_cnt = dom_cnt
+			dom_mat = m
+			dom_cnt = c
+		elif c > sec_cnt:
+			sec_mat = m
+			sec_cnt = c
+
+	_reset_frame_aggregator()
+	if _is_silent_env:
+		return
+	if has_core:
+		_play_impact(&"core_break", -0.8, 1.0)
+
+	if count < 4 and (src_mask & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
+		var duck_db: float = _try_ball_impact_slot(CD_SHATTER, 32)
+		if duck_db < -100.0:
+			return
+		var wpos: Vector3 = direct_pos if has_direct else (pos_sum / float(count))
+		var mat_to_play: int = direct_mat if has_direct else dom_mat
+		_play_material_break(mat_to_play, wpos, -2.8 + duck_db, _rng.randf_range(0.90, 1.12))
+		if has_direct and direct_combo > 0:
+			var semi: float = float(PENTATONIC_SEMITONES[clampi(direct_combo - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
+			_play_impact(&"combo_glint", -10.8, pow(2.0, semi / 12.0) * _rng.randf_range(0.992, 1.008))
+		for k: int in range(mini(2, count)):
+			var gp := Vector3(wpos.x + _rng.randf_range(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rng.randf_range(-0.5, 0.5))
+			_enqueue_grain(_rng.randf_range(0.18, 0.42), gp, mat_to_play, _rng.randf_range(-15.5, -12.0), _rng.randf_range(0.90, 1.28), GRAIN_DEBRIS)
+		return
+
+	var centroid: Vector3 = pos_sum / float(count)
+	var spread_x: float = maxf(1.6, max_x - min_x)
+	var mass_norm: float = clampf(float(count) / 140.0, 0.0, 1.0)
+	var gain_boost: float = minf(2.6, log(float(maxi(1, count))) * 0.55)
+	var heavy_pitch: float = lerpf(1.0, 0.76, mass_norm) * _rng.randf_range(0.95, 1.05)
+
+	_play_material_break(dom_mat, centroid, -2.6 + gain_boost, heavy_pitch)
+	if sec_mat >= 0 and sec_mat != dom_mat and sec_cnt >= maxi(2, count / 4):
+		var off := centroid + Vector3(_rng.randf_range(-spread_x * 0.3, spread_x * 0.3), 0.0, 0.0)
+		_play_material_break(sec_mat, off, -5.8 + gain_boost * 0.6, heavy_pitch * _rng.randf_range(0.94, 1.08))
+	if count >= 10 or (src_mask & SRC_COLLAPSE) != 0:
+		_trigger_collapse_rumble(centroid, mass_norm)
+	_schedule_debris_rain(centroid, count, dom_mat, sec_mat if sec_cnt >= maxi(2, count / 5) else dom_mat, spread_x)
+
+
+func tick(dt: float) -> void:
+	if _frame_break_count > 0:
+		flush_frame_destruction()
+	if _is_silent_env or _active_grain_count <= 0:
+		return
+	var step_dt: float = clampf(dt, 0.0, 0.1)
+	if _grain_cooldown > 0.0:
+		_grain_cooldown = maxf(0.0, _grain_cooldown - step_dt)
+
+	for i: int in range(MAX_GRAINS):
+		if _grain_active[i] == 0:
+			continue
+		var d: float = _grain_delay[i] - step_dt
+		_grain_delay[i] = d
+		if d > 0.0:
+			continue
+		if _grain_cooldown <= 0.0 or _grain_kind[i] == GRAIN_TTI_TICK:
+			_fire_grain(i)
+			_grain_active[i] = 0
+			_active_grain_count = maxi(0, _active_grain_count - 1)
+			if _grain_kind[i] != GRAIN_TTI_TICK:
+				_grain_cooldown = lerpf(0.035, 0.024, clampf(float(_active_grain_count) / 24.0, 0.0, 1.0))
+		elif d < -0.14:
+			_grain_active[i] = 0
+			_active_grain_count = maxi(0, _active_grain_count - 1)
+
+
+func play_explosion(pos: Vector3 = Vector3.ZERO) -> void:
+	play_explosion_ext(pos, 0, 16)
+
+
+func play_explosion_ext(pos: Vector3, chain_depth: int = 0, destroyed_count: int = 16) -> void:
+	if not _ready_to_play():
+		return
+	var wpos: Vector3 = _world_pos(pos)
+	var depth: int = clampi(chain_depth, 0, 8)
+	var mass_t: float = clampf(float(maxi(1, destroyed_count)) / 80.0, 0.0, 1.0)
+	var chain_pitch: float = lerpf(1.0, 0.76, clampf(float(depth) * 0.24, 0.0, 1.0))
+	var chain_duck_db: float = -minf(5.5, float(depth) * 1.45)
+	_play_world(&"exp_crack", wpos, -1.4 + chain_duck_db * 0.65 + mass_t * 1.2, chain_pitch * _rng.randf_range(0.95, 1.07))
+	_play_world(&"exp_sub_tail", wpos, -0.8 + chain_duck_db + mass_t * 1.4, chain_pitch * lerpf(1.04, 0.86, mass_t) * _rng.randf_range(0.97, 1.03))
+
+
+func play_collapse(pos: Vector3, count: int, dominant_mat: int = AUDIO_STONE, spread_x: float = 3.0) -> void:
+	if not _ready_to_play():
+		return
+	var wpos: Vector3 = _world_pos(pos)
+	var clamped_count: int = maxi(4, count)
+	var dom: int = clampi(dominant_mat, 0, AUDIO_MAT_COUNT - 1)
+	var mass_norm: float = clampf(float(clamped_count) / 140.0, 0.12, 1.0)
+	_trigger_collapse_rumble(wpos, mass_norm)
+	_play_material_break(dom, wpos, -2.0 + mass_norm * 1.8, lerpf(0.96, 0.74, mass_norm))
+	_schedule_debris_rain(wpos, clamped_count, dom, dom, maxf(1.8, spread_x))
+
+
+func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, intensity: float = 1.0, jumps: int = 1) -> void:
+	if not _ready_to_play():
+		return
+	var wpos: Vector3 = _world_pos(pos)
+	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.5)
+	match element:
+		ELEM_FIRE:
+			if action == "crackle":
+				_play_world(&"elem_fire_crackle", wpos, -6.5 + gain_db, _rng.randf_range(0.86, 1.24))
+			else:
+				_play_world(&"elem_fire_whoosh", wpos, -2.4 + gain_db, _rng.randf_range(0.92, 1.08))
+				for k: int in range(clampi(int(roundf(2.0 + intensity * 2.5)), 2, 5)):
+					var off := Vector3(_rng.randf_range(-1.4, 1.4), _rng.randf_range(0.0, 1.2), _rng.randf_range(-1.0, 1.0))
+					_enqueue_grain(_rng.randf_range(0.05, 0.36), wpos + off, AUDIO_WOOD, _rng.randf_range(-11.5, -7.5) + gain_db * 0.5, _rng.randf_range(0.85, 1.32), GRAIN_FIRE_CRACKLE)
+		ELEM_FROST:
+			if action == "shatter" or action == "thermal_shock":
+				_play_world(&"elem_frost_shatter", wpos, -1.6 + gain_db, _rng.randf_range(0.94, 1.08))
+				_play_world(&"glass_break_0", wpos, -4.5 + gain_db, _rng.randf_range(1.06, 1.24))
+				if action == "thermal_shock":
+					_play_world(&"exp_crack", wpos, -2.2 + gain_db, 1.12)
+				_schedule_debris_rain(wpos, 18, AUDIO_GLASS, AUDIO_GLASS, 2.6)
+			else:
+				_play_world(&"elem_frost_freeze", wpos, -2.6 + gain_db, _rng.randf_range(0.95, 1.08))
+		ELEM_LIGHTNING:
+			_play_impact(&"elem_lightning_zap", -1.8 + gain_db, _rng.randf_range(0.94, 1.08))
+			for j: int in range(clampi(jumps, 1, 6)):
+				var off := Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(-0.8, 1.4), _rng.randf_range(-1.5, 1.5))
+				_enqueue_grain(0.018 * float(j + 1) + _rng.randf_range(0.0, 0.012), wpos + off, AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rng.randf_range(0.92, 1.36), GRAIN_LIGHTNING_TICK)
+		_:
+			_play_impact(&"core_break", -2.5 + gain_db, _rng.randf_range(0.92, 1.08))
+
+
+func play_turret_fire(pos: Vector3 = Vector3.ZERO) -> void:
+	if _ready_to_play():
+		_play_world(&"turret_fire", _world_pos(pos), -2.2, _rng.randf_range(0.92, 1.08))
+
+
+func play_shield_deflect(pos: Vector3 = Vector3.ZERO) -> void:
+	if _ready_to_play():
+		_play_world(&"shield_deflect", _world_pos(pos), -2.8, _rng.randf_range(0.94, 1.12))
+
+
+func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
+	if _ready_to_play():
+		_play_world(&"vault_unlock", _world_pos(pos), -1.2, 1.0)
+		_play_impact(&"combo_glint", -4.5, 1.5)
+
+
+func play_prism_split(pos: Vector3 = Vector3.ZERO) -> void:
+	if _ready_to_play():
+		_play_world(&"prism_split", _world_pos(pos), -2.0, _rng.randf_range(0.97, 1.05))
+
+
+func play_bumper(pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_BUMPER, 45)
+	if duck_db >= -100.0:
+		_play_world(&"bumper_boing", _world_pos(pos), -2.4 + duck_db, _rng.randf_range(0.92, 1.16))
+
+
+func play_worker_bat_hit(pos: Vector3 = Vector3.ZERO, is_pro: bool = false) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_WORKER_BAT, 48)
+	if duck_db < -100.0:
+		return
+	var wpos: Vector3 = pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0)
+	_play_world(&"bat_sweet" if is_pro else &"bat_good", wpos, (-5.2 if is_pro else -6.4) + duck_db, _rng.randf_range(0.92, 1.12))
+
+
+func play_shop_buy() -> void:
+	if _try_cooldown_slot(CD_SHOP, 45):
+		_play_impact(&"shop_buy", -2.2, _rng.randf_range(0.98, 1.05))
+
+
+func play_golden_spawn() -> void:
+	if _ready_to_play():
+		_play_impact(&"golden_spawn", -1.4, 1.0)
+
+
+func play_golden_smash() -> void:
+	if not _ready_to_play():
+		return
+	_play_impact(&"golden_smash", -0.6, 1.0)
+	for k: int in range(8):
+		var gpos := Vector3(_rng.randf_range(-8.0, 8.0), _rng.randf_range(2.5, 7.0), _rng.randf_range(-20.0, -6.0))
+		_enqueue_grain(0.06 + float(k) * 0.055 + _rng.randf_range(0.0, 0.025), gpos, AUDIO_GLASS, lerpf(-9.0, -15.5, float(k) / 8.0), _rng.randf_range(1.05, 1.45), GRAIN_DEBRIS)
+
+
+func play_split_gate(pos: Vector3 = Vector3.ZERO, mult: int = 2) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_SPLIT, 48)
+	if duck_db < -100.0:
+		return
+	var pm: float = 1.498 if mult >= 10 else (1.260 if mult >= 5 else (1.122 if mult >= 3 else 1.0))
+	_play_world(&"split_gate", _world_pos(pos), -2.2 + duck_db, pm * _rng.randf_range(0.98, 1.03))
+
+
+func play_orbital_beam(pos: Vector3 = Vector3.ZERO) -> void:
+	if not _ready_to_play():
+		return
+	var wpos: Vector3 = _world_pos(pos)
+	_play_world(&"orbital_beam", wpos, -0.4, _rng.randf_range(0.97, 1.03))
+	_play_impact(&"exp_crack", -2.2, 0.84)
+	_trigger_collapse_rumble(wpos, 0.95)
+	_schedule_debris_rain(wpos, 96, AUDIO_STONE, AUDIO_METAL, 8.0)
+
+
+func play_ascension() -> void:
+	if _ready_to_play():
+		_play_impact(&"ascension", -0.8, 1.0)
+
+
+func play_stage_expand() -> void:
+	if _ready_to_play():
+		_play_impact(&"stage_expand", -1.0, 1.0)
+
+
+func play_charge_ready(tier: int = 1) -> void:
+	if not _ready_to_play():
+		return
+	var t: int = clampi(tier, 1, 3)
+	_play_impact(&"charge_ready", -4.2 + float(t - 1) * 1.1, 1.0 if t == 1 else (1.26 if t == 2 else 1.50))
+
+
+func play_currency_unlock(currency_id: String = "") -> void:
+	if not _ready_to_play():
+		return
+	match currency_id.to_lower():
+		"shards":
+			_play_impact(&"currency_unlock", -1.0, 1.06)
+			_play_impact(&"prism_split", -7.5, 1.12)
+		"essence":
+			_play_impact(&"currency_unlock", -0.8, 1.18)
+			_play_impact(&"elem_frost_freeze", -9.5, 1.08)
+		"permits":
+			_play_impact(&"currency_unlock", -0.8, 0.94)
+			_play_impact(&"vault_unlock", -7.0, 1.04)
+		"relics":
+			_play_impact(&"currency_unlock", -0.6, 0.84)
+			_play_impact(&"exp_sub_tail", -7.5, 0.88)
+			_play_impact(&"combo_glint", -6.0, 1.50)
+		_:
+			_play_impact(&"currency_unlock", -1.0, 1.0)
+
+
+func play_refinery_transmute() -> void:
+	if _try_cooldown_slot(CD_REFINERY, 65):
+		_play_impact(&"refinery_transmute", -1.8, _rng.randf_range(0.97, 1.05))
+
+
+func play_dash() -> void:
+	if _ready_to_play():
+		_play_impact(&"bat_whoosh", -5.8, _rng.randf_range(1.22, 1.36))
+
+
+func play_parry_fireball(pos: Vector3 = Vector3.ZERO) -> void:
+	if not _ready_to_play():
+		return
+	_play_impact(&"bat_sweet", -0.8, 1.08)
+	_play_world(&"elem_fire_whoosh", pos if pos != Vector3.ZERO else Vector3(0.0, 2.0, 0.0), -3.5, 1.15)
+
+
+func notify_rubble_bounce(pos: Vector3, audio_mat: int = AUDIO_STONE, speed: float = 6.0) -> void:
+	if speed < 2.2 or not _try_cooldown_slot(CD_BOUNCE, 55):
+		return
+	var spd_t: float = clampf((speed - 2.0) / 14.0, 0.0, 1.0)
+	_play_debris_mat(audio_mat, pos, lerpf(-18.5, -9.5, spd_t), _rng.randf_range(0.84, 1.30))
+
+
+func play_wall_bounce(pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_WALL, 44)
+	if duck_db < -100.0:
+		return
+	var p: float = _rng.randf_range(0.92, 1.12)
+	if pos != Vector3.ZERO:
+		_play_world(&"wall_tick", pos, -6.5 + duck_db, p)
+	else:
+		_play_impact(&"wall_tick", -7.5 + duck_db, p)
+
+
+func play_tti_cue(intercept_x: float = 0.0, ball_speed: float = 22.0) -> void:
+	if not _ready_to_play():
+		return
+	var spd_norm: float = clampf((ball_speed - 16.0) / 16.0, 0.0, 1.0)
+	var pitch: float = lerpf(0.94, 1.16, spd_norm)
+	if is_instance_valid(_tti_voice) and _streams.has(&"tti_cue"):
+		_play_3d_voice(_tti_voice, &"tti_cue", Vector3(clampf(intercept_x, -10.0, 10.0), 3.0, -2.0), -8.0, pitch)
+	else:
+		_play_impact(&"tti_cue", -8.2, pitch)
+	if ball_speed > 26.0:
+		_enqueue_grain(0.058, Vector3(clampf(intercept_x, -10.0, 10.0), 3.0, -1.0), AUDIO_WOOD, -10.2, lerpf(1.0, 1.15, spd_norm), GRAIN_TTI_TICK)
+
+
+func play_ball_missed() -> void:
+	if _ready_to_play():
+		_play_impact(&"ball_missed", -2.4, 1.0)
+
+
+func play_stage_clear() -> void:
+	if _ready_to_play():
+		_play_impact(&"stage_clear", -1.6, 1.0)
+
+
+# ==============================================================================
+# INTERNAL VOICE ROUTING, RATE LIMITER & GRANULAR SCHEDULER
+# ==============================================================================
+
+func _try_cooldown_slot(slot: int, min_ms: int) -> bool:
+	if not _ready_to_play():
+		return false
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _cat_last_ms[slot] < min_ms:
+		return false
+	_cat_last_ms[slot] = now_ms
+	return true
+
+
+func _try_ball_impact_slot(slot: int, min_ms: int) -> float:
+	if not _ready_to_play():
+		return -999.0
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _cat_last_ms[slot] < min_ms:
+		return -999.0
+	var duck_db: float = _consume_ball_impact_budget(now_ms)
+	if duck_db < -100.0:
+		return -999.0
+	_cat_last_ms[slot] = now_ms
+	return duck_db
+
+
+func _infer_audio_mat_from_kind(kind: int) -> int:
+	match kind:
+		VoxelTypes.BrickKind.ARMORED, VoxelTypes.BrickKind.INDESTRUCTIBLE, 6, 7, 9, 14:
+			return AUDIO_METAL
+		VoxelTypes.BrickKind.EXPLOSIVE:
+			return AUDIO_EXPLOSIVE
+		VoxelTypes.BrickKind.CORE:
+			return AUDIO_CORE
+		10, 11, 12:
+			return AUDIO_GLASS
+		_:
+			return AUDIO_STONE
+
+
+func _play_impact(key: StringName, volume_db: float, pitch_scale: float) -> void:
+	if _is_silent_env or not _streams.has(key) or _impact_voices.is_empty():
+		return
+	var p: AudioStreamPlayer = _impact_voices[_impact_cursor]
+	_impact_cursor = (_impact_cursor + 1) % _impact_voices.size()
+	if p.playing:
+		p.stop()
+	p.stream = _streams[key]
+	p.volume_db = volume_db
+	p.pitch_scale = clampf(pitch_scale, 0.35, 3.0)
+	p.play()
+
+
+func _play_3d_voice(p: AudioStreamPlayer3D, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+	if p.playing:
+		p.stop()
+	p.global_position = pos
+	p.stream = _streams[key]
+	p.volume_db = volume_db
+	p.pitch_scale = clampf(pitch_scale, 0.35, 3.0)
+	p.play()
+
+
+func _play_world(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+	if _is_silent_env or not _streams.has(key) or _world_voices.is_empty():
+		return
+	var p: AudioStreamPlayer3D = _world_voices[_world_cursor]
+	_world_cursor = (_world_cursor + 1) % _world_voices.size()
+	_play_3d_voice(p, key, pos, volume_db, pitch_scale)
+
+
+func _play_debris_stream(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+	if _is_silent_env or not _streams.has(key) or _debris_voices.is_empty():
+		return
+	var p: AudioStreamPlayer3D = _debris_voices[_debris_cursor]
+	_debris_cursor = (_debris_cursor + 1) % _debris_voices.size()
+	_play_3d_voice(p, key, pos, volume_db, pitch_scale)
+
+
+func _play_material_break(audio_mat: int, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+	if am == AUDIO_CORE:
+		_play_impact(&"core_break", -0.8, 1.0)
+		return
+	var key: StringName = AudioSynthBankScript.BREAK_STREAM_A[am] if (_rng.randi() & 1) == 0 else AudioSynthBankScript.BREAK_STREAM_B[am]
+	_play_world(key, pos, volume_db + AudioSynthBankScript.BREAK_VOL_OFF[am], pitch_scale * (0.88 if am == AUDIO_EXPLOSIVE else 1.0))
+
+
+func _play_debris_mat(audio_mat: int, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+	var key: StringName = AudioSynthBankScript.DEBRIS_STREAM_A[am] if (_rng.randi() & 1) == 0 else AudioSynthBankScript.DEBRIS_STREAM_B[am]
+	_play_debris_stream(key, pos, volume_db + AudioSynthBankScript.DEBRIS_VOL_OFF[am], pitch_scale)
+
+
+func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:
+	if not _try_cooldown_slot(CD_COLLAPSE, 220):
+		return
+	if not is_instance_valid(_collapse_voice) or not _streams.has(&"collapse_rumble"):
+		return
+	var m: float = clampf(mass_norm, 0.0, 1.0)
+	_play_3d_voice(_collapse_voice, &"collapse_rumble", pos, lerpf(-11.5, -1.6, m), lerpf(1.12, 0.78, m) * _rng.randf_range(0.96, 1.04))
+
+
+func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat: int, spread_x: float) -> void:
+	var grain_count: int = clampi(int(4.0 + sqrt(float(maxi(1, count))) * 2.4), 6, 34)
+	var wave1_count: int = maxi(2, int(roundf(float(grain_count) * 0.35)))
+	var t_fall: float = clampf(sqrt(2.0 * maxf(0.8, centroid.y) / GRAVITY_REF), 0.24, 0.92)
+	var half_x: float = maxf(1.0, spread_x * 0.65)
+	for k: int in range(grain_count):
+		var g_mat: int = sec_mat if ((sec_mat != dom_mat) and ((k % 3) == 1)) else dom_mat
+		var delay: float
+		var vol_db: float
+		var pitch: float
+		var gy: float
+		if k < wave1_count:
+			var u1: float = float(k) / float(maxi(1, wave1_count))
+			delay = lerpf(0.055, 0.34, u1) + _rng.randf_range(0.0, 0.04)
+			vol_db = lerpf(-7.8, -12.8, u1)
+			pitch = _rng.randf_range(1.04, 1.36)
+			gy = maxf(0.5, centroid.y * _rng.randf_range(0.5, 1.05))
+		else:
+			var u2: float = float(k - wave1_count) / float(maxi(1, grain_count - wave1_count))
+			delay = clampf(t_fall + u2 * u2 * 0.72 + _rng.randf_range(-0.08, 0.16), 0.16, 1.48)
+			vol_db = lerpf(-7.0, -19.5, u2)
+			pitch = _rng.randf_range(0.78, 1.24)
+			gy = 0.25
+		var gx: float = clampf(centroid.x + _rng.randf_range(-half_x, half_x), -22.5, 22.5)
+		var gz: float = clampf(centroid.z + _rng.randf_range(-2.6, 2.6), -63.0, 9.0)
+		_enqueue_grain(delay, Vector3(gx, gy, gz), g_mat, vol_db, pitch, GRAIN_DEBRIS)
+
+
+func _consume_ball_impact_budget(now_ms: int) -> float:
+	if _ball_impact_refill_ms == 0:
+		_ball_impact_refill_ms = now_ms
+	var elapsed_ms: int = maxi(0, now_ms - _ball_impact_refill_ms)
+	if elapsed_ms > 0:
+		_ball_impact_tokens = minf(BALL_IMPACT_BURST_CAP, _ball_impact_tokens + float(elapsed_ms) * 0.001 * BALL_IMPACT_RATE_PER_SEC)
+		_ball_impact_refill_ms = now_ms
+	if _ball_impact_tokens < 1.0:
+		return -999.0
+	_ball_impact_tokens -= 1.0
+	return lerpf(-2.8, 0.0, _ball_impact_tokens / BALL_IMPACT_BURST_CAP)
+
+
+func _enqueue_grain(delay: float, pos: Vector3, audio_mat: int, vol_db: float, pitch: float, kind: int) -> void:
+	var slot: int = -1
+	for probe: int in range(MAX_GRAINS):
+		var idx: int = (_grain_write_cursor + probe) % MAX_GRAINS
+		if _grain_active[idx] == 0:
+			slot = idx
+			_grain_write_cursor = (idx + 1) % MAX_GRAINS
+			break
+	if slot == -1:
+		slot = _grain_write_cursor
+		_grain_write_cursor = (slot + 1) % MAX_GRAINS
+	else:
+		_active_grain_count += 1
+	_grain_active[slot] = 1
+	_grain_delay[slot] = maxf(0.0, delay)
+	_grain_pos[slot] = pos
+	_grain_mat[slot] = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+	_grain_vol_db[slot] = vol_db
+	_grain_pitch[slot] = pitch
+	_grain_kind[slot] = kind
+
+
+func _fire_grain(slot: int) -> void:
+	var pos: Vector3 = _grain_pos[slot]
+	var vol_db: float = _grain_vol_db[slot]
+	var pitch: float = _grain_pitch[slot]
+	match _grain_kind[slot]:
+		GRAIN_FIRE_CRACKLE:
+			_play_debris_stream(&"elem_fire_crackle", pos, vol_db, pitch)
+		GRAIN_LIGHTNING_TICK:
+			_play_debris_stream(&"elem_lightning_tick", pos, vol_db, pitch)
+		GRAIN_TTI_TICK:
+			_play_impact(&"tti_tick", vol_db, pitch)
+		_:
+			_play_debris_mat(_grain_mat[slot], pos, vol_db, pitch)

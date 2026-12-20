@@ -1,0 +1,1083 @@
+class_name DebrisVfx
+extends Node3D
+
+## Destruction VFX pipeline (procedural GPU particles & pooled MultiMeshes):
+## - Opaque billowing voxel cube smoke & dust plumes (0 alpha overdraw, +Y/-Z drift, 3.5u player exclusion)
+## - Flying HDR voxel embers, material splinter chips, and voxel fire flame tongues
+## - Pooled 192-segment cubic zigzag chain-lightning MultiMesh (1 draw call)
+## - 6 pooled shadow-off transient blast OmniLight3Ds (180-240ms crevice illumination)
+## - Pooled cubic fireball core flashes + octagonal Core/Meteor rings
+## - Boot-dust puffs for articulated PlayerRig + delegation to VoxelRubbleSim.
+
+const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
+
+const MAX_BLAST_LIGHTS: int = 6
+const MAX_ARC_SEGMENTS: int = 192
+const MAX_FLASH_CORES: int = 8
+const MAX_SHOCKWAVES: int = 8
+const MAX_ORBITAL_BEAMS: int = 2
+const SMOKE_PLAYER_EXCLUSION_SQ: float = 3.5 * 3.5
+
+const EMIT_FLAGS: int = (
+	GPUParticles3D.EMIT_FLAG_POSITION
+	| GPUParticles3D.EMIT_FLAG_VELOCITY
+	| GPUParticles3D.EMIT_FLAG_COLOR
+	| GPUParticles3D.EMIT_FLAG_ROTATION_SCALE
+)
+
+var _rng := RandomNumberGenerator.new()
+var _initialized: bool = false
+var _player_guard_pos: Vector3 = Vector3(0.0, 1.5, 2.0)
+var _rubble_sim: VoxelRubbleSimScript = null
+var _max_lights_allowed: int = MAX_BLAST_LIGHTS
+var _quality_scale: float = 1.0
+
+# 4 GPU particle systems (zero runtime node allocs, cast_shadow OFF)
+var _smoke_gpu: GPUParticles3D
+var _shard_gpu: GPUParticles3D
+var _ember_gpu: GPUParticles3D
+var _fire_gpu: GPUParticles3D
+
+# Pooled shadow-off transient blast OmniLight3D bank
+var _blast_lights: Array[OmniLight3D] = []
+var _light_age: PackedFloat32Array = PackedFloat32Array()
+var _light_inv_dur: PackedFloat32Array = PackedFloat32Array()
+var _light_peak: PackedFloat32Array = PackedFloat32Array()
+var _light_active: PackedByteArray = PackedByteArray()
+var _active_light_count: int = 0
+var _light_cursor: int = 0
+
+# Pooled cubic zigzag chain-lightning MultiMesh (1 draw call)
+var _arc_mm: MultiMesh
+var _arc_inst: MultiMeshInstance3D
+var _arc_a: PackedVector3Array = PackedVector3Array()
+var _arc_b: PackedVector3Array = PackedVector3Array()
+var _arc_thick: PackedFloat32Array = PackedFloat32Array()
+var _arc_age: PackedFloat32Array = PackedFloat32Array()
+var _arc_inv_dur: PackedFloat32Array = PackedFloat32Array()
+var _arc_color: PackedColorArray = PackedColorArray()
+var _arc_active: int = 0
+
+# Pooled cubic fireball core flashes (1 draw call, <= 140ms)
+var _flash_mm: MultiMesh
+var _flash_inst: MultiMeshInstance3D
+var _flash_pos: PackedVector3Array = PackedVector3Array()
+var _flash_max_sc: PackedFloat32Array = PackedFloat32Array()
+var _flash_age: PackedFloat32Array = PackedFloat32Array()
+var _flash_inv_dur: PackedFloat32Array = PackedFloat32Array()
+var _flash_color: PackedColorArray = PackedColorArray()
+var _flash_active: int = 0
+
+# Selective crisp octagonal shockwave rings (ONLY for Core shatter & Sweet-Spot / Meteor hits)
+var _rings: Array[MeshInstance3D] = []
+var _ring_mats: Array[StandardMaterial3D] = []
+var _ring_age: PackedFloat32Array = PackedFloat32Array()
+var _ring_inv_dur: PackedFloat32Array = PackedFloat32Array()
+var _ring_max_radius: PackedFloat32Array = PackedFloat32Array()
+var _ring_active: PackedByteArray = PackedByteArray()
+var _active_ring_count: int = 0
+var _ring_cursor: int = 0
+
+# Colossal sky-piercing Orbital Wrecking Beam columns (2 pooled)
+var _beams: Array[MeshInstance3D] = []
+var _beam_mats: Array[StandardMaterial3D] = []
+var _beam_age: PackedFloat32Array = PackedFloat32Array()
+var _beam_inv_dur: PackedFloat32Array = PackedFloat32Array()
+var _beam_active: PackedByteArray = PackedByteArray()
+var _active_beam_count: int = 0
+var _beam_cursor: int = 0
+
+var _time: float = 0.0
+
+
+func _ready() -> void:
+	_ensure_initialized()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_rng.randomize()
+
+	_setup_gpu_particles()
+	_setup_blast_lights()
+	_setup_lightning_arcs()
+	_setup_flash_cores()
+	_setup_shockwaves()
+	_setup_orbital_beams()
+
+
+func set_rubble_sim(sim_node: Node) -> void:
+	_rubble_sim = sim_node as VoxelRubbleSimScript
+
+
+func set_player_guard_pos(pos: Vector3) -> void:
+	_player_guard_pos = pos
+
+
+func set_quality_tier(tier: int) -> void:
+	_ensure_initialized()
+	match tier:
+		0:
+			_quality_scale = 0.55
+			_max_lights_allowed = 3
+		1:
+			_quality_scale = 0.85
+			_max_lights_allowed = 6
+		_:
+			_quality_scale = 1.0
+			_max_lights_allowed = MAX_BLAST_LIGHTS
+
+
+func _setup_gpu_particles() -> void:
+	var arena_aabb := AABB(Vector3(-28.0, -4.0, -60.0), Vector3(56.0, 38.0, 82.0))
+
+	# 1. Opaque Billowing Voxel Cube Smoke & Dust Plumes (ZERO alpha overdraw!)
+	_smoke_gpu = GPUParticles3D.new()
+	_smoke_gpu.name = "VoxelSmokePlumes"
+	_smoke_gpu.amount = 512
+	_smoke_gpu.lifetime = 2.35
+	_smoke_gpu.emitting = false
+	_smoke_gpu.one_shot = false
+	_smoke_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_smoke_gpu.visibility_aabb = arena_aabb
+
+	var smoke_proc := ParticleProcessMaterial.new()
+	# Buoyant upward rise + slight -Z drift away from the batter's box
+	smoke_proc.gravity = Vector3(0.0, 2.8, -0.85)
+	smoke_proc.damping_min = 2.2
+	smoke_proc.damping_max = 3.6
+	smoke_proc.angular_velocity_min = -105.0
+	smoke_proc.angular_velocity_max = 105.0
+	smoke_proc.scale_min = 0.70
+	smoke_proc.scale_max = 1.30
+
+	var smoke_scale_curve := Curve.new()
+	smoke_scale_curve.add_point(Vector2(0.0, 0.48))
+	smoke_scale_curve.add_point(Vector2(0.16, 2.15))
+	smoke_scale_curve.add_point(Vector2(0.68, 1.85))
+	smoke_scale_curve.add_point(Vector2(1.0, 0.0))
+	var smoke_curve_tex := CurveTexture.new()
+	smoke_curve_tex.curve = smoke_scale_curve
+	smoke_proc.scale_curve = smoke_curve_tex
+
+	# Dark soot -> warm grey dissipation ramp
+	var smoke_grad := Gradient.new()
+	smoke_grad.offsets = PackedFloat32Array([0.0, 0.18, 0.65, 1.0])
+	smoke_grad.colors = PackedColorArray([
+		Color(0.32, 0.30, 0.30, 1.0),
+		Color(0.58, 0.56, 0.56, 1.0),
+		Color(0.86, 0.85, 0.84, 1.0),
+		Color(0.95, 0.94, 0.93, 1.0),
+	])
+	var smoke_grad_tex := GradientTexture1D.new()
+	smoke_grad_tex.gradient = smoke_grad
+	smoke_proc.color_ramp = smoke_grad_tex
+	_smoke_gpu.process_material = smoke_proc
+
+	var smoke_mesh := BoxMesh.new()
+	smoke_mesh.size = Vector3(0.48, 0.48, 0.48)
+	var smoke_mat := StandardMaterial3D.new()
+	smoke_mat.vertex_color_use_as_albedo = true
+	smoke_mat.roughness = 0.95
+	smoke_mat.metallic = 0.0
+	smoke_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	smoke_mesh.material = smoke_mat
+	_smoke_gpu.draw_pass_1 = smoke_mesh
+	add_child(_smoke_gpu)
+
+	# 2. Fast Material Splinter Micro-Chips (lit matte cubes)
+	_shard_gpu = GPUParticles3D.new()
+	_shard_gpu.name = "VoxelSplinterChips"
+	_shard_gpu.amount = 768
+	_shard_gpu.lifetime = 0.68
+	_shard_gpu.emitting = false
+	_shard_gpu.one_shot = false
+	_shard_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_shard_gpu.visibility_aabb = arena_aabb
+
+	var shard_proc := ParticleProcessMaterial.new()
+	shard_proc.gravity = Vector3(0.0, -24.0, 0.0)
+	shard_proc.damping_min = 0.4
+	shard_proc.damping_max = 1.3
+	shard_proc.angular_velocity_min = -420.0
+	shard_proc.angular_velocity_max = 420.0
+	shard_proc.scale_min = 0.60
+	shard_proc.scale_max = 1.25
+	var shard_curve := Curve.new()
+	shard_curve.add_point(Vector2(0.0, 1.0))
+	shard_curve.add_point(Vector2(0.68, 0.86))
+	shard_curve.add_point(Vector2(1.0, 0.0))
+	var shard_curve_tex := CurveTexture.new()
+	shard_curve_tex.curve = shard_curve
+	shard_proc.scale_curve = shard_curve_tex
+	_shard_gpu.process_material = shard_proc
+
+	var shard_mesh := BoxMesh.new()
+	shard_mesh.size = Vector3(0.155, 0.155, 0.155)
+	var shard_mat := StandardMaterial3D.new()
+	shard_mat.vertex_color_use_as_albedo = true
+	shard_mat.roughness = 0.78
+	shard_mat.metallic = 0.08
+	shard_mesh.material = shard_mat
+	_shard_gpu.draw_pass_1 = shard_mesh
+	add_child(_shard_gpu)
+
+	# 3. Bright Flying HDR Voxel Embers & Sparks
+	_ember_gpu = GPUParticles3D.new()
+	_ember_gpu.name = "VoxelEmberParticles"
+	_ember_gpu.amount = 512
+	_ember_gpu.lifetime = 1.02
+	_ember_gpu.emitting = false
+	_ember_gpu.one_shot = false
+	_ember_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ember_gpu.visibility_aabb = arena_aabb
+
+	var ember_proc := ParticleProcessMaterial.new()
+	ember_proc.gravity = Vector3(0.0, -7.5, 0.0)
+	ember_proc.damping_min = 1.8
+	ember_proc.damping_max = 4.2
+	ember_proc.angular_velocity_min = -240.0
+	ember_proc.angular_velocity_max = 240.0
+	ember_proc.scale_min = 0.65
+	ember_proc.scale_max = 1.45
+	var ember_curve := Curve.new()
+	ember_curve.add_point(Vector2(0.0, 1.15))
+	ember_curve.add_point(Vector2(0.45, 0.85))
+	ember_curve.add_point(Vector2(1.0, 0.0))
+	var ember_curve_tex := CurveTexture.new()
+	ember_curve_tex.curve = ember_curve
+	ember_proc.scale_curve = ember_curve_tex
+	_ember_gpu.process_material = ember_proc
+
+	var ember_mesh := BoxMesh.new()
+	ember_mesh.size = Vector3(0.085, 0.085, 0.22)
+	var ember_mat := StandardMaterial3D.new()
+	ember_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ember_mat.vertex_color_use_as_albedo = true
+	ember_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	ember_mesh.material = ember_mat
+	_ember_gpu.draw_pass_1 = ember_mesh
+	add_child(_ember_gpu)
+
+	# 4. Voxel Fire Flame Tongues & Blinding Fireball Core Cubes
+	_fire_gpu = GPUParticles3D.new()
+	_fire_gpu.name = "VoxelFireFlames"
+	_fire_gpu.amount = 256
+	_fire_gpu.lifetime = 0.42
+	_fire_gpu.emitting = false
+	_fire_gpu.one_shot = false
+	_fire_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fire_gpu.visibility_aabb = arena_aabb
+
+	var fire_proc := ParticleProcessMaterial.new()
+	fire_proc.gravity = Vector3(0.0, 6.2, 0.0)
+	fire_proc.damping_min = 2.4
+	fire_proc.damping_max = 4.0
+	fire_proc.angular_velocity_min = -180.0
+	fire_proc.angular_velocity_max = 180.0
+	fire_proc.scale_min = 0.75
+	fire_proc.scale_max = 1.45
+	var fire_curve := Curve.new()
+	fire_curve.add_point(Vector2(0.0, 0.85))
+	fire_curve.add_point(Vector2(0.25, 1.35))
+	fire_curve.add_point(Vector2(1.0, 0.0))
+	var fire_curve_tex := CurveTexture.new()
+	fire_curve_tex.curve = fire_curve
+	fire_proc.scale_curve = fire_curve_tex
+
+	var fire_grad := Gradient.new()
+	fire_grad.offsets = PackedFloat32Array([0.0, 0.25, 0.65, 1.0])
+	fire_grad.colors = PackedColorArray([
+		Color(1.0, 0.96, 0.76, 1.0),
+		Color(1.0, 0.62, 0.14, 1.0),
+		Color(0.95, 0.22, 0.05, 1.0),
+		Color(0.28, 0.08, 0.04, 1.0),
+	])
+	var fire_grad_tex := GradientTexture1D.new()
+	fire_grad_tex.gradient = fire_grad
+	fire_proc.color_ramp = fire_grad_tex
+	_fire_gpu.process_material = fire_proc
+
+	var fire_mesh := BoxMesh.new()
+	fire_mesh.size = Vector3(0.30, 0.30, 0.30)
+	var fire_mat := StandardMaterial3D.new()
+	fire_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fire_mat.vertex_color_use_as_albedo = true
+	fire_mesh.material = fire_mat
+	_fire_gpu.draw_pass_1 = fire_mesh
+	add_child(_fire_gpu)
+
+
+func _setup_blast_lights() -> void:
+	_light_age.resize(MAX_BLAST_LIGHTS)
+	_light_inv_dur.resize(MAX_BLAST_LIGHTS)
+	_light_peak.resize(MAX_BLAST_LIGHTS)
+	_light_active.resize(MAX_BLAST_LIGHTS)
+	_light_active.fill(0)
+	_active_light_count = 0
+
+	for i: int in range(MAX_BLAST_LIGHTS):
+		var omni := OmniLight3D.new()
+		omni.name = "BlastOmniLight_%d" % i
+		omni.shadow_enabled = false
+		omni.omni_range = 10.0
+		omni.omni_attenuation = 1.55
+		omni.light_energy = 0.0
+		omni.visible = false
+		add_child(omni)
+		_blast_lights.append(omni)
+
+
+func _setup_lightning_arcs() -> void:
+	_arc_a.resize(MAX_ARC_SEGMENTS)
+	_arc_b.resize(MAX_ARC_SEGMENTS)
+	_arc_thick.resize(MAX_ARC_SEGMENTS)
+	_arc_age.resize(MAX_ARC_SEGMENTS)
+	_arc_inv_dur.resize(MAX_ARC_SEGMENTS)
+	_arc_color.resize(MAX_ARC_SEGMENTS)
+	_arc_active = 0
+
+	var seg_box := BoxMesh.new()
+	seg_box.size = Vector3(1.0, 1.0, 1.0)
+	var seg_mat := StandardMaterial3D.new()
+	seg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	seg_mat.vertex_color_use_as_albedo = true
+	seg_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	seg_box.material = seg_mat
+
+	_arc_mm = MultiMesh.new()
+	_arc_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_arc_mm.use_colors = true
+	_arc_mm.mesh = seg_box
+	_arc_mm.instance_count = MAX_ARC_SEGMENTS
+	_arc_mm.visible_instance_count = 0
+
+	_arc_inst = MultiMeshInstance3D.new()
+	_arc_inst.name = "ChainLightningArcs"
+	_arc_inst.multimesh = _arc_mm
+	_arc_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_arc_inst.custom_aabb = AABB(Vector3(-26.0, -2.0, -58.0), Vector3(52.0, 34.0, 78.0))
+	add_child(_arc_inst)
+
+
+func _setup_flash_cores() -> void:
+	_flash_pos.resize(MAX_FLASH_CORES)
+	_flash_max_sc.resize(MAX_FLASH_CORES)
+	_flash_age.resize(MAX_FLASH_CORES)
+	_flash_inv_dur.resize(MAX_FLASH_CORES)
+	_flash_color.resize(MAX_FLASH_CORES)
+	_flash_active = 0
+
+	var core_box := BoxMesh.new()
+	core_box.size = Vector3.ONE
+	var core_mat := StandardMaterial3D.new()
+	core_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	core_mat.vertex_color_use_as_albedo = true
+	core_box.material = core_mat
+
+	_flash_mm = MultiMesh.new()
+	_flash_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_flash_mm.use_colors = true
+	_flash_mm.mesh = core_box
+	_flash_mm.instance_count = MAX_FLASH_CORES
+	_flash_mm.visible_instance_count = 0
+
+	_flash_inst = MultiMeshInstance3D.new()
+	_flash_inst.name = "BlastFlashCores"
+	_flash_inst.multimesh = _flash_mm
+	_flash_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_flash_inst.custom_aabb = AABB(Vector3(-26.0, -2.0, -58.0), Vector3(52.0, 34.0, 78.0))
+	add_child(_flash_inst)
+
+
+func _setup_shockwaves() -> void:
+	_ring_age.resize(MAX_SHOCKWAVES)
+	_ring_inv_dur.resize(MAX_SHOCKWAVES)
+	_ring_max_radius.resize(MAX_SHOCKWAVES)
+	_ring_active.resize(MAX_SHOCKWAVES)
+	_ring_active.fill(0)
+	_active_ring_count = 0
+
+	# Crisp 8-sided voxelized octagonal ring (zero smooth arcade tori!)
+	var oct_ring := TorusMesh.new()
+	oct_ring.inner_radius = 0.85
+	oct_ring.outer_radius = 1.0
+	oct_ring.rings = 8
+	oct_ring.ring_segments = 4
+
+	for i: int in range(MAX_SHOCKWAVES):
+		_ring_age[i] = 1.0
+		_ring_inv_dur[i] = 1.0 / 0.34
+		_ring_max_radius[i] = 2.0
+
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.albedo_color = Color(1.0, 0.85, 0.35, 0.0)
+
+		var mi := MeshInstance3D.new()
+		mi.name = "VoxelShockRing_%d" % i
+		mi.mesh = oct_ring
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visible = false
+		add_child(mi)
+
+		_rings.append(mi)
+		_ring_mats.append(mat)
+
+
+func _setup_orbital_beams() -> void:
+	_beam_age.resize(MAX_ORBITAL_BEAMS)
+	_beam_inv_dur.resize(MAX_ORBITAL_BEAMS)
+	_beam_active.resize(MAX_ORBITAL_BEAMS)
+	_beam_active.fill(0)
+	_active_beam_count = 0
+
+	var col_box := BoxMesh.new()
+	col_box.size = Vector3(1.0, 56.0, 1.0)
+	for i: int in range(MAX_ORBITAL_BEAMS):
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.albedo_color = Color(1.0, 0.88, 0.35, 0.0)
+
+		var mi := MeshInstance3D.new()
+		mi.name = "OrbitalBeam_%d" % i
+		mi.mesh = col_box
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visible = false
+		add_child(mi)
+		_beams.append(mi)
+		_beam_mats.append(mat)
+
+
+func warm_up() -> void:
+	_ensure_initialized()
+	var offscreen := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.01), Vector3(0.0, -45.0, 8.0))
+	_smoke_gpu.emit_particle(offscreen, Vector3.UP, Color(0.2, 0.2, 0.2), Color.BLACK, EMIT_FLAGS)
+	_shard_gpu.emit_particle(offscreen, Vector3.UP, Color.WHITE, Color.BLACK, EMIT_FLAGS)
+	_ember_gpu.emit_particle(offscreen, Vector3.UP, Color(1.0, 0.7, 0.2), Color.BLACK, EMIT_FLAGS)
+	_fire_gpu.emit_particle(offscreen, Vector3.UP, Color(1.0, 0.6, 0.1), Color.BLACK, EMIT_FLAGS)
+
+
+func clear_all() -> void:
+	_ensure_initialized()
+	_arc_active = 0
+	_arc_mm.visible_instance_count = 0
+	_flash_active = 0
+	_flash_mm.visible_instance_count = 0
+	if _active_light_count > 0:
+		for i: int in range(MAX_BLAST_LIGHTS):
+			if _light_active[i] != 0:
+				_light_active[i] = 0
+				_blast_lights[i].visible = false
+				_blast_lights[i].light_energy = 0.0
+		_active_light_count = 0
+	if _active_ring_count > 0:
+		for i: int in range(MAX_SHOCKWAVES):
+			if _ring_active[i] != 0:
+				_ring_active[i] = 0
+				_rings[i].visible = false
+		_active_ring_count = 0
+	if _active_beam_count > 0:
+		for i: int in range(MAX_ORBITAL_BEAMS):
+			if _beam_active[i] != 0:
+				_beam_active[i] = 0
+				_beams[i].visible = false
+		_active_beam_count = 0
+
+
+func spawn_brick_hit(pos: Vector3, color: Color) -> void:
+	_ensure_initialized()
+	var bright := Color(
+		minf(color.r * 1.4 + 0.35, 1.0),
+		minf(color.g * 1.4 + 0.35, 1.0),
+		minf(color.b * 1.4 + 0.35, 1.0),
+		1.0
+	)
+	_emit_embers(pos, bright, _scaled_count(7), 5.5, 13.0)
+	_emit_shards(pos, color, _scaled_count(5), 4.0, 10.5)
+	_spawn_rubble_delegated(pos, color, 2, 7.0, 0.35, false)
+
+
+func spawn_brick_break(pos: Vector3, color: Color, kind: int) -> void:
+	_ensure_initialized()
+	var is_core: bool = (kind == VoxelTypes.BrickKind.CORE)
+	var is_explosive: bool = (kind == VoxelTypes.BrickKind.EXPLOSIVE)
+
+	var shard_count: int = _scaled_count(22 if is_core else 8)
+	var ember_count: int = _scaled_count(28 if is_core else 6)
+	_emit_shards(pos, color, shard_count, 7.0 if is_core else 5.5, 17.0 if is_core else 13.5)
+
+	var ember_col: Color = Color(1.0, 0.45, 1.0, 1.0) if is_core else color.lightened(0.45)
+	if is_explosive:
+		ember_col = Color(1.0, 0.72, 0.22, 1.0)
+	_emit_embers(pos, ember_col, ember_count, 7.5 if is_core else 6.0, 18.5 if is_core else 14.5)
+	_spawn_rubble_delegated(pos, color, 8 if is_core else 3, 12.0 if is_core else 8.5, 0.45, is_explosive)
+
+	# Small crisp dust cube on standard masonry/wood breaks
+	if not is_core and _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, color.lerp(Color(0.55, 0.52, 0.48), 0.65), 1, 1.2, 3.2, 0.62)
+
+	if is_core:
+		# Unmistakable Core shatter burst + bright magenta/cyan transient light + octagonal shockwave
+		spawn_blast_light(pos, Color(1.0, 0.36, 0.96), 18.0, 8.2, 0.25)
+		_spawn_flash_core(pos, 2.8, 0.14, Color(1.0, 0.75, 1.0))
+		_spawn_shockwave(pos, Vector3.BACK, 5.8, 0.44, Color(1.0, 0.32, 0.94, 1.0))
+		_spawn_shockwave(pos, Vector3.UP, 4.8, 0.38, Color(0.35, 0.98, 1.0, 0.92))
+
+
+func spawn_explosion(pos: Vector3, radius: float, element: int = VoxelTypes.Element.NONE) -> void:
+	_ensure_initialized()
+	var r: float = clampf(radius, 1.8, 9.5)
+
+	# 1. Blinding core flash + transient OmniLight3D illuminating nearby voxel crevices for 230ms!
+	var light_col := Color(1.0, 0.62, 0.20)
+	var flash_col := Color(2.4, 1.55, 0.55)
+	var smoke_base := Color(0.22, 0.21, 0.22)
+	if element == VoxelTypes.Element.FROST:
+		light_col = Color(0.42, 0.94, 1.0)
+		flash_col = Color(1.4, 2.2, 2.6)
+		smoke_base = Color(0.76, 0.90, 0.96)
+	elif element == VoxelTypes.Element.LIGHTNING:
+		light_col = Color(0.78, 0.42, 1.0)
+		flash_col = Color(1.9, 1.3, 2.8)
+		smoke_base = Color(0.36, 0.32, 0.46)
+
+	spawn_blast_light(pos, light_col, r * 4.8, 9.4, 0.24)
+	_spawn_flash_core(pos, r * 0.92, 0.13, flash_col)
+
+	# 2. Billowing opaque voxel cube smoke plume
+	if _can_spawn_smoke(pos):
+		var smoke_n: int = _scaled_count(clampi(int(r * 7.5), 14, 34))
+		_emit_smoke_cubes(pos, smoke_base, smoke_n, 2.4, 5.5 + r * 1.1, clampf(0.85 + r * 0.14, 0.85, 1.55))
+
+	# 3. Inner cubic fireball flames + glowing flying embers + jagged chips
+	var fire_n: int = _scaled_count(clampi(int(r * 5.0), 10, 22))
+	_emit_fire_cubes(pos, light_col, fire_n, 3.0, 8.5 + r * 1.3, 1.25)
+	_emit_embers(pos, Color(1.0, 0.82, 0.28), _scaled_count(32), 9.0, 22.0)
+	_emit_shards(pos, Color(0.22, 0.18, 0.16), _scaled_count(22), 8.0, 19.5)
+
+	# 4. Wake settled rubble & spray fresh charred chunks via VoxelRubbleSim
+	_spawn_rubble_delegated(pos, Color(0.24, 0.20, 0.18), 14, 15.0 + r * 1.6, r * 0.55, true)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, r * 1.5, 13.5 + r)
+
+
+func spawn_collapse_dust(pos: Vector3, count: int, spread_x: float, color: Color = Color(0.60, 0.56, 0.50)) -> void:
+	_ensure_initialized()
+	if not _can_spawn_smoke(pos):
+		return
+	var puffs: int = _scaled_count(clampi(int(sqrt(float(maxi(1, count))) * 2.2), 4, 18))
+	for _i: int in range(puffs):
+		var off := Vector3(
+			_rng.randf_range(-spread_x * 0.5, spread_x * 0.5),
+			_rng.randf_range(-0.3, 0.6),
+			_rng.randf_range(-0.8, 0.8)
+		)
+		var p: Vector3 = pos + off
+		if not _can_spawn_smoke(p):
+			continue
+		var dir := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(0.2, 0.9), _rng.randf_range(-0.8, 0.5)).normalized()
+		var vel: Vector3 = dir * _rng.randf_range(1.5, 4.8)
+		var sc: float = _rng.randf_range(0.85, 1.45)
+		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, color, Color.BLACK, EMIT_FLAGS)
+
+
+func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelTypes.Element.NONE) -> void:
+	_ensure_initialized()
+	var is_sweet: bool = (grade == VoxelTypes.HitGrade.SWEET_SPOT)
+	var col := Color(0.32, 0.94, 1.0, 1.0)
+	var embers: int = 10
+	var ring_r: float = 0.0
+	if meteor:
+		col = Color(1.0, 0.68, 0.14, 1.0)
+		embers = 28
+		ring_r = 2.8
+	elif is_sweet:
+		col = Color(1.0, 0.88, 0.24, 1.0)
+		embers = 22
+		ring_r = 2.2
+	elif element == VoxelTypes.Element.FIRE:
+		col = Color(1.0, 0.45, 0.10, 1.0)
+	elif element == VoxelTypes.Element.FROST:
+		col = Color(0.48, 0.96, 1.0, 1.0)
+	elif element == VoxelTypes.Element.LIGHTNING:
+		col = Color(0.78, 0.42, 1.0, 1.0)
+	elif grade == VoxelTypes.HitGrade.BUNT:
+		col = Color(0.55, 0.88, 1.0, 1.0)
+		embers = 6
+
+	_emit_embers(pos, col, _scaled_count(embers), 6.0, 16.5)
+	if ring_r > 0.1:
+		_spawn_shockwave(pos, Vector3.BACK, ring_r, 0.24, col)
+		spawn_blast_light(pos, col, 7.5, 4.2 if meteor else 2.8, 0.14)
+
+
+func spawn_wall_bounce(pos: Vector3, normal: Vector3) -> void:
+	_ensure_initialized()
+	var col := Color(0.95, 0.92, 0.82, 1.0)
+	var xform := Transform3D(Basis.IDENTITY, pos)
+	for _i: int in range(_scaled_count(6)):
+		var spread := Vector3(
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(-1.0, 1.0)
+		).normalized()
+		var dir: Vector3 = (normal * 1.2 + spread * 0.8).normalized()
+		_ember_gpu.emit_particle(xform, dir * _rng.randf_range(3.5, 9.5), col, Color.BLACK, EMIT_FLAGS)
+
+
+func spawn_boot_dust(pos: Vector3, move_dir: Vector3, count: int = 5, is_dash: bool = false) -> void:
+	_ensure_initialized()
+	var dust_col := Color(0.68, 0.62, 0.52, 1.0)
+	var n: int = _scaled_count(count)
+	for _i: int in range(n):
+		var back_dir: Vector3 = -move_dir if move_dir.length_squared() > 0.01 else Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0))
+		var vel := Vector3(
+			back_dir.x * _rng.randf_range(1.2, 4.2) + _rng.randf_range(-1.2, 1.2),
+			_rng.randf_range(1.2, 3.8 if is_dash else 2.4),
+			back_dir.z * _rng.randf_range(1.2, 4.2) + _rng.randf_range(-1.2, 1.2)
+		)
+		var sc: float = _rng.randf_range(0.55, 0.95)
+		var p: Vector3 = pos + Vector3(_rng.randf_range(-0.18, 0.18), 0.08, _rng.randf_range(-0.18, 0.18))
+		_shard_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, dust_col, Color.BLACK, EMIT_FLAGS)
+	if is_dash:
+		_emit_embers(pos + Vector3(0.0, 0.25, 0.0), Color(0.45, 0.94, 1.0), _scaled_count(5), 2.5, 6.5)
+
+
+func spawn_burn_flame(pos: Vector3) -> void:
+	_ensure_initialized()
+	var vel := Vector3(_rng.randf_range(-0.6, 0.6), _rng.randf_range(1.8, 3.6), _rng.randf_range(-0.6, 0.6))
+	var sc: float = _rng.randf_range(0.55, 1.05)
+	_fire_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), pos + Vector3(0.0, 0.12, 0.0)), vel, Color(1.0, 0.72, 0.22), Color.BLACK, EMIT_FLAGS)
+
+
+func spawn_element_fx(element: int, action: String, pos: Vector3, intensity: float = 1.0) -> void:
+	_ensure_initialized()
+	match element:
+		VoxelTypes.Element.FIRE:
+			_emit_fire_cubes(pos, Color(1.0, 0.56, 0.12), _scaled_count(int(7.0 * intensity)), 2.0, 6.5, 0.95)
+			_emit_embers(pos, Color(1.0, 0.68, 0.18), _scaled_count(int(9.0 * intensity)), 4.5, 11.5)
+		VoxelTypes.Element.FROST:
+			_emit_shards(pos, Color(0.76, 0.97, 1.0), _scaled_count(int(12.0 * intensity)), 5.0, 13.5)
+			_emit_embers(pos, Color(0.52, 0.96, 1.0), _scaled_count(int(8.0 * intensity)), 4.0, 10.0)
+			if action == "freeze" or action == "quench":
+				spawn_blast_light(pos, Color(0.45, 0.95, 1.0), 8.0, 4.5 * intensity, 0.18)
+		VoxelTypes.Element.LIGHTNING:
+			_emit_embers(pos, Color(0.84, 0.56, 1.0), _scaled_count(int(12.0 * intensity)), 6.5, 15.0)
+			spawn_blast_light(pos, Color(0.78, 0.45, 1.0), 8.5, 4.8 * intensity, 0.16)
+
+
+func spawn_reaction_burst(reaction_name: String, pos: Vector3, radius: float = 2.6) -> void:
+	_ensure_initialized()
+	var rn: String = reaction_name.to_upper()
+	if rn.contains("THERMAL") or rn.contains("QUENCH"):
+		spawn_blast_light(pos, Color(0.58, 0.96, 1.0), radius * 4.0, 8.2, 0.24)
+		_spawn_flash_core(pos, radius * 0.7, 0.13, Color(1.2, 2.2, 2.5))
+		_emit_shards(pos, Color(0.78, 0.97, 1.0), _scaled_count(28), 8.5, 21.0)
+		_emit_embers(pos, Color(1.0, 0.62, 0.16), _scaled_count(24), 9.0, 20.0)
+		if _can_spawn_smoke(pos):
+			_emit_smoke_cubes(pos, Color(0.84, 0.92, 0.96), _scaled_count(14), 2.5, 6.5, 1.05)
+		_spawn_shockwave(pos, Vector3.BACK, radius * 1.45, 0.34, Color(0.55, 0.96, 1.0, 0.95))
+	elif rn.contains("OVERLOAD"):
+		spawn_explosion(pos, radius * 1.15, VoxelTypes.Element.LIGHTNING)
+		_spawn_shockwave(pos, Vector3.BACK, radius * 1.6, 0.34, Color(1.0, 0.55, 0.20, 0.95))
+	elif rn.contains("SUPERCONDUCT"):
+		spawn_blast_light(pos, Color(0.78, 0.48, 1.0), radius * 4.2, 8.4, 0.22)
+		_spawn_flash_core(pos, radius * 0.65, 0.12, Color(1.7, 1.2, 2.8))
+		_emit_shards(pos, Color(0.72, 0.92, 1.0), _scaled_count(22), 7.5, 18.0)
+		_emit_embers(pos, Color(0.84, 0.52, 1.0), _scaled_count(28), 9.0, 22.0)
+		_spawn_shockwave(pos, Vector3.UP, radius * 1.55, 0.32, Color(0.80, 0.48, 1.0, 0.95))
+	else:
+		spawn_explosion(pos, radius, VoxelTypes.Element.NONE)
+
+
+func spawn_lightning_arc(from_pos: Vector3, to_pos: Vector3, color: Color = Color(0.85, 0.58, 1.0)) -> void:
+	_ensure_initialized()
+	var diff: Vector3 = to_pos - from_pos
+	var dist: float = diff.length()
+	if dist < 0.05:
+		return
+
+	var segs: int = clampi(int(dist * 2.2), 4, 7)
+	var dir: Vector3 = diff / dist
+	var up_ref: Vector3 = Vector3.UP if absf(dir.y) < 0.92 else Vector3.RIGHT
+	var side_a: Vector3 = dir.cross(up_ref).normalized()
+	var side_b: Vector3 = dir.cross(side_a).normalized()
+	var jitter_amp: float = clampf(dist * 0.14, 0.12, 0.42)
+
+	var prev_pt: Vector3 = from_pos
+	for s: int in range(1, segs + 1):
+		var u: float = float(s) / float(segs)
+		var next_pt: Vector3 = from_pos.lerp(to_pos, u)
+		if s < segs:
+			next_pt += side_a * _rng.randf_range(-jitter_amp, jitter_amp)
+			next_pt += side_b * _rng.randf_range(-jitter_amp, jitter_amp)
+
+		var idx: int
+		if _arc_active < MAX_ARC_SEGMENTS:
+			idx = _arc_active
+			_arc_active += 1
+		else:
+			idx = _rng.randi_range(0, MAX_ARC_SEGMENTS - 1)
+
+		_arc_a[idx] = prev_pt
+		_arc_b[idx] = next_pt
+		_arc_thick[idx] = _rng.randf_range(0.065, 0.115)
+		_arc_age[idx] = 0.0
+		_arc_inv_dur[idx] = 1.0 / _rng.randf_range(0.14, 0.21)
+		var hdr_col := Color(color.r * 2.2, color.g * 2.0, color.b * 2.8, 1.0)
+		_arc_color[idx] = hdr_col
+		_arc_mm.set_instance_color(idx, hdr_col)
+		_write_arc_transform(idx, 1.0)
+		prev_pt = next_pt
+
+	_arc_mm.visible_instance_count = _arc_active
+
+
+func spawn_blast_light(pos: Vector3, color: Color, range_val: float, peak_energy: float, duration: float) -> void:
+	_ensure_initialized()
+	if _max_lights_allowed <= 0:
+		return
+	var idx: int = _light_cursor % _max_lights_allowed
+	_light_cursor = (_light_cursor + 1) % _max_lights_allowed
+
+	if _light_active[idx] == 0:
+		_light_active[idx] = 1
+		_active_light_count += 1
+
+	var omni: OmniLight3D = _blast_lights[idx]
+	omni.position = pos
+	omni.light_color = color
+	omni.omni_range = maxf(4.0, range_val)
+	omni.light_energy = peak_energy
+	omni.visible = true
+
+	_light_age[idx] = 0.0
+	_light_inv_dur[idx] = 1.0 / maxf(0.05, duration)
+	_light_peak[idx] = peak_energy
+
+
+func spawn_golden_burst(pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.86, 0.16, 1.0)
+	var bright_gold := Color(1.0, 0.96, 0.55, 1.0)
+	spawn_blast_light(pos, gold, 20.0, 9.5, 0.32)
+	_spawn_flash_core(pos, 3.2, 0.16, Color(2.6, 2.2, 0.6))
+	_emit_shards(pos, gold, _scaled_count(36), 8.5, 22.0)
+	_emit_embers(pos, bright_gold, _scaled_count(42), 9.0, 24.0)
+	_spawn_shockwave(pos, Vector3.UP, 7.5, 0.48, gold)
+	_spawn_shockwave(pos, Vector3.BACK, 6.2, 0.42, bright_gold)
+	_spawn_rubble_delegated(pos, gold, 16, 14.0, 1.2, true)
+
+
+func spawn_orbital_beam(pos: Vector3) -> void:
+	_ensure_initialized()
+	var idx: int = _beam_cursor
+	_beam_cursor = (_beam_cursor + 1) % MAX_ORBITAL_BEAMS
+	if _beam_active[idx] == 0:
+		_beam_active[idx] = 1
+		_active_beam_count += 1
+	var beam: MeshInstance3D = _beams[idx]
+	beam.position = Vector3(pos.x, pos.y + 27.0, pos.z)
+	beam.scale = Vector3(3.2, 1.0, 3.2)
+	beam.visible = true
+	_beam_mats[idx].albedo_color = Color(0.85, 0.96, 1.0, 0.95)
+	_beam_age[idx] = 0.0
+	_beam_inv_dur[idx] = 1.0 / 0.72
+
+	spawn_blast_light(pos + Vector3(0.0, 2.0, 0.0), Color(0.75, 0.95, 1.0), 32.0, 12.0, 0.38)
+	_spawn_flash_core(pos + Vector3(0.0, 1.0, 0.0), 5.5, 0.22, Color(1.8, 2.4, 2.8))
+	_spawn_shockwave(pos + Vector3(0.0, 0.4, 0.0), Vector3.UP, 12.5, 0.55, Color(0.45, 0.96, 1.0, 0.98))
+	_spawn_shockwave(pos + Vector3(0.0, 0.6, 0.0), Vector3.UP, 9.5, 0.42, Color(1.0, 0.86, 0.28, 0.95))
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.24, 0.26, 0.30), _scaled_count(28), 4.0, 11.5, 1.65)
+	_emit_embers(pos, Color(0.65, 0.96, 1.0), _scaled_count(44), 10.0, 26.0)
+	_emit_fire_cubes(pos, Color(1.0, 0.82, 0.28), _scaled_count(18), 4.5, 12.0, 1.55)
+
+
+func spawn_split_gate_flash(pos: Vector3, mult: int) -> void:
+	_ensure_initialized()
+	var col := Color(0.25, 0.95, 1.0, 1.0)
+	if mult >= 10:
+		col = Color(1.0, 0.25, 0.92, 1.0)
+	elif mult >= 5:
+		col = Color(1.0, 0.84, 0.16, 1.0)
+	elif mult >= 3:
+		col = Color(0.22, 0.96, 0.56, 1.0)
+	_emit_embers(pos, col, _scaled_count(14), 5.0, 14.0)
+	spawn_blast_light(pos, col, 9.5, 4.5, 0.15)
+	_spawn_shockwave(pos, Vector3.BACK, 2.8, 0.24, col)
+
+
+func spawn_team_hype_pulse(player_pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.86, 0.22, 1.0)
+	_spawn_shockwave(player_pos + Vector3(0.0, 0.22, 0.0), Vector3.UP, 7.2, 0.45, gold)
+	_emit_embers(player_pos + Vector3(0.0, 1.0, 0.0), gold, _scaled_count(18), 4.5, 11.5)
+
+
+func tick(dt: float) -> void:
+	_ensure_initialized()
+	if dt <= 0.0:
+		return
+	_time += dt
+
+	if _active_light_count > 0:
+		_tick_blast_lights(dt)
+	if _arc_active > 0:
+		_tick_lightning_arcs(dt)
+	if _flash_active > 0:
+		_tick_flash_cores(dt)
+	if _active_ring_count > 0:
+		_tick_shockwaves(dt)
+	if _active_beam_count > 0:
+		_tick_orbital_beams(dt)
+
+
+func _tick_orbital_beams(dt: float) -> void:
+	for i: int in range(MAX_ORBITAL_BEAMS):
+		if _beam_active[i] == 0:
+			continue
+		var age: float = _beam_age[i] + dt
+		_beam_age[i] = age
+		var t: float = age * _beam_inv_dur[i]
+		if t >= 1.0:
+			_beam_active[i] = 0
+			_active_beam_count -= 1
+			_beams[i].visible = false
+			continue
+		var inv_t: float = 1.0 - t
+		var width_sc: float = lerpf(4.4, 0.25, t * t) if t > 0.18 else lerpf(1.4, 4.4, t / 0.18)
+		_beams[i].scale = Vector3(width_sc, 1.0, width_sc)
+		_beams[i].rotation.y = age * 4.5
+		var c: Color = Color(1.0, 0.92, 0.55).lerp(Color(0.32, 0.94, 1.0), clampf(t * 1.4, 0.0, 1.0))
+		c.a = inv_t * 0.92
+		_beam_mats[i].albedo_color = c
+
+
+func _tick_blast_lights(dt: float) -> void:
+	for i: int in range(MAX_BLAST_LIGHTS):
+		if _light_active[i] == 0:
+			continue
+		var age: float = _light_age[i] + dt
+		_light_age[i] = age
+		var t: float = age * _light_inv_dur[i]
+		if t >= 1.0:
+			_light_active[i] = 0
+			_active_light_count -= 1
+			_blast_lights[i].light_energy = 0.0
+			_blast_lights[i].visible = false
+			continue
+		# Punchy initial 20% peak then rapid exponential crevice ember falloff
+		var inv_t: float = 1.0 - t
+		var falloff: float = 1.0 if t < 0.16 else (inv_t * inv_t * 1.35)
+		_blast_lights[i].light_energy = _light_peak[i] * clampf(falloff, 0.0, 1.0)
+
+
+func _tick_lightning_arcs(dt: float) -> void:
+	var i: int = 0
+	while i < _arc_active:
+		var age: float = _arc_age[i] + dt
+		var t: float = age * _arc_inv_dur[i]
+		if t >= 1.0:
+			var last: int = _arc_active - 1
+			_arc_active = last
+			if i != last:
+				_arc_a[i] = _arc_a[last]
+				_arc_b[i] = _arc_b[last]
+				_arc_thick[i] = _arc_thick[last]
+				_arc_age[i] = _arc_age[last]
+				_arc_inv_dur[i] = _arc_inv_dur[last]
+				var moved_c: Color = _arc_color[last]
+				_arc_color[i] = moved_c
+				_arc_mm.set_instance_color(i, moved_c)
+				_write_arc_transform(i, 1.0 - _arc_age[i] * _arc_inv_dur[i])
+			continue
+		_arc_age[i] = age
+		var flicker: float = (1.0 - t) * (0.72 + 0.45 * absf(sin(_time * 95.0 + float(i) * 1.7)))
+		_write_arc_transform(i, maxf(0.08, flicker))
+		i += 1
+	_arc_mm.visible_instance_count = _arc_active
+
+
+func _write_arc_transform(idx: int, thick_mult: float) -> void:
+	var a: Vector3 = _arc_a[idx]
+	var b: Vector3 = _arc_b[idx]
+	var delta: Vector3 = b - a
+	var length: float = maxf(0.02, delta.length())
+	var mid: Vector3 = (a + b) * 0.5
+	var dir: Vector3 = delta / length
+	var up_ref: Vector3 = Vector3.UP if absf(dir.y) < 0.96 else Vector3.RIGHT
+	var basis: Basis = Basis.looking_at(dir, up_ref)
+	var th: float = _arc_thick[idx] * thick_mult
+	_arc_mm.set_instance_transform(idx, Transform3D(basis.scaled(Vector3(th, th, length)), mid))
+
+
+func _spawn_flash_core(pos: Vector3, max_scale: float, duration: float, color: Color) -> void:
+	var idx: int
+	if _flash_active < MAX_FLASH_CORES:
+		idx = _flash_active
+		_flash_active += 1
+	else:
+		idx = 0
+	_flash_pos[idx] = pos
+	_flash_max_sc[idx] = maxf(0.5, max_scale)
+	_flash_age[idx] = 0.0
+	_flash_inv_dur[idx] = 1.0 / maxf(0.05, duration)
+	_flash_color[idx] = color
+	_flash_mm.set_instance_color(idx, color)
+	_flash_mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY * 0.35, pos))
+	_flash_mm.visible_instance_count = _flash_active
+
+
+func _tick_flash_cores(dt: float) -> void:
+	var i: int = 0
+	while i < _flash_active:
+		var age: float = _flash_age[i] + dt
+		var t: float = age * _flash_inv_dur[i]
+		if t >= 1.0:
+			var last: int = _flash_active - 1
+			_flash_active = last
+			if i != last:
+				_flash_pos[i] = _flash_pos[last]
+				_flash_max_sc[i] = _flash_max_sc[last]
+				_flash_age[i] = _flash_age[last]
+				_flash_inv_dur[i] = _flash_inv_dur[last]
+				var mc: Color = _flash_color[last]
+				_flash_color[i] = mc
+				_flash_mm.set_instance_color(i, mc)
+			continue
+		_flash_age[i] = age
+		# Rapidly pop open then snap shut into smoke
+		var sc_curve: float = sin(t * PI)
+		var sc: float = maxf(0.05, _flash_max_sc[i] * sc_curve)
+		var rot := Basis(Vector3.UP, age * 9.0) * Basis(Vector3.RIGHT, age * 6.5)
+		_flash_mm.set_instance_transform(i, Transform3D(rot * sc, _flash_pos[i]))
+		i += 1
+	_flash_mm.visible_instance_count = _flash_active
+
+
+func _tick_shockwaves(dt: float) -> void:
+	for i: int in range(MAX_SHOCKWAVES):
+		if _ring_active[i] == 0:
+			continue
+		var age: float = _ring_age[i] + dt
+		_ring_age[i] = age
+		var t: float = age * _ring_inv_dur[i]
+		if t >= 1.0:
+			_ring_active[i] = 0
+			_active_ring_count -= 1
+			_rings[i].visible = false
+			continue
+		var inv_t: float = 1.0 - t
+		var eased: float = 1.0 - inv_t * inv_t * inv_t
+		var rad: float = lerpf(0.28, _ring_max_radius[i], eased)
+		_rings[i].scale = Vector3(rad, 1.0, rad)
+		var c: Color = _ring_mats[i].albedo_color
+		c.a = inv_t * 0.88
+		_ring_mats[i].albedo_color = c
+
+
+func _spawn_shockwave(pos: Vector3, normal: Vector3, max_radius: float, duration: float, color: Color) -> void:
+	var idx: int = _ring_cursor
+	_ring_cursor = (_ring_cursor + 1) % MAX_SHOCKWAVES
+	if _ring_active[idx] == 0:
+		_ring_active[idx] = 1
+		_active_ring_count += 1
+
+	var ring: MeshInstance3D = _rings[idx]
+	ring.position = pos
+	var n: Vector3 = normal.normalized()
+	if absf(n.dot(Vector3.UP)) > 0.98:
+		ring.basis = Basis.IDENTITY
+	else:
+		ring.basis = Basis(Quaternion(Vector3.UP, n))
+	ring.scale = Vector3(0.28, 1.0, 0.28)
+	ring.visible = true
+
+	_ring_mats[idx].albedo_color = color
+	_ring_age[idx] = 0.0
+	_ring_inv_dur[idx] = 1.0 / maxf(0.02, duration)
+	_ring_max_radius[idx] = max_radius
+
+
+func _emit_smoke_cubes(pos: Vector3, base_col: Color, count: int, min_spd: float, max_spd: float, scale_mult: float) -> void:
+	for _i: int in range(count):
+		var off := Vector3(_rng.randf_range(-0.55, 0.55), _rng.randf_range(-0.3, 0.55), _rng.randf_range(-0.55, 0.45))
+		var p: Vector3 = pos + off
+		if not _can_spawn_smoke(p):
+			continue
+		var dir := Vector3(
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(0.15, 1.25),
+			_rng.randf_range(-1.0, 0.35)
+		).normalized()
+		var vel: Vector3 = dir * _rng.randf_range(min_spd, max_spd)
+		var sc: float = _rng.randf_range(0.65, 1.35) * scale_mult
+		var shade: float = _rng.randf_range(0.75, 1.20)
+		var c := Color(
+			clampf(base_col.r * shade, 0.04, 1.0),
+			clampf(base_col.g * shade, 0.04, 1.0),
+			clampf(base_col.b * shade, 0.04, 1.0),
+			1.0
+		)
+		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, c, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_fire_cubes(pos: Vector3, base_col: Color, count: int, min_spd: float, max_spd: float, scale_mult: float) -> void:
+	for _i: int in range(count):
+		var off := Vector3(_rng.randf_range(-0.35, 0.35), _rng.randf_range(-0.25, 0.35), _rng.randf_range(-0.35, 0.35))
+		var dir := Vector3(
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(-0.1, 1.2),
+			_rng.randf_range(-1.0, 1.0)
+		).normalized()
+		var vel: Vector3 = dir * _rng.randf_range(min_spd, max_spd)
+		var sc: float = _rng.randf_range(0.75, 1.45) * scale_mult
+		_fire_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), pos + off), vel, base_col, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_shards(pos: Vector3, color: Color, count: int, min_spd: float, max_spd: float) -> void:
+	for _i: int in range(count):
+		var dir := Vector3(
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(-0.15, 1.25),
+			_rng.randf_range(-0.85, 1.0)
+		).normalized()
+		var vel: Vector3 = dir * _rng.randf_range(min_spd, max_spd)
+		var sc: float = _rng.randf_range(0.60, 1.35)
+		_shard_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), pos), vel, color, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_embers(pos: Vector3, color: Color, count: int, min_spd: float, max_spd: float) -> void:
+	var xform := Transform3D(Basis.IDENTITY, pos)
+	for _i: int in range(count):
+		var dir := Vector3(
+			_rng.randf_range(-1.0, 1.0),
+			_rng.randf_range(-0.3, 1.25),
+			_rng.randf_range(-1.0, 1.0)
+		).normalized()
+		var vel: Vector3 = dir * _rng.randf_range(min_spd, max_spd)
+		_ember_gpu.emit_particle(xform, vel, color, Color.BLACK, EMIT_FLAGS)
+
+
+func _spawn_rubble_delegated(pos: Vector3, color: Color, count: int, power: float, radius: float, is_ember: bool) -> void:
+	if _rubble_sim != null:
+		_rubble_sim.spawn_burst(pos, color, _scaled_count(count), power, radius, is_ember)
+
+
+func _can_spawn_smoke(pos: Vector3) -> bool:
+	return pos.distance_squared_to(_player_guard_pos) >= SMOKE_PLAYER_EXCLUSION_SQ
+
+
+func _scaled_count(base: int) -> int:
+	return maxi(1, int(round(float(base) * _quality_scale)))

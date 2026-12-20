@@ -1,0 +1,429 @@
+class_name BalanceConfig
+extends RefCounted
+
+## Single centralized source of truth for game balance, grid/plot dimensions,
+## economy scaling curves, tempo presets, and physics reachability bounds.
+##
+## All values mirror the live runtime definitions across:
+##   - scripts/sim/types.gd
+##   - scripts/incremental/economy_catalog.gd
+##   - scripts/incremental/economy_state.gd
+##   - scripts/incremental/save_manager.gd
+##   - scripts/levels/diorama_kit.gd
+##   - scripts/sim/swept_physics.gd
+##   - scripts/sim/voxel_grid.gd
+
+# =============================================================================
+# 1. WORLD GRID & CHUNK DIMENSIONS
+# =============================================================================
+const GRID_W: int = 64
+const GRID_H: int = 40
+const GRID_D: int = 96
+const MAX_GRID_W: int = 96
+const MAX_GRID_H: int = 48
+const MAX_GRID_D: int = 128
+const GRID_VOXEL_SIZE: float = 0.46875
+const GRID_ORIGIN: Vector3 = Vector3(-15.0, 0.0, -48.0)
+const MAX_GRID_ORIGIN: Vector3 = Vector3(-22.5, 0.0, -63.0)
+const CHUNK_SIZE: int = 16
+const CHUNKS_X: int = 4
+const CHUNKS_Y: int = 3
+const CHUNKS_Z: int = 6
+const TOTAL_CHUNKS: int = 72
+const MAX_CHUNKS_X: int = 6
+const MAX_CHUNKS_Y: int = 3
+const MAX_CHUNKS_Z: int = 8
+const MAX_TOTAL_CHUNKS: int = 144
+
+const APRON_GROUND_Y: float = 0.9375
+const PLAYER_SPAWN_POS: Vector3 = Vector3(0.0, 0.9375, 3.0)
+const PLAYER_MAX_STEP_UP: float = 0.96
+const FORECOURT_Z: float = -12.0
+const STRIKE_Z: float = 0.0
+const BALL_RADIUS: float = 0.42
+const MAX_SIM_BALLS: int = 50
+const MAX_SPLIT_GATES: int = 4
+const CREW_UNIT_COUNT: int = 10
+
+# =============================================================================
+# 2. PLOT TIER SPECIFICATIONS (Tier 0 .. Tier 3+)
+# =============================================================================
+const PLOT_TIER_MIN: int = 0
+const PLOT_TIER_MAX: int = 3
+
+const PLOT_TIERS: Array[Dictionary] = [
+	{
+		"tier": 0,
+		"name": "Timber Mill & Stone Compound",
+		"grid_w": 64,
+		"grid_h": 32,
+		"grid_d": 80,
+		"active_min_cell": Vector3i(16, 0, 48),
+		"active_max_cell": Vector3i(80, 32, 128),
+		"origin": Vector3(-15.0, 0.0, -40.5),
+		"court_min": Vector3(-15.0, 0.0, -40.5),
+		"court_max": Vector3(15.0, 19.0, 10.0),
+		"half_w": 15.0,
+		"player_min_x": -13.8,
+		"player_max_x": 13.8,
+		"player_min_z": -11.5,
+		"player_max_z": 6.5,
+		"forecourt_z": -12.0,
+		"foul_z_cell": 61,
+		"scrap_mult": 1.0,
+		"unlock_cost": {},
+	},
+	{
+		"tier": 1,
+		"name": "Industrial Refinery Complex",
+		"grid_w": 80,
+		"grid_h": 48,
+		"grid_d": 96,
+		"active_min_cell": Vector3i(8, 0, 32),
+		"active_max_cell": Vector3i(88, 48, 128),
+		"origin": Vector3(-18.75, 0.0, -48.0),
+		"court_min": Vector3(-18.75, 0.0, -48.0),
+		"court_max": Vector3(18.75, 24.0, 10.5),
+		"half_w": 18.75,
+		"player_min_x": -16.2,
+		"player_max_x": 16.2,
+		"player_min_z": -12.0,
+		"player_max_z": 7.0,
+		"forecourt_z": -12.5,
+		"foul_z_cell": 76,
+		"scrap_mult": 2.5,
+		"unlock_cost": {"shards": 15.0, "scrap": 50_000.0},
+	},
+	{
+		"tier": 2,
+		"name": "Grand Citadel Stronghold",
+		"grid_w": 96,
+		"grid_h": 48,
+		"grid_d": 112,
+		"active_min_cell": Vector3i(0, 0, 16),
+		"active_max_cell": Vector3i(96, 48, 128),
+		"origin": Vector3(-22.5, 0.0, -55.5),
+		"court_min": Vector3(-22.5, 0.0, -55.5),
+		"court_max": Vector3(22.5, 25.0, 11.0),
+		"half_w": 22.5,
+		"player_min_x": -18.0,
+		"player_max_x": 18.0,
+		"player_min_z": -12.5,
+		"player_max_z": 7.5,
+		"forecourt_z": -13.0,
+		"foul_z_cell": 91,
+		"scrap_mult": 6.0,
+		"unlock_cost": {"shards": 60.0, "scrap": 1_500_000.0},
+	},
+	{
+		"tier": 3,
+		"name": "Colossal Voxel Megacomplex",
+		"grid_w": 96,
+		"grid_h": 48,
+		"grid_d": 128,
+		"active_min_cell": Vector3i(0, 0, 0),
+		"active_max_cell": Vector3i(96, 48, 128),
+		"origin": Vector3(-22.5, 0.0, -63.0),
+		"court_min": Vector3(-22.5, 0.0, -63.0),
+		"court_max": Vector3(22.5, 26.0, 11.5),
+		"half_w": 22.5,
+		"player_min_x": -18.5,
+		"player_max_x": 18.5,
+		"player_min_z": -13.0,
+		"player_max_z": 8.0,
+		"forecourt_z": -13.5,
+		"foul_z_cell": 106,
+		"scrap_mult": 18.0,
+		"unlock_cost": {"shards": 250.0, "scrap": 45_000_000.0},
+	},
+]
+
+# =============================================================================
+# 3. ASCENSION & DEMOLITION PERMIT CURVE
+# =============================================================================
+const ASCENSION_SCRAP_BASE: float = 100_000_000.0 # 100M lifetime Scrap for 1st Demolition Permit
+const ASCENSION_PERMIT_EXPONENT: float = 3.0
+const MAX_SAFE_PERMITS: float = 9.0e15
+const PERMIT_SOFTCAP_COUNT: int = 100
+const PERMIT_SOFTCAP_LOG_SCALE: float = 0.50
+const PERMIT_DIVIDEND_PER_LEVEL: float = 0.25
+const PERMIT_SCRAP_BONUS_PER_PERMIT: float = 0.10
+const PERMIT_DMG_BONUS_PER_PERMIT: float = 0.15
+const MILESTONE_STEPS: PackedInt32Array = [10, 25, 50, 100, 150, 200, 300, 500]
+
+# Currency progression milestones
+const ESSENCE_UNLOCK_STAGE: int = 2
+const POST_ASC_RELIC_MIN_STAGE: int = 4
+const STAGE_CLEAR_BASE_SHARDS: int = 3
+const STAGE_CLEAR_SHARDS_PER_STAGE: int = 2
+const STAGE_CLEAR_SHARDS_PER_TIER: int = 3
+const STAGE_FIRST_CLEAR_SHARD_MULT: int = 3
+const POST_ASC_FIRST_CLEAR_RELIC_MULT: int = 2
+
+# =============================================================================
+# 4. STAGE HP MULTIPLIER CURVE (300x Slower Siege Curve)
+# =============================================================================
+const STAGE_HP_CURVE: PackedFloat32Array = [2.0, 4.0, 9.0, 20.0, 45.0]
+const STAGE_HP_LATE_BASE: float = 2.2
+const STAGE_HP_LATE_MAX_EXP: int = 10
+const MATERIAL_TIER_HP_BASE: float = 1.6
+const MATERIAL_TIER_HP_MAX_EXP: int = 8
+const STRUCTURE_HP_CAP: int = 250
+const TERRAIN_HP_STAGE_STEP: float = 0.45
+const TERRAIN_HP_MULT_MAX: float = 5.0
+const TERRAIN_HP_CAP: int = 12
+
+# =============================================================================
+# 5. BASE MATERIAL SCRAP TABLE
+# =============================================================================
+const BASE_SCRAP_SOFT_STANDARD: float = 0.25 # Wood / Dirt standard voxels
+const BASE_SCRAP_DEFAULT: float = 0.25
+
+const BASE_SCRAP_BY_KIND: Dictionary = {
+	VoxelTypes.BrickKind.STANDARD: 0.5,
+	VoxelTypes.BrickKind.ARMORED: 1.5,
+	VoxelTypes.BrickKind.REINFORCED: 4.0,
+	VoxelTypes.BrickKind.REGEN: 4.0,
+	VoxelTypes.BrickKind.VAULT_GATE: 4.0,
+	VoxelTypes.BrickKind.INFUSER: 5.0,
+	VoxelTypes.BrickKind.PRISM: 5.0,
+	VoxelTypes.BrickKind.EXPLOSIVE: 8.0,
+	VoxelTypes.BrickKind.TURRET: 8.0,
+	VoxelTypes.BrickKind.MAGMA_SLAG: 8.0,
+	VoxelTypes.BrickKind.SHIELD_GEN: 8.0,
+	VoxelTypes.BrickKind.LOCK_NODE: 8.0,
+	VoxelTypes.BrickKind.CORE: 25.0,
+}
+
+# =============================================================================
+# 6. COLLAPSE, REACTION, FRENZY & RECYCLE MULTIPLIERS
+# =============================================================================
+const COLLAPSE_SCRAP_MULT_BASE: float = 2.0
+const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 0.5
+
+const REACTION_SCRAP_MULT_BASE: float = 2.5
+const REACTION_SCRAP_MULT_PER_THERMAL_LV: float = 0.75
+const REACTION_SCRAP_MULT_PER_LAB_LV: float = 0.25
+const REACTION_SCRAP_MULT_PER_SURGE_LV: float = 0.50
+
+const FRENZY_DEFAULT_DURATION_SEC: float = 30.0
+const FRENZY_MIN_DURATION_SEC: float = 4.0
+const FRENZY_MAX_CONCURRENT: int = 4
+const FRENZY_DEMOLITION_SCRAP_MULT: float = 7.0
+const FRENZY_BALL_STORM_BONUS_BALLS: int = 15
+const FRENZY_CRATER_JACKPOT_RADIUS_MULT: float = 1.85
+const FRENZY_CRATER_JACKPOT_SCRAP_MULT: float = 3.0
+const FRENZY_SLUGGER_FEVER_SWING_MULT: float = 50.0
+
+const RALLY_FEVER_MIN: float = 1.0
+const RALLY_FEVER_MAX: float = 10.0
+const RALLY_FEVER_IDLE_GRACE_SEC: float = 6.0
+const RALLY_FEVER_DECAY_PER_SEC: float = 0.25
+
+const RECYCLE_COOLDOWN_BASE_SEC: float = 1.5
+const RECYCLE_COOLDOWN_MIN_SEC: float = 0.12
+const RECYCLE_COOLDOWN_DECAY_PER_LV: float = 0.80
+
+# =============================================================================
+# 7. OFFLINE IDLE CAPS
+# =============================================================================
+const OFFLINE_MIN_PAYOUT_SEC: float = 30.0
+const OFFLINE_BASE_HOURS: float = 4.0
+const OFFLINE_HOURS_PER_FOREMAN_LV: float = 2.5
+const OFFLINE_MAX_HOURS: float = 24.0
+const OFFLINE_BASE_EFFICIENCY: float = 0.60
+const OFFLINE_EFFICIENCY_PER_FOREMAN_LV: float = 0.05
+const OFFLINE_MAX_EFFICIENCY: float = 1.0
+
+# =============================================================================
+# 8. TEMPO PRESETS (FAST / BALANCED / DELIBERATE)
+# =============================================================================
+const TEMPO_PRESETS: Dictionary = {
+	VoxelTypes.TempoPreset.FAST: {
+		"preset": VoxelTypes.TempoPreset.FAST,
+		"code": "A",
+		"label": "FAST ARCADE",
+		"outbound_base_speed": 30.0,
+		"outbound_max_speed": 42.0,
+		"return_speed_min": 17.5,
+		"return_speed_max": 24.0,
+		"return_gravity": 16.0,
+		"max_return_yaw_deg": 34.0,
+		"bunt_speed": 19.0,
+		"run_speed": 13.5,
+		"dash_speed": 27.0,
+		"sweet_spot_window": 0.055,
+		"good_window": 0.095,
+		"turret_fire_interval": 4.2,
+		"hazard_speed": 14.0,
+		"orb_speed": 8.5,
+	},
+	VoxelTypes.TempoPreset.BALANCED: {
+		"preset": VoxelTypes.TempoPreset.BALANCED,
+		"code": "B",
+		"label": "BALANCED",
+		"outbound_base_speed": 24.0,
+		"outbound_max_speed": 34.0,
+		"return_speed_min": 13.5,
+		"return_speed_max": 19.0,
+		"return_gravity": 13.0,
+		"max_return_yaw_deg": 31.0,
+		"bunt_speed": 16.5,
+		"run_speed": 12.8,
+		"dash_speed": 26.0,
+		"sweet_spot_window": 0.068,
+		"good_window": 0.115,
+		"turret_fire_interval": 5.2,
+		"hazard_speed": 11.5,
+		"orb_speed": 7.5,
+	},
+	VoxelTypes.TempoPreset.DELIBERATE: {
+		"preset": VoxelTypes.TempoPreset.DELIBERATE,
+		"code": "C",
+		"label": "DELIBERATE",
+		"outbound_base_speed": 20.0,
+		"outbound_max_speed": 28.0,
+		"return_speed_min": 10.5,
+		"return_speed_max": 15.5,
+		"return_gravity": 10.5,
+		"max_return_yaw_deg": 28.0,
+		"bunt_speed": 14.0,
+		"run_speed": 12.0,
+		"dash_speed": 24.5,
+		"sweet_spot_window": 0.082,
+		"good_window": 0.135,
+		"turret_fire_interval": 6.4,
+		"hazard_speed": 9.5,
+		"orb_speed": 6.5,
+	},
+}
+
+# =============================================================================
+# 9. PHYSICS REACH BOUNDS & DESTRUCTION CADENCE
+# =============================================================================
+const MAX_SUB_BOUNCES: int = 4
+const MIN_VZ_ANGLE_DEG: float = 15.0
+const SIN_MIN_VZ_ANGLE: float = 0.25881904510252074 # sin(deg_to_rad(15.0))
+const SURFACE_EPSILON: float = 0.001
+const LONG_SWEEP_CELL_THRESHOLD: int = 256
+
+const FORECOURT_HOP_MIN_VY: float = 5.5
+const FORECOURT_HOP_APEX_MIN: float = 2.35
+const FORECOURT_HOP_APEX_MAX: float = 3.25
+const RETURN_TARGET_Y_MIN: float = 1.55
+const RETURN_TARGET_Y_MAX: float = 2.95
+const RETURN_SPEED_MIN: float = 13.5
+const RETURN_SPEED_MAX: float = 19.0
+const MAX_BALL_SPEED: float = 42.0
+const BUMPER_SPEED_MULT: float = 1.25
+const BUMPER_RETURN_BOOST_MULT: float = 1.15
+const FROST_CRYO_BRAKE_MULT: float = 0.82
+const HUMAN_REACT_BUDGET: float = 0.22
+const MIN_RETURN_VZ: float = 4.0
+
+const AIM_YAW_MAX_DEG: float = 55.0
+const AIM_PITCH_MIN_DEG: float = -28.0
+const AIM_PITCH_MAX_DEG: float = 42.0
+
+const EXPLOSION_INITIAL_DELAY: float = 0.035
+const EXPLOSION_CHAIN_DELAY: float = 0.055
+const COLLAPSE_CHECK_INTERVAL: float = 0.080
+const MAX_CRATERS_PER_FRAME: int = 6
+const FALLING_BODY_VOXEL_THRESHOLD: int = 36
+
+# =============================================================================
+# HELPER FUNCTIONS
+# =============================================================================
+
+static func get_plot_tier(tier_idx: int) -> Dictionary:
+	return PLOT_TIERS[clampi(tier_idx, PLOT_TIER_MIN, PLOT_TIER_MAX)]
+
+
+static func get_plot_tier_scrap_mult(tier_idx: int) -> float:
+	return float(PLOT_TIERS[clampi(tier_idx, PLOT_TIER_MIN, PLOT_TIER_MAX)]["scrap_mult"])
+
+
+static func permit_scrap_bonus_mult(total_permits_earned: int) -> float:
+	var p: int = maxi(0, total_permits_earned)
+	if p <= PERMIT_SOFTCAP_COUNT:
+		return 1.0 + PERMIT_SCRAP_BONUS_PER_PERMIT * float(p)
+	return 1.0 + PERMIT_SCRAP_BONUS_PER_PERMIT * float(PERMIT_SOFTCAP_COUNT) + PERMIT_SOFTCAP_LOG_SCALE * log(1.0 + float(p - PERMIT_SOFTCAP_COUNT))
+
+
+## Lifetime Scrap required to reach the next Demolition Permit (total_permits_earned + 1).
+## Formula: max(ASCENSION_SCRAP_BASE, ((total_permits_earned + 1) / div_mult)^3 * ASCENSION_SCRAP_BASE).
+static func next_permit_scrap_threshold(
+	total_permits_earned: int,
+	permit_dividends_lv: int = 0
+) -> float:
+	var target_permits: float = float(maxi(0, total_permits_earned) + 1)
+	var div_mult: float = 1.0 + PERMIT_DIVIDEND_PER_LEVEL * float(maxi(0, permit_dividends_lv))
+	var ratio: float = target_permits / maxf(1.0, div_mult)
+	return maxf(ASCENSION_SCRAP_BASE, pow(ratio, ASCENSION_PERMIT_EXPONENT) * ASCENSION_SCRAP_BASE)
+
+
+static func calc_eligible_permits(
+	basis_scrap: float,
+	permit_dividends_lv: int = 0
+) -> int:
+	if is_nan(basis_scrap) or basis_scrap + 1e-6 < ASCENSION_SCRAP_BASE:
+		return 0
+	var div_mult: float = 1.0 + PERMIT_DIVIDEND_PER_LEVEL * float(maxi(0, permit_dividends_lv))
+	var raw_total: float = MAX_SAFE_PERMITS if is_inf(basis_scrap) else (pow(basis_scrap / ASCENSION_SCRAP_BASE, 1.0 / ASCENSION_PERMIT_EXPONENT) * div_mult + 1e-9)
+	return int(floor(clampf(raw_total, 0.0, MAX_SAFE_PERMITS)))
+
+
+static func remaining_scrap_for_next_permit(
+	lifetime_scrap: float,
+	total_permits_earned: int,
+	permit_dividends_lv: int = 0
+) -> float:
+	var threshold: float = next_permit_scrap_threshold(total_permits_earned, permit_dividends_lv)
+	return maxf(0.0, threshold - maxf(0.0, lifetime_scrap))
+
+
+static func stage_hp_multiplier(stage_num: int, material_tier: int = 1) -> float:
+	var s: int = maxi(0, stage_num)
+	var mt: int = maxi(1, material_tier)
+	var stage_mult: float
+	if s < STAGE_HP_CURVE.size():
+		stage_mult = STAGE_HP_CURVE[s]
+	else:
+		stage_mult = pow(STAGE_HP_LATE_BASE, float(mini(s, STAGE_HP_LATE_MAX_EXP)))
+	return stage_mult * pow(MATERIAL_TIER_HP_BASE, float(clampi(mt - 1, 0, MATERIAL_TIER_HP_MAX_EXP)))
+
+
+static func terrain_hp_multiplier(stage_num: int) -> float:
+	return clampf(1.0 + float(maxi(0, stage_num)) * TERRAIN_HP_STAGE_STEP, 1.0, TERRAIN_HP_MULT_MAX)
+
+
+static func base_scrap_for_kind(
+	kind: int,
+	audio_mat: int = VoxelTypes.AudioMaterial.STONE
+) -> float:
+	if kind == VoxelTypes.BrickKind.STANDARD:
+		if audio_mat == VoxelTypes.AudioMaterial.WOOD or audio_mat == VoxelTypes.AudioMaterial.DIRT:
+			return BASE_SCRAP_SOFT_STANDARD
+		return float(BASE_SCRAP_BY_KIND[VoxelTypes.BrickKind.STANDARD])
+	return float(BASE_SCRAP_BY_KIND.get(kind, BASE_SCRAP_DEFAULT))
+
+
+static func offline_cap_hours(foreman_lv: int) -> float:
+	return clampf(
+		OFFLINE_BASE_HOURS + OFFLINE_HOURS_PER_FOREMAN_LV * float(maxi(0, foreman_lv)),
+		OFFLINE_BASE_HOURS,
+		OFFLINE_MAX_HOURS
+	)
+
+
+static func offline_efficiency(foreman_lv: int) -> float:
+	return clampf(
+		OFFLINE_BASE_EFFICIENCY + OFFLINE_EFFICIENCY_PER_FOREMAN_LV * float(maxi(0, foreman_lv)),
+		OFFLINE_BASE_EFFICIENCY,
+		OFFLINE_MAX_EFFICIENCY
+	)
+
+
+static func get_tempo_preset(preset: int) -> Dictionary:
+	var clamped: int = clampi(preset, VoxelTypes.TempoPreset.FAST, VoxelTypes.TempoPreset.DELIBERATE)
+	return TEMPO_PRESETS[clamped]

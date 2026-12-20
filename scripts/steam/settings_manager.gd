@@ -1,0 +1,196 @@
+extends Node
+
+## Persistent PC / Steam Deck settings manager (user://settings.cfg).
+## Safely skips display/window mutations under headless mode and ensures the
+## SFX audio bus exists before audio controllers initialize.
+
+signal settings_changed(cfg: Dictionary)
+
+const SETTINGS_PATH := "user://settings.cfg"
+
+const FPS_CAP_OPTIONS: Array[int] = [0, 60, 120, 144]
+const LOOK_SENSITIVITY_MIN: float = 0.001
+const LOOK_SENSITIVITY_MAX: float = 0.008
+const LOOK_SENSITIVITY_DEFAULT: float = 0.0028
+const GAMEPAD_LOOK_SPEED_MIN: float = 0.8
+const GAMEPAD_LOOK_SPEED_MAX: float = 6.0
+const GAMEPAD_LOOK_SPEED_DEFAULT: float = 2.6
+const GAMEPLAY_TEMPO_DEFAULT: int = 1         # 0=Fast Arcade, 1=Balanced, 2=Deliberate
+
+var _is_headless: bool = false
+var _settings: Dictionary = {
+	"window_mode": 0,                         # 0=Windowed, 1=Borderless, 2=Fullscreen
+	"vsync": true,
+	"fps_cap": 0,                             # 0=Uncapped, 60, 120, 144
+	"bloom_enabled": true,
+	"ssao_enabled": true,
+	"shadow_quality": 2,                      # 0=Low, 1=Med, 2=High
+	"master_vol": 0.85,                       # 0.0..1.0
+	"sfx_vol": 0.85,                          # 0.0..1.0
+	"rumble_enabled": true,
+	"look_sensitivity": LOOK_SENSITIVITY_DEFAULT,
+	"gamepad_look_speed": GAMEPAD_LOOK_SPEED_DEFAULT,
+	"invert_y": false,
+	"gameplay_tempo": GAMEPLAY_TEMPO_DEFAULT, # 0=Fast Arcade, 1=Balanced, 2=Deliberate
+}
+
+
+func _ready() -> void:
+	_is_headless = (DisplayServer.get_name() == "headless")
+	ensure_sfx_bus()
+	_apply_platform_defaults()
+	load_settings()
+	apply_all_settings()
+
+
+func _apply_platform_defaults() -> void:
+	var on_deck := OS.has_environment("SteamDeck") and OS.get_environment("SteamDeck") != "0"
+	if on_deck:
+		_settings["window_mode"] = 1
+		_settings["shadow_quality"] = 1
+		_settings["ssao_enabled"] = false
+
+
+func ensure_sfx_bus() -> int:
+	var idx := AudioServer.get_bus_index("SFX")
+	if idx == -1:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, "SFX")
+		AudioServer.set_bus_send(idx, "Master")
+	return idx
+
+
+func get_settings() -> Dictionary:
+	return _settings.duplicate(true)
+
+
+func get_value(key: String, default_val: Variant = null) -> Variant:
+	return _settings.get(key, default_val)
+
+
+func set_setting(key: String, value: Variant, save_now: bool = true) -> void:
+	if not _settings.has(key):
+		return
+	var sanitized: Variant = _sanitize_value(key, value)
+	_settings[key] = sanitized
+	_apply_setting_key(key)
+	settings_changed.emit(get_settings())
+	if save_now:
+		save_settings()
+
+
+func apply_all_settings() -> void:
+	ensure_sfx_bus()
+	_apply_window_mode()
+	_apply_vsync()
+	Engine.max_fps = int(_settings.get("fps_cap", 0))
+	_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
+	_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
+	settings_changed.emit(get_settings())
+
+
+func _apply_setting_key(key: String) -> void:
+	match key:
+		"window_mode":
+			_apply_window_mode()
+		"vsync":
+			_apply_vsync()
+		"fps_cap":
+			Engine.max_fps = int(_settings.get("fps_cap", 0))
+		"master_vol":
+			_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
+		"sfx_vol":
+			ensure_sfx_bus()
+			_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
+		"look_sensitivity", "gamepad_look_speed", "invert_y", "rumble_enabled", "gameplay_tempo":
+			# Propagated immediately via settings_changed signal to MainController / SteamBridge
+			pass
+		_:
+			pass
+
+
+func _apply_window_mode() -> void:
+	if _is_headless:
+		return
+	var mode := int(_settings.get("window_mode", 0))
+	match mode:
+		1:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		2:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+		_:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+			DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+
+
+func _apply_vsync() -> void:
+	if _is_headless:
+		return
+	var vsync_on := bool(_settings.get("vsync", true))
+	DisplayServer.window_set_vsync_mode(
+		DisplayServer.VSYNC_ENABLED if vsync_on else DisplayServer.VSYNC_DISABLED
+	)
+
+
+func _apply_bus_volume(bus_name: String, linear_vol: float) -> void:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx < 0:
+		return
+	var clamped := clampf(linear_vol, 0.0, 1.0)
+	if clamped <= 0.001:
+		AudioServer.set_bus_mute(idx, true)
+	else:
+		AudioServer.set_bus_mute(idx, false)
+		AudioServer.set_bus_volume_db(idx, linear_to_db(clamped))
+
+
+func load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return
+
+	for key: String in _settings.keys():
+		var section := _section_for_key(key)
+		if cfg.has_section_key(section, key):
+			_settings[key] = _sanitize_value(key, cfg.get_value(section, key, _settings[key]))
+
+
+func save_settings() -> void:
+	var cfg := ConfigFile.new()
+	for key: String in _settings.keys():
+		cfg.set_value(_section_for_key(key), key, _settings[key])
+	cfg.save(SETTINGS_PATH)
+
+
+func _section_for_key(key: String) -> String:
+	match key:
+		"master_vol", "sfx_vol":
+			return "audio"
+		"rumble_enabled", "look_sensitivity", "gamepad_look_speed", "invert_y":
+			return "input"
+		"gameplay_tempo":
+			return "gameplay"
+		_:
+			return "video"
+
+
+func _sanitize_value(key: String, value: Variant) -> Variant:
+	match key:
+		"window_mode":
+			return clampi(int(value), 0, 2)
+		"vsync", "bloom_enabled", "ssao_enabled", "rumble_enabled", "invert_y":
+			return bool(value)
+		"fps_cap":
+			var cap := int(value)
+			return cap if cap in FPS_CAP_OPTIONS else 0
+		"shadow_quality", "gameplay_tempo":
+			return clampi(int(value), 0, 2)
+		"master_vol", "sfx_vol":
+			return clampf(float(value), 0.0, 1.0)
+		"look_sensitivity":
+			return clampf(float(value), LOOK_SENSITIVITY_MIN, LOOK_SENSITIVITY_MAX)
+		"gamepad_look_speed":
+			return clampf(float(value), GAMEPAD_LOOK_SPEED_MIN, GAMEPAD_LOOK_SPEED_MAX)
+		_:
+			return value

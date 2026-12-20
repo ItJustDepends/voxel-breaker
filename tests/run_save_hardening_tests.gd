@@ -1,0 +1,860 @@
+extends SceneTree
+
+## Automated Save Hardening & Fault-Injection Test Suite
+## Runs 100% isolated in user://_save_hardening_test_suite/ and cleans up every
+## temporary file & directory on exit so user://incremental_save.json is NEVER touched.
+##
+## Coverage:
+##  (a) Atomic save + SHA-256 integrity envelope + .bak1/.bak2/.bak3 rotation + full v2 ledger
+##  (b) SteamBridge.save_cloud_json() / load_cloud_json() NEVER touch local files when offline
+##  (c) Truncated / interrupted .tmp file leaves primary intact
+##  (d) Corrupted JSON primary (and missing primary) recover cleanly from .bak1
+##  (e) Tampered SHA-256 primary + bad .bak1 recover from .bak2 (and .bak3 deep fallback)
+##  (f) Strict schema rejection + NaN / Inf / negative currency & invalid level sanitization
+##  (g) Seamless v1 -> v2 schema migration
+##  (h) Independent Steam Cloud conflict resolution (local wins, cloud wins, corrupted cloud ignored)
+##      + signed offline progress cap & backward clock-skew guards.
+
+const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
+
+const TEST_DIR := "user://_save_hardening_test_suite"
+const TEST_SAVE_PATH := "user://_save_hardening_test_suite/incremental_save.json"
+const OFFLINE_PROBE_FILE := "_save_hardening_offline_probe_never_create.json"
+
+var _passed: int = 0
+var _failed: int = 0
+
+
+class MockSim extends RefCounted:
+	var economy: RefCounted = null
+	var stage_number: int = 1
+	var material_tier: int = 1
+	var high_score: int = 0
+
+	func _init() -> void:
+		economy = EconomyStateScript.new()
+
+
+func _assert(cond: bool, label: String) -> void:
+	if cond:
+		_passed += 1
+		print("[PASS] %s" % label)
+	else:
+		_failed += 1
+		printerr("[FAIL] %s" % label)
+
+
+func _initialize() -> void:
+	print("=== Save Hardening & Fault-Injection Test Suite ===")
+	call_deferred("_run_all")
+
+
+func _run_all() -> void:
+	# Snapshot real user://incremental_save.json metadata so we prove we NEVER touch it
+	var real_save_path: String = SaveManagerScript.LOCAL_SAVE_PATH
+	var real_existed_before: bool = FileAccess.file_exists(real_save_path)
+	var real_sha_before: String = _read_text(real_save_path).sha256_text() if real_existed_before else ""
+
+	# Isolate all SaveManager local I/O to our temp directory
+	_cleanup_test_dir()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEST_DIR))
+	SaveManagerScript.set_save_path_override(TEST_SAVE_PATH)
+
+	_test_a_atomic_save_and_backup_rotation()
+	_test_b_steam_bridge_offline_isolation()
+	_test_c_truncated_tmp_leaves_primary_intact()
+	_test_d_corrupted_json_primary_recovers_from_bak1()
+	_test_e_tampered_sha256_recovers_from_bak2_and_bak3()
+	_test_f_schema_validation_and_nan_inf_negative_sanitization()
+	_test_g_v1_to_v2_migration()
+	_test_h_cloud_conflict_resolution_and_offline_guards()
+
+	# Clean up all isolated files and restore SaveManager default path
+	SaveManagerScript.clear_save_path_override()
+	_cleanup_test_dir()
+	if FileAccess.file_exists("user://" + OFFLINE_PROBE_FILE):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://" + OFFLINE_PROBE_FILE))
+
+	# Prove real user://incremental_save.json was NEVER created or altered
+	var real_existed_after: bool = FileAccess.file_exists(real_save_path)
+	var real_sha_after: String = _read_text(real_save_path).sha256_text() if real_existed_after else ""
+	_assert(
+		real_existed_before == real_existed_after and real_sha_before == real_sha_after,
+		"Isolation: real user://incremental_save.json untouched & unpolluted"
+	)
+
+	print("=== Save Hardening Summary: %d passed, %d failed ===" % [_passed, _failed])
+	quit(0 if _failed == 0 else 1)
+
+
+# ==============================================================================
+# (a) Atomic Save + Integrity Envelope + SHA-256 + .bak1/.bak2/.bak3 Rotation
+# ==============================================================================
+func _test_a_atomic_save_and_backup_rotation() -> void:
+	_reset_isolated()
+
+	var scrap_seq: Array[float] = [1100.0, 2200.0, 3300.0, 4400.0, 5500.0]
+	for i: int in range(scrap_seq.size()):
+		var sim := MockSim.new()
+		sim.stage_number = i + 2
+		sim.material_tier = 1 + (i % 3)
+		sim.high_score = (i + 1) * 10000
+		sim.economy.scrap = scrap_seq[i]
+		sim.economy.run_scrap = scrap_seq[i]
+		sim.economy.lifetime_scrap = scrap_seq[i] * 10.0
+		sim.economy.ledger.grant_raw("shards", float(i + 5), "core_break")
+		sim.economy.ledger.grant_raw("essence", float((i + 1) * 12.5), "reaction")
+		sim.economy.ledger.grant_raw("permits", float(i + 1), "ascension")
+		sim.economy.ledger.grant_raw("relics", float(i), "stage_clear")
+		sim.economy.total_permits_earned = i + 1
+		sim.economy.total_ascensions = 1
+		sim.economy.highest_stage_cleared = i + 1
+		sim.economy.highest_post_asc_stage = i + 1
+		sim.economy.first_clear_stages[i + 1] = true
+		sim.economy.refinery_counts["ref_scrap_to_shards"] = i + 1
+		sim.economy.levels["crew_rookie_batter"] = i + 3
+		sim.economy.recompute_stats()
+
+		var ok: bool = SaveManagerScript.save_game(sim, null)
+		_assert(ok, "(a) Save #%d succeeds atomically" % (i + 1))
+		_assert(not FileAccess.file_exists(SaveManagerScript.get_tmp_path()), "(a) Save #%d leaves no orphan .tmp file" % (i + 1))
+
+		if i == 0:
+			_assert(not FileAccess.file_exists(SaveManagerScript.get_backup_path(1)), "(a) Save #1 creates no .bak1 yet")
+		elif i == 1:
+			_assert(FileAccess.file_exists(SaveManagerScript.get_backup_path(1)), "(a) Save #2 rotates S1 -> .bak1")
+			_assert(not FileAccess.file_exists(SaveManagerScript.get_backup_path(2)), "(a) Save #2 has no .bak2 yet")
+		elif i == 2:
+			_assert(FileAccess.file_exists(SaveManagerScript.get_backup_path(2)), "(a) Save #3 rotates S1 -> .bak2")
+		elif i == 3:
+			_assert(FileAccess.file_exists(SaveManagerScript.get_backup_path(3)), "(a) Save #4 rotates S1 -> .bak3")
+
+	# Verify exact envelope structure & SHA-256 checksum on primary
+	var primary_text: String = _read_text(TEST_SAVE_PATH)
+	var env_parser := JSON.new()
+	_assert(env_parser.parse(primary_text) == OK and env_parser.data is Dictionary, "(a) Primary save is valid JSON Dictionary")
+	var env: Dictionary = env_parser.data as Dictionary
+	_assert(
+		int(env.get("envelope_version", 0)) == 1
+		and env.has("sha256")
+		and str(env["sha256"]).length() == 64
+		and int(env.get("saved_at_unix", 0)) > 1000000
+		and env.get("payload", null) is Dictionary,
+		"(a) Envelope contains envelope_version=1, 64-hex sha256, saved_at_unix, payload"
+	)
+	var recomputed_sha: String = SaveManagerScript.compute_payload_sha256(env["payload"] as Dictionary)
+	_assert(recomputed_sha == str(env["sha256"]), "(a) Primary SHA-256 matches canonical payload digest")
+
+	# Verify exact backup rotation order after 5 saves: primary=5500, bak1=4400, bak2=3300, bak3=2200
+	var p_scrap: float = _read_saved_scrap(TEST_SAVE_PATH)
+	var b1_scrap: float = _read_saved_scrap(SaveManagerScript.get_backup_path(1))
+	var b2_scrap: float = _read_saved_scrap(SaveManagerScript.get_backup_path(2))
+	var b3_scrap: float = _read_saved_scrap(SaveManagerScript.get_backup_path(3))
+	_assert(
+		is_equal_approx(p_scrap, 5500.0)
+		and is_equal_approx(b1_scrap, 4400.0)
+		and is_equal_approx(b2_scrap, 3300.0)
+		and is_equal_approx(b3_scrap, 2200.0),
+		"(a) Rotation order exact after 5 saves (primary=%.0f, bak1=%.0f, bak2=%.0f, bak3=%.0f)"
+		% [p_scrap, b1_scrap, b2_scrap, b3_scrap]
+	)
+
+	# Verify full v2 CurrencyLedger + metadata round-trip
+	var sim_loaded := MockSim.new()
+	var res: Dictionary = SaveManagerScript.load_game(sim_loaded, null)
+	_assert(
+		bool(res.get("loaded", false))
+		and not bool(res.get("recovered_from_backup", true))
+		and int(res.get("backup_slot", -1)) == 0
+		and int(res.get("schema", 0)) == 2
+		and is_equal_approx(sim_loaded.economy.scrap, 5500.0)
+		and sim_loaded.economy.core_shards == 9
+		and is_equal_approx(sim_loaded.economy.essence, 62.5)
+		and sim_loaded.economy.demolition_permits == 5
+		and sim_loaded.economy.relics == 4
+		and sim_loaded.economy.get_level("crew_rookie_batter") == 7
+		and sim_loaded.economy.highest_stage_cleared == 5
+		and int(sim_loaded.economy.refinery_counts.get("ref_scrap_to_shards", 0)) == 5
+		and sim_loaded.stage_number == 6,
+		"(a) Full v2 5-currency CurrencyLedger & metadata round-trip exact"
+	)
+
+
+# ==============================================================================
+# (b) SteamBridge Offline Isolation (NEVER touches local files!)
+# ==============================================================================
+func _test_b_steam_bridge_offline_isolation() -> void:
+	_reset_isolated()
+	var sb: Node = SteamBridgeScript.new()
+	sb.steam_available = false
+
+	var probe_path: String = "user://" + OFFLINE_PROBE_FILE
+	if FileAccess.file_exists(probe_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(probe_path))
+
+	var saved_offline: bool = sb.call("save_cloud_json", OFFLINE_PROBE_FILE, '{"tamper":"should_never_write"}')
+	_assert(not saved_offline, "(b) Offline SteamBridge.save_cloud_json() returns false")
+	_assert(
+		not FileAccess.file_exists(probe_path),
+		"(b) Offline SteamBridge.save_cloud_json() NEVER creates local user:// file"
+	)
+
+	# Write a local file directly and prove load_cloud_json() does NOT fall back to reading local disk
+	_write_text(probe_path, '{"local_only":true}')
+	var loaded_offline: String = str(sb.call("load_cloud_json", OFFLINE_PROBE_FILE))
+	_assert(
+		loaded_offline.is_empty(),
+		"(b) Offline SteamBridge.load_cloud_json() returns empty and NEVER reads local disk"
+	)
+	var overwrite_attempt: bool = sb.call("save_cloud_json", OFFLINE_PROBE_FILE, "NON_ATOMIC_GARBAGE")
+	_assert(
+		not overwrite_attempt and _read_text(probe_path) == '{"local_only":true}',
+		"(b) Offline SteamBridge.save_cloud_json() NEVER overwrites existing local file"
+	)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(probe_path))
+
+	# Prove SaveManager.save_game(sim, offline_steam_bridge) keeps primary intact & signed
+	var sim := MockSim.new()
+	sim.economy.scrap = 8888.0
+	sim.economy.lifetime_scrap = 8888.0
+	var ok: bool = SaveManagerScript.save_game(sim, sb)
+	var verified: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	_assert(
+		ok and bool(verified.get("valid", false)) and bool(verified.get("enveloped", false)),
+		"(b) SaveManager.save_game(sim, offline SteamBridge) preserves atomic signed envelope"
+	)
+
+	# Prove test-only in-memory cloud store works without touching disk & sanitizes path traversal
+	var mock_cloud: Dictionary = {}
+	sb.call("set_test_cloud_store", mock_cloud)
+	var mock_ok: bool = sb.call("save_cloud_json", "../../" + OFFLINE_PROBE_FILE, '{"cloud":1}')
+	var mock_read: String = str(sb.call("load_cloud_json", OFFLINE_PROBE_FILE))
+	_assert(
+		mock_ok
+		and mock_read == '{"cloud":1}'
+		and mock_cloud.has(OFFLINE_PROBE_FILE)
+		and not FileAccess.file_exists(probe_path),
+		"(b) SteamBridge test cloud store stays 100% in-memory and sanitizes path traversal"
+	)
+	sb.call("clear_test_cloud_store")
+	sb.free()
+
+
+# ==============================================================================
+# (c) Truncated / Interrupted .tmp File Leaves Primary Intact
+# ==============================================================================
+func _test_c_truncated_tmp_leaves_primary_intact() -> void:
+	_reset_isolated()
+
+	var sim1 := MockSim.new()
+	sim1.stage_number = 3
+	sim1.economy.scrap = 42000.0
+	sim1.economy.lifetime_scrap = 90000.0
+	_assert(SaveManagerScript.save_game(sim1, null), "(c) Primary save S1 written cleanly")
+
+	# Simulate crashed mid-write truncated .tmp left behind on disk
+	var tmp_path: String = SaveManagerScript.get_tmp_path()
+	_write_text(tmp_path, '{"envelope_version":1,"sha256":"deadbeef","payload":{"schema":2,"econ')
+	_assert(FileAccess.file_exists(tmp_path), "(c) Fault injected: truncated .tmp exists beside primary")
+
+	var sim_reload := MockSim.new()
+	var res: Dictionary = SaveManagerScript.load_game(sim_reload, null)
+	_assert(
+		bool(res.get("loaded", false))
+		and not bool(res.get("recovered_from_backup", true))
+		and is_equal_approx(sim_reload.economy.scrap, 42000.0)
+		and sim_reload.stage_number == 3,
+		"(c) Truncated .tmp ignored; primary save loads intact"
+	)
+
+	# Subsequent save cleanly overwrites .tmp and promotes atomically
+	sim_reload.economy.scrap = 64000.0
+	sim_reload.economy.lifetime_scrap = 120000.0
+	_assert(SaveManagerScript.save_game(sim_reload, null), "(c) Next save recovers from stale .tmp cleanly")
+	_assert(not FileAccess.file_exists(tmp_path), "(c) Stale .tmp cleaned after atomic rename")
+	_assert(
+		is_equal_approx(_read_saved_scrap(TEST_SAVE_PATH), 64000.0)
+		and is_equal_approx(_read_saved_scrap(SaveManagerScript.get_backup_path(1)), 42000.0),
+		"(c) Primary promoted to 64000 and previous primary rotated to .bak1"
+	)
+
+
+# ==============================================================================
+# (d) Corrupted JSON Primary (and Missing Primary) Recovers Cleanly from .bak1
+# ==============================================================================
+func _test_d_corrupted_json_primary_recovers_from_bak1() -> void:
+	_reset_isolated()
+
+	var sim1 := MockSim.new()
+	sim1.stage_number = 2
+	sim1.economy.scrap = 15000.0
+	sim1.economy.lifetime_scrap = 25000.0
+	SaveManagerScript.save_game(sim1, null)
+
+	var sim2 := MockSim.new()
+	sim2.stage_number = 4
+	sim2.economy.scrap = 77000.0
+	sim2.economy.lifetime_scrap = 99000.0
+	SaveManagerScript.save_game(sim2, null)
+
+	# Fault 1: Truncated / invalid JSON primary
+	_write_text(TEST_SAVE_PATH, '{"envelope_version":1,"sha256":"abc","payload":{CORRUPT_TRUNCATED')
+	var sim_rec1 := MockSim.new()
+	var res1: Dictionary = SaveManagerScript.load_game(sim_rec1, null)
+	_assert(
+		bool(res1.get("loaded", false))
+		and bool(res1.get("recovered_from_backup", false))
+		and int(res1.get("backup_slot", 0)) == 1
+		and is_equal_approx(sim_rec1.economy.scrap, 15000.0)
+		and sim_rec1.stage_number == 2,
+		"(d) Corrupted JSON primary auto-recovers from .bak1 (slot=1, scrap=15000)"
+	)
+
+	# Verify saving while primary is corrupted does NOT poison .bak1 with corrupt primary
+	var sim3 := MockSim.new()
+	sim3.economy.scrap = 30000.0
+	sim3.economy.lifetime_scrap = 40000.0
+	_assert(SaveManagerScript.save_game(sim3, null), "(d) Saving over corrupted primary succeeds")
+	var bak1_check: Dictionary = SaveManagerScript.parse_and_verify(_read_text(SaveManagerScript.get_backup_path(1)), true)
+	_assert(
+		bool(bak1_check.get("valid", false))
+		and is_equal_approx(_read_saved_scrap(SaveManagerScript.get_backup_path(1)), 15000.0),
+		"(d) Corrupted primary never poisons .bak1 backup ring"
+	)
+
+	# Fault 2: Missing primary file recovers from .bak1
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(TEST_SAVE_PATH))
+	var sim_rec2 := MockSim.new()
+	var res2: Dictionary = SaveManagerScript.load_game(sim_rec2, null)
+	_assert(
+		bool(res2.get("loaded", false))
+		and bool(res2.get("recovered_from_backup", false))
+		and int(res2.get("backup_slot", 0)) == 1
+		and is_equal_approx(sim_rec2.economy.scrap, 15000.0),
+		"(d) Missing primary auto-recovers from .bak1 (slot=1)"
+	)
+
+
+# ==============================================================================
+# (e) Tampered SHA-256 Primary + Bad .bak1 Recovers from .bak2 (and .bak3)
+# ==============================================================================
+func _test_e_tampered_sha256_recovers_from_bak2_and_bak3() -> void:
+	_reset_isolated()
+
+	# Create 4 saves so primary=S4(4000), bak1=S3(3000), bak2=S2(2000), bak3=S1(1000)
+	for k: int in range(1, 5):
+		var s := MockSim.new()
+		s.stage_number = k
+		s.economy.scrap = float(k * 1000)
+		s.economy.lifetime_scrap = float(k * 1000)
+		SaveManagerScript.save_game(s, null)
+
+	# Tamper primary payload value WITHOUT updating SHA-256
+	var p_parser := JSON.new()
+	p_parser.parse(_read_text(TEST_SAVE_PATH))
+	var p_env: Dictionary = p_parser.data as Dictionary
+	var p_payload: Dictionary = p_env["payload"] as Dictionary
+	var p_econ: Dictionary = p_payload["economy"] as Dictionary
+	p_econ["scrap"] = 999999999.0
+	(p_econ["ledger"] as Dictionary)["scrap"]["current"] = 999999999.0
+	_write_text(TEST_SAVE_PATH, JSON.stringify(p_env, "", true))
+
+	var p_verify: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	_assert(
+		not bool(p_verify.get("valid", true)) and str(p_verify.get("reason", "")) == "sha256_mismatch",
+		"(e) Tampered primary payload rejected with reason=sha256_mismatch"
+	)
+
+	# Tamper .bak1 SHA-256 digest by flipping first hex char
+	var b1_path: String = SaveManagerScript.get_backup_path(1)
+	var b1_parser := JSON.new()
+	b1_parser.parse(_read_text(b1_path))
+	var b1_env: Dictionary = b1_parser.data as Dictionary
+	var orig_sha: String = str(b1_env["sha256"])
+	var bad_first: String = "0" if orig_sha.substr(0, 1) != "0" else "f"
+	b1_env["sha256"] = bad_first + orig_sha.substr(1)
+	_write_text(b1_path, JSON.stringify(b1_env, "", true))
+
+	var b1_verify: Dictionary = SaveManagerScript.parse_and_verify(_read_text(b1_path), false)
+	_assert(
+		not bool(b1_verify.get("valid", true)) and str(b1_verify.get("reason", "")) == "sha256_mismatch",
+		"(e) Tampered .bak1 SHA-256 rejected with reason=sha256_mismatch"
+	)
+
+	# Load should walk past primary and .bak1 and recover cleanly from .bak2 (S2 = 2000)
+	var sim_rec2 := MockSim.new()
+	var res2: Dictionary = SaveManagerScript.load_game(sim_rec2, null)
+	_assert(
+		bool(res2.get("loaded", false))
+		and bool(res2.get("recovered_from_backup", false))
+		and int(res2.get("backup_slot", 0)) == 2
+		and is_equal_approx(sim_rec2.economy.scrap, 2000.0)
+		and sim_rec2.stage_number == 2,
+		"(e) Tampered primary + bad .bak1 auto-recovers cleanly from .bak2 (slot=2, scrap=2000)"
+	)
+
+	# Also tamper .bak2 saved_at_unix -> should recover all the way from .bak3 (S1 = 1000)
+	var b2_path: String = SaveManagerScript.get_backup_path(2)
+	var b2_parser := JSON.new()
+	b2_parser.parse(_read_text(b2_path))
+	var b2_env: Dictionary = b2_parser.data as Dictionary
+	b2_env["saved_at_unix"] = int(b2_env["saved_at_unix"]) - 86400
+	_write_text(b2_path, JSON.stringify(b2_env, "", true))
+
+	var sim_rec3 := MockSim.new()
+	var res3: Dictionary = SaveManagerScript.load_game(sim_rec3, null)
+	_assert(
+		bool(res3.get("loaded", false))
+		and bool(res3.get("recovered_from_backup", false))
+		and int(res3.get("backup_slot", 0)) == 3
+		and is_equal_approx(sim_rec3.economy.scrap, 1000.0)
+		and sim_rec3.stage_number == 1,
+		"(e) Tampered .bak2 timestamp walks cleanly to .bak3 (slot=3, scrap=1000)"
+	)
+
+	# Corrupt .bak3 too -> graceful failure (loaded=false, no crash)
+	_write_text(SaveManagerScript.get_backup_path(3), "not json at all")
+	var sim_none := MockSim.new()
+	var res_none: Dictionary = SaveManagerScript.load_game(sim_none, null)
+	_assert(
+		not bool(res_none.get("loaded", true)) and int(res_none.get("backup_slot", -1)) == 0,
+		"(e) All slots corrupted returns loaded=false cleanly without crash"
+	)
+
+
+# ==============================================================================
+# (f) Strict Schema Validation & NaN / Inf / Negative Value Sanitization
+# ==============================================================================
+func _test_f_schema_validation_and_nan_inf_negative_sanitization() -> void:
+	_reset_isolated()
+
+	# Strict structural rejections
+	_assert(not bool(SaveManagerScript.parse_and_verify("[1,2,3]").get("valid", true)), "(f) Rejects JSON array root")
+	_assert(not bool(SaveManagerScript.parse_and_verify('"hello"').get("valid", true)), "(f) Rejects JSON string root")
+	_assert(not bool(SaveManagerScript.parse_and_verify('{"schema":2,"stage_number":3}').get("valid", true)), "(f) Rejects missing economy section")
+	_assert(not bool(SaveManagerScript.parse_and_verify('{"schema":2,"economy":"bad"}').get("valid", true)), "(f) Rejects non-dict economy section")
+	_assert(not bool(SaveManagerScript.parse_and_verify('{"schema":2,"economy":{}}').get("valid", true)), "(f) Rejects empty economy section")
+	_assert(not bool(SaveManagerScript.parse_and_verify('{"schema":99,"economy":{"scrap":10}}').get("valid", true)), "(f) Rejects unsupported schema version 99")
+	_assert(not bool(SaveManagerScript.parse_and_verify('{"schema":2,"economy":{"scrap":10,"levels":[1,2,3]}}').get("valid", true)), "(f) Rejects non-dict levels")
+
+	# Inject NaN / Inf / negative currencies, out-of-range plot tier, negative & over-cap levels
+	var now_i: int = int(Time.get_unix_time_from_system())
+	var toxic_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": -5,
+		"material_tier": 0,
+		"high_score": -999,
+		"economy": {
+			"version": 3,
+			"scrap": -5000.0,
+			"lifetime_scrap": "Inf",
+			"run_scrap": "NaN",
+			"core_shards": -12,
+			"demolition_permits": -3,
+			"total_permits_earned": -7,
+			"total_ascensions": -2,
+			"plot_tier_unlocked": 99,
+			"ema_scrap_per_sec": "-Inf",
+			"ledger": {
+				"scrap": {
+					"current": -5000.0,
+					"run_earned": "NaN",
+					"lifetime_earned": "Inf",
+					"peak_balance": "-Infinity",
+					"unlocked": false,
+					"ema_rate": "NaN",
+					"peak_rate": "Inf",
+					"source_breakdown": {"voxels": -100.0, "bad": "NaN", "good": 250.0},
+				},
+				"shards": {"current": -12, "lifetime_earned": -4, "unlocked": true},
+				"essence": {"current": "Infinity", "lifetime_earned": "NaN", "unlocked": true},
+				"permits": {"current": -3, "lifetime_earned": -3, "unlocked": false},
+				"relics": {"current": "NaN", "lifetime_earned": 2, "unlocked": true},
+			},
+			"levels": {
+				"crew_rookie_batter": -7,
+				"exp_plot_tier_1": 999,
+				"upg_ball_dmg": "NaN",
+				"crew_pitching_cannon": 3,
+			},
+		},
+	}
+
+	# Wrap in a valid signed envelope (using compute_payload_sha256 on raw toxic payload)
+	var raw_env: Dictionary = {
+		"envelope_version": 1,
+		"sha256": SaveManagerScript.compute_payload_sha256(toxic_payload),
+		"saved_at_unix": now_i,
+		"payload": SaveManagerScript._canonicalize_for_hash(toxic_payload),
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(raw_env, "", true))
+
+	var sim_san := MockSim.new()
+	var res: Dictionary = SaveManagerScript.load_game(sim_san, null)
+	_assert(bool(res.get("loaded", false)), "(f) Sanitized toxic payload loads safely without crash")
+	_assert(
+		not is_nan(sim_san.economy.scrap)
+		and not is_inf(sim_san.economy.scrap)
+		and is_equal_approx(sim_san.economy.scrap, 0.0)
+		and not is_nan(sim_san.economy.lifetime_scrap)
+		and not is_inf(sim_san.economy.lifetime_scrap)
+		and is_equal_approx(sim_san.economy.lifetime_scrap, 0.0)
+		and not is_nan(sim_san.economy.essence)
+		and not is_inf(sim_san.economy.essence)
+		and is_equal_approx(sim_san.economy.essence, 0.0)
+		and not is_nan(sim_san.economy.ema_scrap_per_sec)
+		and not is_inf(sim_san.economy.ema_scrap_per_sec)
+		and is_equal_approx(sim_san.economy.ema_scrap_per_sec, 0.0),
+		"(f) All NaN/Inf/negative floats clamped cleanly to 0.0"
+	)
+	_assert(
+		sim_san.economy.core_shards == 0
+		and sim_san.economy.demolition_permits == 0
+		and sim_san.economy.relics == 0
+		and sim_san.economy.total_ascensions == 0
+		and sim_san.economy.plot_tier_unlocked == 3
+		and sim_san.stage_number == 1
+		and sim_san.material_tier == 1
+		and sim_san.high_score == 0
+		and sim_san.economy.ledger.is_unlocked("scrap"),
+		"(f) Negative ints clamped >=0, stage/tier clamped >=1, plot_tier clamped <=3, scrap stays unlocked"
+	)
+	_assert(
+		sim_san.economy.get_level("crew_rookie_batter") == 0
+		and sim_san.economy.get_level("exp_plot_tier_1") == 1
+		and sim_san.economy.get_level("upg_ball_dmg") == 0
+		and sim_san.economy.get_level("crew_pitching_cannon") == 3,
+		"(f) Negative/NaN levels clamped to 0, over-cap exp_plot_tier_1 clamped to max_level=1, valid level=3 preserved"
+	)
+
+
+# ==============================================================================
+# (g) Seamless v1 -> v2 Schema Migration
+# ==============================================================================
+func _test_g_v1_to_v2_migration() -> void:
+	_reset_isolated()
+
+	var now_f: float = float(int(Time.get_unix_time_from_system()))
+	var legacy_v1: Dictionary = {
+		"schema": 1,
+		"saved_unix": now_f,
+		"stage_number": 4,
+		"material_tier": 2,
+		"high_score": 42500,
+		"economy": {
+			"version": 2,
+			"scrap": 75000.0,
+			"run_scrap": 75000.0,
+			"lifetime_scrap": 12000000.0,
+			"core_shards": 14,
+			"demolition_permits": 2,
+			"total_permits_earned": 3,
+			"total_ascensions": 1,
+			"plot_tier_unlocked": 1,
+			"farm_current_tier": false,
+			"auto_advance_enabled": true,
+			"ema_scrap_per_sec": 250.0,
+			"levels": {
+				"crew_rookie_batter": 5,
+				"exp_plot_tier_1": 1,
+			},
+		},
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(legacy_v1))
+
+	var sim_v2 := MockSim.new()
+	var res: Dictionary = SaveManagerScript.load_game(sim_v2, null)
+	_assert(
+		bool(res.get("loaded", false))
+		and int(res.get("schema", 0)) == 2
+		and bool(res.get("migrated_from_v1", false)),
+		"(g) Legacy un-enveloped v1 save loads & reports migrated_from_v1=true, schema=2"
+	)
+	_assert(
+		is_equal_approx(sim_v2.economy.scrap, 75000.0)
+		and is_equal_approx(sim_v2.economy.lifetime_scrap, 12000000.0)
+		and sim_v2.economy.core_shards == 14
+		and sim_v2.economy.demolition_permits == 2
+		and sim_v2.economy.total_permits_earned == 3
+		and sim_v2.economy.total_ascensions == 1
+		and sim_v2.economy.highest_stage_cleared == 3
+		and sim_v2.economy.ledger.is_unlocked("scrap")
+		and sim_v2.economy.ledger.is_unlocked("shards")
+		and sim_v2.economy.ledger.is_unlocked("essence")
+		and sim_v2.economy.ledger.is_unlocked("permits")
+		and sim_v2.economy.ledger.is_discovered("relics")
+		and sim_v2.economy.get_level("crew_rookie_batter") == 5
+		and sim_v2.economy.plot_tier_unlocked == 1
+		and sim_v2.stage_number == 4
+		and sim_v2.high_score == 42500,
+		"(g) v1 -> v2 migration populates full 5-currency ledger, unlocks, levels & stage accurately"
+	)
+
+	# Re-saving upgrades legacy file cleanly into a verified SHA-256 v2 envelope
+	_assert(SaveManagerScript.save_game(sim_v2, null), "(g) Re-saving migrated v1 upgrades to signed v2 envelope")
+	var post_verify: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	_assert(
+		bool(post_verify.get("valid", false))
+		and bool(post_verify.get("enveloped", false))
+		and not bool(post_verify.get("migrated_from_v1", true)),
+		"(g) Upgraded save on disk passes strict enveloped v2 SHA-256 verification"
+	)
+
+
+# ==============================================================================
+# (h) Explicit Cloud Conflict Resolution + Offline Progress & Clock-Skew Guards
+# ==============================================================================
+func _test_h_cloud_conflict_resolution_and_offline_guards() -> void:
+	_reset_isolated()
+	var sb: Node = SteamBridgeScript.new()
+	var mock_cloud: Dictionary = {}
+	sb.call("set_test_cloud_store", mock_cloud)
+
+	var base_ts: int = int(Time.get_unix_time_from_system())
+
+	# Case H1: Local ahead on total_ascensions (2 vs 1), even with lower scrap & older timestamp -> LOCAL wins
+	_write_signed_save(TEST_SAVE_PATH, 2, 500.0, 100.0, 3, base_ts - 500)
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(1, 999999999.0, 999.0, 9, base_ts)
+	var sim_h1 := MockSim.new()
+	var r1: Dictionary = SaveManagerScript.load_game(sim_h1, sb)
+	_assert(
+		bool(r1.get("loaded", false))
+		and str(r1.get("source", "")) == "local"
+		and bool(r1.get("conflict_resolved", false))
+		and sim_h1.economy.total_ascensions == 2,
+		"(h1) Conflict: local ahead on total_ascensions (2 > 1) beats cloud"
+	)
+
+	# Case H2: Cloud ahead on total_ascensions (3 vs 2) -> CLOUD wins
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(3, 100.0, 50.0, 5, base_ts - 900)
+	var sim_h2 := MockSim.new()
+	var r2: Dictionary = SaveManagerScript.load_game(sim_h2, sb)
+	_assert(
+		bool(r2.get("loaded", false))
+		and str(r2.get("source", "")) == "cloud"
+		and bool(r2.get("conflict_resolved", false))
+		and sim_h2.economy.total_ascensions == 3,
+		"(h2) Conflict: cloud ahead on total_ascensions (3 > 2) wins"
+	)
+
+	# Case H3: Same ascensions (1 == 1), Local ahead on lifetime_scrap (500K > 400K) -> LOCAL wins
+	_write_signed_save(TEST_SAVE_PATH, 1, 500000.0, 2000.0, 4, base_ts - 600)
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(1, 400000.0, 1000.0, 2, base_ts)
+	var sim_h3 := MockSim.new()
+	var r3: Dictionary = SaveManagerScript.load_game(sim_h3, sb)
+	_assert(
+		bool(r3.get("loaded", false))
+		and str(r3.get("source", "")) == "local"
+		and is_equal_approx(sim_h3.economy.lifetime_scrap, 500000.0),
+		"(h3) Conflict: same ascensions, local ahead on lifetime_scrap (500K > 400K) wins"
+	)
+
+	# Case H4: Same ascensions (1 == 1), Cloud ahead on lifetime_scrap (800K > 500K) -> CLOUD wins
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(1, 800000.0, 3000.0, 6, base_ts - 1000)
+	var sim_h4 := MockSim.new()
+	var r4: Dictionary = SaveManagerScript.load_game(sim_h4, sb)
+	_assert(
+		bool(r4.get("loaded", false))
+		and str(r4.get("source", "")) == "cloud"
+		and is_equal_approx(sim_h4.economy.lifetime_scrap, 800000.0),
+		"(h4) Conflict: same ascensions, cloud ahead on lifetime_scrap (800K > 500K) wins"
+	)
+
+	# Case H5: Tie on ascensions & lifetime_scrap, Cloud strictly newer saved_at_unix -> CLOUD wins
+	_write_signed_save(TEST_SAVE_PATH, 1, 500000.0, 1111.0, 4, base_ts - 200)
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(1, 500000.0, 2222.0, 5, base_ts)
+	var sim_h5 := MockSim.new()
+	var r5: Dictionary = SaveManagerScript.load_game(sim_h5, sb)
+	_assert(
+		bool(r5.get("loaded", false))
+		and str(r5.get("source", "")) == "cloud"
+		and is_equal_approx(sim_h5.economy.scrap, 2222.0),
+		"(h5) Conflict: tie on asc+lifetime, newer cloud saved_at_unix wins"
+	)
+
+	# Case H6: Exact tie on all 3 -> LOCAL wins (stale/identical cloud never overwrites local)
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(1, 500000.0, 3333.0, 6, base_ts - 200)
+	var sim_h6 := MockSim.new()
+	var r6: Dictionary = SaveManagerScript.load_game(sim_h6, sb)
+	_assert(
+		bool(r6.get("loaded", false))
+		and str(r6.get("source", "")) == "local"
+		and is_equal_approx(sim_h6.economy.scrap, 1111.0),
+		"(h6) Conflict: exact tie on asc+lifetime+ts favors local"
+	)
+
+	# Case H7: Corrupted / tampered / empty / un-enveloped Cloud ignored -> LOCAL wins
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = '{"envelope_version":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","saved_at_unix":999999999,"payload":{"schema":2,"economy":{"total_ascensions":99,"lifetime_scrap":9e20}}}'
+	var sim_h7a := MockSim.new()
+	var r7a: Dictionary = SaveManagerScript.load_game(sim_h7a, sb)
+	_assert(
+		bool(r7a.get("loaded", false))
+		and str(r7a.get("source", "")) == "local"
+		and not bool(r7a.get("conflict_resolved", true))
+		and sim_h7a.economy.total_ascensions == 1,
+		"(h7a) Tampered SHA-256 cloud blob ignored cleanly; local preserved"
+	)
+
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = '{"schema":2,"saved_unix":1700000000,"economy":{"total_ascensions":99,"scrap":9999,"lifetime_scrap":9e20}}'
+	var sim_h7b := MockSim.new()
+	var r7b: Dictionary = SaveManagerScript.load_game(sim_h7b, sb)
+	_assert(
+		bool(r7b.get("loaded", false))
+		and str(r7b.get("source", "")) == "local"
+		and not bool(r7b.get("conflict_resolved", true)),
+		"(h7b) Un-enveloped forged cloud blob rejected; local preserved"
+	)
+
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = "{TRUNCATED_CORRUPT_CLOUD"
+	var sim_h7c := MockSim.new()
+	var r7c: Dictionary = SaveManagerScript.load_game(sim_h7c, sb)
+	_assert(
+		bool(r7c.get("loaded", false))
+		and str(r7c.get("source", "")) == "local",
+		"(h7c) Truncated garbage cloud blob ignored cleanly; local preserved"
+	)
+
+	# Case H8: Corrupted local primary recovers from .bak1 AND still beats stale cloud!
+	_reset_isolated()
+	_write_signed_save(SaveManagerScript.get_backup_path(1), 4, 2000000.0, 50000.0, 7, base_ts - 60)
+	_write_text(TEST_SAVE_PATH, "CORRUPTED_PRIMARY")
+	mock_cloud[SaveManagerScript.SAVE_FILENAME] = _make_signed_save_text(2, 100000.0, 5000.0, 3, base_ts)
+	var sim_h8 := MockSim.new()
+	var r8: Dictionary = SaveManagerScript.load_game(sim_h8, sb)
+	_assert(
+		bool(r8.get("loaded", false))
+		and str(r8.get("source", "")) == "local"
+		and bool(r8.get("recovered_from_backup", false))
+		and int(r8.get("backup_slot", 0)) == 1
+		and sim_h8.economy.total_ascensions == 4,
+		"(h8) Corrupted primary recovers .bak1 (asc=4) and beats stale cloud (asc=2)"
+	)
+
+	# Case H9: Signed offline progress (10h -> clamped 4h cap at 60% eff) & backward clock-skew (0 payout)
+	_reset_isolated()
+	mock_cloud.clear()
+	_write_signed_save(TEST_SAVE_PATH, 0, 100000.0, 5000.0, 2, base_ts - int(10 * 3600), 1000.0)
+	var sim_off := MockSim.new()
+	var r_off: Dictionary = SaveManagerScript.load_game(sim_off, sb)
+	var expected_4h: float = 1000.0 * (4.0 * 3600.0) * 0.60
+	_assert(
+		bool(r_off.get("loaded", false))
+		and is_equal_approx(float(r_off.get("offline_seconds", 0.0)), 4.0 * 3600.0)
+		and absf(float(r_off.get("offline_scrap", 0.0)) - expected_4h) < 10.0,
+		"(h9a) Signed 10h offline save clamps payout to 4h base cap (payout=%.0f)" % float(r_off.get("offline_scrap", 0.0))
+	)
+
+	_write_signed_save(TEST_SAVE_PATH, 0, 100000.0, 5000.0, 2, base_ts + 7200, 1000.0)
+	var sim_skew := MockSim.new()
+	var r_skew: Dictionary = SaveManagerScript.load_game(sim_skew, sb)
+	_assert(
+		bool(r_skew.get("loaded", false))
+		and float(r_skew.get("offline_seconds", -1.0)) == 0.0
+		and float(r_skew.get("offline_scrap", -1.0)) == 0.0,
+		"(h9b) Signed future-timestamp save triggers backward clock-skew guard (0 payout)"
+	)
+
+	sb.call("clear_test_cloud_store")
+	sb.free()
+
+
+# ==============================================================================
+# Helpers
+# ==============================================================================
+func _make_signed_save_text(
+	ascensions: int,
+	lifetime_scrap: float,
+	current_scrap: float,
+	stage_num: int,
+	ts_unix: int,
+	ema_rate: float = 0.0
+) -> String:
+	var sim := MockSim.new()
+	sim.stage_number = stage_num
+	sim.economy.scrap = current_scrap
+	sim.economy.run_scrap = current_scrap
+	sim.economy.lifetime_scrap = maxf(current_scrap, lifetime_scrap)
+	sim.economy.ema_scrap_per_sec = ema_rate
+	sim.economy.total_ascensions = ascensions
+	if ascensions > 0:
+		sim.economy.ledger.grant_raw("permits", float(ascensions), "ascension")
+		sim.economy.total_permits_earned = ascensions
+	var econ_dict: Dictionary = sim.economy.to_dict()
+	var payload: Dictionary = {
+		"schema": SaveManagerScript.SAVE_SCHEMA_VERSION,
+		"saved_unix": float(ts_unix),
+		"stage_number": stage_num,
+		"material_tier": 1,
+		"high_score": 0,
+		"highest_stage_cleared": maxi(0, stage_num - 1),
+		"highest_post_asc_stage": 0,
+		"first_clear_stages": {},
+		"refinery_counts": {},
+		"ledger": econ_dict.get("ledger", {}),
+		"economy": econ_dict,
+	}
+	var env: Dictionary = SaveManagerScript.wrap_envelope(payload, ts_unix)
+	return JSON.stringify(env, "", true)
+
+
+func _write_signed_save(
+	path: String,
+	ascensions: int,
+	lifetime_scrap: float,
+	current_scrap: float,
+	stage_num: int,
+	ts_unix: int,
+	ema_rate: float = 0.0
+) -> void:
+	_write_text(path, _make_signed_save_text(ascensions, lifetime_scrap, current_scrap, stage_num, ts_unix, ema_rate))
+
+
+func _read_saved_scrap(path: String) -> float:
+	var verified: Dictionary = SaveManagerScript.parse_and_verify(_read_text(path), true)
+	if not bool(verified.get("valid", false)):
+		return -1.0
+	var payload: Dictionary = verified["payload"] as Dictionary
+	var econ: Dictionary = payload["economy"] as Dictionary
+	return float(econ.get("scrap", -1.0))
+
+
+func _reset_isolated() -> void:
+	SaveManagerScript.reset_save(null)
+
+
+func _cleanup_test_dir() -> void:
+	var abs_dir: String = ProjectSettings.globalize_path(TEST_DIR)
+	if not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var da: DirAccess = DirAccess.open(abs_dir)
+	if da != null:
+		da.list_dir_begin()
+		var fname: String = da.get_next()
+		while not fname.is_empty():
+			if not da.current_is_dir():
+				DirAccess.remove_absolute(abs_dir.path_join(fname))
+			fname = da.get_next()
+		da.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
+
+
+func _write_text(path: String, text: String) -> void:
+	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(text)
+		f.flush()
+		f.close()
+
+
+func _read_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var content: String = f.get_as_text()
+	f.close()
+	return content

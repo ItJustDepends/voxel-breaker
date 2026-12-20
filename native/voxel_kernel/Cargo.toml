@@ -1,0 +1,18 @@
+[package]
+name = "voxel_kernel"
+version = "0.1.0"
+edition = "2024"
+description = "Teardown-grade dense voxel hot kernel (greedy mesher, jagged craters, structural BFS, terrain-colliding rubble) for Voxel Slugger (Godot 4.7.2)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5.6", features = ["api-4-7"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -1,0 +1,11 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.7
+reloadable = true
+
+[libraries]
+windows.debug.x86_64 = "res://bin/voxel_kernel.dll"
+windows.release.x86_64 = "res://bin/voxel_kernel.dll"
+# Future Linux build target (uncomment once libvoxel_kernel.so is built):
+# linux.debug.x86_64 = "res://bin/libvoxel_kernel.so"
+# linux.release.x86_64 = "res://bin/libvoxel_kernel.so"

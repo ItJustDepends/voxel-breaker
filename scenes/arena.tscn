@@ -1,0 +1,29 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/view/arena_controller.gd" id="1_arena"]
+[ext_resource type="Script" path="res://scripts/view/voxel_multimesh_view.gd" id="2_voxel"]
+[ext_resource type="Script" path="res://scripts/view/debris_vfx.gd" id="3_debris"]
+[ext_resource type="Script" path="res://scripts/view/audio_manager.gd" id="4_audio"]
+
+[node name="Arena" type="Node3D"]
+script = ExtResource("1_arena")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+
+[node name="KeyLight" type="DirectionalLight3D" parent="."]
+
+[node name="MainCamera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.996008, 0.089265, 0, -0.089265, 0.996008, 0, 8.6, 15.2)
+current = true
+fov = 52.0
+
+[node name="CourtGeometry" type="Node3D" parent="."]
+
+[node name="VoxelWorld" type="Node3D" parent="."]
+script = ExtResource("2_voxel")
+
+[node name="DebrisVfx" type="Node3D" parent="."]
+script = ExtResource("3_debris")
+
+[node name="AudioManager" type="Node" parent="."]
+script = ExtResource("4_audio")

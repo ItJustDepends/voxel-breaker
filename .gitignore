@@ -1,0 +1,42 @@
+# Godot 4.x engine cache & temporary exports
+.godot/
+.import/
+*.translation
+export.cfg
+export_credentials.cfg
+
+# Rust build artifacts (keep native/voxel_kernel/Cargo.lock for reproducible builds)
+native/voxel_kernel/target/
+**/target/
+**/*.rs.bk
+
+# Stray native build outputs (keep bin/voxel_kernel.dll and bin/voxel_kernel.gdextension)
+bin/*.pdb
+bin/*.exp
+bin/*.lib
+bin/*.d
+bin/voxel_kernel_prev_*.dll
+*.pdb
+
+# Temporary files, backups, and test save outputs
+*.tmp
+*.bak
+*.bak*
+*.orig
+*.log
+user_save_test*
+qa_smoke_cloud_test.json
+save_slot*.json
+save_slot*.json.*
+
+# IDE, editor, and OS clutter
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+__pycache__/
+*.pyc

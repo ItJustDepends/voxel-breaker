@@ -1,0 +1,344 @@
+class_name FallingBodyPool
+extends Node3D
+
+const MAX_BODIES: int = 6
+const GRAVITY: float = 24.0
+const MAX_FALL_AGE: float = 2.2
+const SHATTER_SPEED_Y: float = 4.2
+const SURFACE_FLAGS: int = (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+
+
+class FallingChunkSlot extends RefCounted:
+	var active: bool = false
+	var mesh_inst: MeshInstance3D = null
+	var array_mesh: ArrayMesh = null
+	var pos: Vector3 = Vector3.ZERO
+	var vel: Vector3 = Vector3.ZERO
+	var rot_axis: Vector3 = Vector3.RIGHT
+	var rot_angle: float = 0.0
+	var ang_vel: float = 0.0
+	var age: float = 0.0
+	var half_height: float = 0.5
+	var spread_x: float = 1.0
+	var voxel_count: int = 0
+	var dominant_mat: int = VoxelTypes.AudioMaterial.STONE
+	var local_samples: PackedVector3Array = PackedVector3Array()
+	var sample_colors: PackedColorArray = PackedColorArray()
+	var core_cells: PackedInt32Array = PackedInt32Array()
+
+
+var _slots: Array[FallingChunkSlot] = []
+var _local_mat: Material = null
+var _initialized: bool = false
+var _rng := RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	_ensure_initialized()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_rng.randomize()
+
+	var shader_res: Resource = load("res://shaders/voxel_teardown.gdshader")
+	if shader_res is Shader:
+		var sm := ShaderMaterial.new()
+		sm.shader = shader_res as Shader
+		sm.set_shader_parameter("u_voxel_size", VoxelTypes.GRID_VOXEL_SIZE)
+		sm.set_shader_parameter("u_inv_voxel_size", 1.0 / VoxelTypes.GRID_VOXEL_SIZE)
+		sm.set_shader_parameter("u_use_local_voxel_space", true)
+		sm.set_shader_parameter("u_dither_alpha", 1.0)
+		_local_mat = sm
+	else:
+		var fb := StandardMaterial3D.new()
+		fb.vertex_color_use_as_albedo = true
+		fb.roughness = 0.84
+		_local_mat = fb
+
+	for i: int in range(MAX_BODIES):
+		var slot := FallingChunkSlot.new()
+		slot.array_mesh = ArrayMesh.new()
+		var mi := MeshInstance3D.new()
+		mi.name = "FallingChunk_%d" % i
+		mi.mesh = slot.array_mesh
+		mi.material_override = _local_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mi.visible = false
+		add_child(mi)
+		slot.mesh_inst = mi
+		_slots.append(slot)
+
+
+func clear() -> void:
+	_ensure_initialized()
+	for slot: FallingChunkSlot in _slots:
+		slot.active = false
+		slot.mesh_inst.visible = false
+		slot.array_mesh.clear_surfaces()
+		slot.local_samples.clear()
+		slot.sample_colors.clear()
+		slot.core_cells.clear()
+
+
+func get_active_count() -> int:
+	var n: int = 0
+	for slot: FallingChunkSlot in _slots:
+		if slot.active:
+			n += 1
+	return n
+
+
+# Spawns a falling rigid voxel chunk from a collapse event dictionary (or directly from a grid + cell list).
+func spawn_from_collapse_event(ev: Dictionary, blast_origin: Vector3) -> bool:
+	_ensure_initialized()
+	var mesh_arrays: Array = ev.get("mesh_arrays", [])
+	var positions: PackedVector3Array = ev.get("positions", PackedVector3Array())
+	var colors: PackedColorArray = ev.get("colors", PackedColorArray())
+	var centroid: Vector3 = ev.get("pos", Vector3.ZERO)
+	if positions.is_empty():
+		return false
+
+	var slot: FallingChunkSlot = _acquire_slot()
+	slot.array_mesh.clear_surfaces()
+	if not mesh_arrays.is_empty():
+		slot.array_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, mesh_arrays, [], {}, SURFACE_FLAGS)
+	else:
+		var fallback_arrays: Array = _build_box_proxy_mesh(positions, colors, centroid, VoxelTypes.GRID_VOXEL_SIZE)
+		if fallback_arrays.is_empty():
+			return false
+		slot.array_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, fallback_arrays, [], {}, SURFACE_FLAGS)
+
+	slot.active = true
+	slot.pos = centroid
+	slot.age = 0.0
+	slot.voxel_count = int(ev.get("count", positions.size()))
+	slot.dominant_mat = int(ev.get("dominant_mat", VoxelTypes.AudioMaterial.STONE))
+	slot.spread_x = float(ev.get("spread_x", 1.5))
+	slot.core_cells = ev.get("core_cells", PackedInt32Array())
+
+	var away: Vector3 = centroid - blast_origin
+	away.y = 0.0
+	if away.length_squared() < 0.01:
+		away = Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0))
+	away = away.normalized()
+
+	slot.vel = Vector3(away.x * 2.2, 0.8, away.z * 2.2)
+	var tilt_axis: Vector3 = Vector3.UP.cross(away)
+	if tilt_axis.length_squared() < 0.01:
+		tilt_axis = Vector3.RIGHT
+	slot.rot_axis = tilt_axis.normalized()
+	slot.rot_angle = 0.0
+	slot.ang_vel = _rng.randf_range(1.1, 2.4)
+
+	# Sub-sample up to 160 rubble points in local COM coordinates for ground collision & impact shatter.
+	var total_pts: int = positions.size()
+	var step_n: int = maxi(1, total_pts / 160)
+	slot.local_samples.clear()
+	slot.sample_colors.clear()
+	var min_ly: float = 0.0
+	for k: int in range(0, total_pts, step_n):
+		var lp: Vector3 = positions[k] - centroid
+		min_ly = minf(min_ly, lp.y)
+		slot.local_samples.append(lp)
+		slot.sample_colors.append(colors[k] if k < colors.size() else Color.GRAY)
+	slot.half_height = maxf(VoxelTypes.GRID_VOXEL_SIZE, -min_ly)
+
+	slot.mesh_inst.transform = Transform3D(Basis.IDENTITY, slot.pos)
+	slot.mesh_inst.visible = true
+	return true
+
+
+func spawn_chunk(grid: VoxelGrid, cells: PackedInt32Array, blast_origin: Vector3) -> bool:
+	_ensure_initialized()
+	if grid == null or cells.is_empty():
+		return false
+
+	var cnt: int = cells.size()
+	var positions := PackedVector3Array()
+	var colors := PackedColorArray()
+	positions.resize(cnt)
+	colors.resize(cnt)
+	var sum_pos := Vector3.ZERO
+	var w: int = grid.width
+	var slice: int = w * grid.height
+	var vs: float = grid.voxel_size
+	var ox: float = grid.origin.x
+	var oy: float = grid.origin.y
+	var oz: float = grid.origin.z
+
+	for k: int in range(cnt):
+		var ci: int = cells[k]
+		var z: int = ci / slice
+		var rem: int = ci - z * slice
+		var y: int = rem / w
+		var x: int = rem - y * w
+		var wp := Vector3(ox + (float(x) + 0.5) * vs, oy + (float(y) + 0.5) * vs, oz + (float(z) + 0.5) * vs)
+		positions[k] = wp
+		colors[k] = VoxelPalettes.get_color(grid.materials[ci])
+		sum_pos += wp
+
+	var centroid: Vector3 = sum_pos / float(cnt)
+	var com_grid := Vector3((centroid.x - ox) / vs, (centroid.y - oy) / vs, (centroid.z - oz) / vs)
+	var mesh_arrays: Array = []
+	var kernel: Object = grid.get_kernel()
+	if kernel != null:
+		mesh_arrays = kernel.call(
+			&"build_island_mesh_arrays",
+			cells,
+			com_grid,
+			Vector3i(grid.width, grid.height, grid.depth),
+			grid.voxel_size,
+			grid.materials,
+			grid.hp,
+			grid.soot,
+			grid.flags,
+			grid.elem_status
+		)
+
+	return spawn_from_collapse_event({
+		"pos": centroid,
+		"count": cnt,
+		"dominant_mat": VoxelTypes.AudioMaterial.STONE,
+		"spread_x": 1.6,
+		"positions": positions,
+		"colors": colors,
+		"mesh_arrays": mesh_arrays,
+		"core_cells": PackedInt32Array(),
+	}, blast_origin)
+
+
+func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
+	_ensure_initialized()
+	var events: Array[Dictionary] = []
+	if dt <= 0.0:
+		return events
+
+	for slot: FallingChunkSlot in _slots:
+		if not slot.active:
+			continue
+
+		slot.age += dt
+		slot.vel.y -= GRAVITY * dt
+		slot.pos += slot.vel * dt
+		slot.rot_angle += slot.ang_vel * dt
+
+		var basis := Basis(slot.rot_axis, slot.rot_angle)
+		var xform := Transform3D(basis, slot.pos)
+		slot.mesh_inst.transform = xform
+
+		# Check impact against VoxelGrid ground / solid voxels using bottom shell probes.
+		var hit_count: int = 0
+		var ground_y: float = grid.sample_ground_y(slot.pos.x, slot.pos.z, slot.pos.y + 0.5) if grid != null else VoxelTypes.APRON_GROUND_Y
+		if slot.pos.y - slot.half_height <= ground_y + 0.08:
+			hit_count = 4
+		elif grid != null:
+			var sample_n: int = slot.local_samples.size()
+			var stride: int = maxi(1, sample_n / 18)
+			for k: int in range(0, sample_n, stride):
+				var wp: Vector3 = xform * slot.local_samples[k]
+				var cell: Vector3i = grid.world_to_cell(wp)
+				if grid.is_solid(cell.x, cell.y, cell.z):
+					hit_count += 1
+					if hit_count >= 3:
+						break
+
+		var should_shatter: bool = (
+			(hit_count >= 3 and (absf(slot.vel.y) >= SHATTER_SPEED_Y or slot.age >= 0.22))
+			or slot.age >= MAX_FALL_AGE
+			or slot.pos.y < -2.0
+		)
+		if should_shatter:
+			var rubble_pos := PackedVector3Array()
+			var n_pts: int = slot.local_samples.size()
+			rubble_pos.resize(n_pts)
+			for k: int in range(n_pts):
+				rubble_pos[k] = xform * slot.local_samples[k]
+
+			events.append({
+				"type": "collapse_impact",
+				"pos": slot.pos,
+				"count": slot.voxel_count,
+				"dominant_mat": slot.dominant_mat,
+				"spread_x": slot.spread_x,
+				"rubble_positions": rubble_pos,
+				"rubble_colors": slot.sample_colors.duplicate(),
+				"core_cells": slot.core_cells.duplicate(),
+			})
+
+			slot.active = false
+			slot.mesh_inst.visible = false
+			slot.array_mesh.clear_surfaces()
+
+	return events
+
+
+func _acquire_slot() -> FallingChunkSlot:
+	for slot: FallingChunkSlot in _slots:
+		if not slot.active:
+			return slot
+	# Evict oldest falling chunk if all 6 are busy
+	var oldest: FallingChunkSlot = _slots[0]
+	for k: int in range(1, _slots.size()):
+		if _slots[k].age > oldest.age:
+			oldest = _slots[k]
+	return oldest
+
+
+# Lightweight fallback proxy mesh when Rust kernel isn't loaded.
+func _build_box_proxy_mesh(
+	positions: PackedVector3Array,
+	colors: PackedColorArray,
+	centroid: Vector3,
+	vs: float
+) -> Array:
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var cust0 := PackedByteArray()
+	var idxs := PackedInt32Array()
+
+	var step_n: int = maxi(1, positions.size() / 96)
+	var half: float = vs * 0.5
+	const NDIRS: Array = [
+		[Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0)],
+		[Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)],
+		[Vector3(0, 1, 0), Vector3(1, 0, 0), Vector3(0, 0, 1)],
+		[Vector3(0, -1, 0), Vector3(0, 0, 1), Vector3(1, 0, 0)],
+		[Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(1, 0, 0)],
+		[Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(0, 1, 0)],
+	]
+
+	for k: int in range(0, positions.size(), step_n):
+		var lp: Vector3 = positions[k] - centroid
+		var col: Color = colors[k] if k < colors.size() else Color.GRAY
+		col.a = 0.85
+		for fd: Array in NDIRS:
+			var n: Vector3 = fd[0]
+			var u: Vector3 = fd[1] * vs
+			var v: Vector3 = fd[2] * vs
+			var base_p: Vector3 = lp + n * half - (u + v) * 0.5
+			var bv: int = verts.size()
+			verts.append(base_p)
+			verts.append(base_p + u)
+			verts.append(base_p + u + v)
+			verts.append(base_p + v)
+			norms.append(n); norms.append(n); norms.append(n); norms.append(n)
+			cols.append(col); cols.append(col); cols.append(col); cols.append(col)
+			for _c: int in range(4):
+				cust0.append(0); cust0.append(0); cust0.append(0); cust0.append(k & 255)
+			idxs.append(bv); idxs.append(bv + 1); idxs.append(bv + 2)
+			idxs.append(bv); idxs.append(bv + 2); idxs.append(bv + 3)
+
+	if verts.is_empty():
+		return []
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_CUSTOM0] = cust0
+	arrays[Mesh.ARRAY_INDEX] = idxs
+	return arrays

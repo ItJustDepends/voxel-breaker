@@ -1,0 +1,966 @@
+class_name MainController
+extends Node
+
+## Top-level game orchestrator connecting GameSim (120 Hz), ArenaController (3D over-the-shoulder
+## view), HudController (Incremental HUD + FloatingPopups), ShopDrawer (non-pausing live shop),
+## SettingsMenu, SaveManager (autosave + offline progress), SettingsManager, and SteamBridge.
+
+const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
+const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+
+const ARENA_SCENE_PATH := "res://scenes/arena.tscn"
+const HUD_SCENE_PATH := "res://scenes/ui/hud.tscn"
+const SHOP_DRAWER_SCENE_PATH := "res://scenes/ui/shop_drawer.tscn"
+const SETTINGS_SCENE_PATH := "res://scenes/ui/settings_menu.tscn"
+
+const GAMEPAD_DEADZONE := 0.18
+const PHASE_INPUT_LOCK := 0.24
+const AUTOSAVE_INTERVAL := 15.0
+const AIM_YAW_MAX_RAD := 0.9599310886  # 55 deg
+const AIM_PITCH_MIN_RAD := -0.4886921906 # -28 deg
+const AIM_PITCH_MAX_RAD := 0.7330382858  # +42 deg
+
+var sim: GameSim
+var arena: ArenaController
+var hud: HudController
+var shop_drawer: ShopDrawerScript
+var settings_menu: SettingsMenu
+
+var _paused: bool = false
+var _pause_synced: bool = false
+var _is_headless: bool = false
+var _mouse_captured: bool = false
+var _charge_held: bool = false
+var _last_charge_tier: int = 0
+var _autosave_timer: float = 0.0
+var _has_loaded_save: bool = false
+var _pending_offline_sec: float = 0.0
+var _pending_offline_scrap: float = 0.0
+
+var _aim_yaw: float = 0.0
+var _aim_pitch: float = 0.08
+var _look_sensitivity: float = 0.0028
+var _gamepad_look_speed: float = 2.6
+var _invert_y: bool = false
+
+var _pending_events: Array[Dictionary] = []
+var _input_lock_timer: float = 0.0
+var _last_phase: int = -1
+
+var _settings_mgr: Node = null
+var _steam_bridge: Node = null
+var _has_bunt_action: bool = false
+var _has_move_actions: bool = false
+var _has_shop_action: bool = false
+
+
+func _ready() -> void:
+	_is_headless = (DisplayServer.get_name() == "headless")
+	_settings_mgr = get_node_or_null("/root/SettingsManager")
+	_steam_bridge = get_node_or_null("/root/SteamBridge")
+	_has_bunt_action = InputMap.has_action("bunt")
+	_has_shop_action = InputMap.has_action("toggle_shop")
+	_has_move_actions = (
+		InputMap.has_action("move_left")
+		and InputMap.has_action("move_right")
+		and InputMap.has_action("move_forward")
+		and InputMap.has_action("move_back")
+	)
+
+	sim = GameSim.new()
+	sim.high_score = _steam_load_high_score()
+
+	# Restore persisted Incremental Demolition save & compute Offline Progress (desktop/Deck)
+	if not _is_headless:
+		var load_res: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge())
+		_has_loaded_save = bool(load_res.get("loaded", false))
+		_pending_offline_sec = float(load_res.get("offline_seconds", 0.0))
+		_pending_offline_scrap = float(load_res.get("offline_scrap", 0.0))
+
+	arena = get_node_or_null("Arena") as ArenaController
+	if arena == null:
+		var arena_ps := load(ARENA_SCENE_PATH) as PackedScene
+		if arena_ps != null:
+			arena = arena_ps.instantiate() as ArenaController
+			arena.name = "Arena"
+			add_child(arena)
+
+	hud = get_node_or_null("Hud") as HudController
+	if hud == null:
+		var hud_ps := load(HUD_SCENE_PATH) as PackedScene
+		if hud_ps != null:
+			hud = hud_ps.instantiate() as HudController
+			hud.name = "Hud"
+			add_child(hud)
+
+	shop_drawer = get_node_or_null("ShopDrawer") as ShopDrawerScript
+	if shop_drawer == null:
+		var shop_ps := load(SHOP_DRAWER_SCENE_PATH) as PackedScene
+		if shop_ps != null:
+			shop_drawer = shop_ps.instantiate() as ShopDrawerScript
+			shop_drawer.name = "ShopDrawer"
+			add_child(shop_drawer)
+
+	settings_menu = get_node_or_null("SettingsMenu") as SettingsMenu
+	if settings_menu == null:
+		var settings_ps := load(SETTINGS_SCENE_PATH) as PackedScene
+		if settings_ps != null:
+			settings_menu = settings_ps.instantiate() as SettingsMenu
+			settings_menu.name = "SettingsMenu"
+			add_child(settings_menu)
+
+	_connect_signals()
+
+	# Apply current graphics, tempo & camera look settings & warm up shaders before first gameplay frame
+	var settings_node := _get_settings_manager()
+	if settings_node != null and settings_node.has_method("get_settings"):
+		var cfg: Dictionary = settings_node.call("get_settings")
+		_apply_look_settings(cfg)
+		sim.set_tempo_preset(int(cfg.get("gameplay_tempo", VoxelTypes.TempoPreset.BALANCED)))
+		arena.apply_graphics_settings(cfg)
+	arena.warm_up_shaders()
+
+	# Populate backdrop behind the Title screen if grid is empty (O(1) check)
+	if sim.phase == VoxelTypes.GamePhase.TITLE and sim.grid != null:
+		if sim.grid.solid_count == 0:
+			if _has_loaded_save and sim.has_method("sync_after_load"):
+				sim.call("sync_after_load")
+			elif sim.has_method("load_incremental_stage"):
+				sim.call("load_incremental_stage", 0, 0, 1, false)
+			else:
+				sim.load_stage(0)
+			sim.phase = VoxelTypes.GamePhase.TITLE
+			sim.grid_rebuilt = false
+
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	arena.setup_from_sim(sim)
+	sim.grid_rebuilt = false
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save_incremental_state()
+
+
+func _exit_tree() -> void:
+	if not _is_headless and _mouse_captured:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		_mouse_captured = false
+
+
+func _connect_signals() -> void:
+	if hud != null:
+		hud.play_requested.connect(_on_play_requested)
+		hud.next_stage_requested.connect(_on_next_stage_requested)
+		hud.restart_requested.connect(_on_restart_requested)
+		hud.settings_requested.connect(_on_toggle_pause)
+		hud.shop_requested.connect(_toggle_shop)
+
+	if shop_drawer != null:
+		shop_drawer.upgrade_bought.connect(_on_upgrade_bought)
+		shop_drawer.ascend_requested.connect(_on_ascend_requested)
+		shop_drawer.farm_tier_toggled.connect(_on_farm_tier_toggled)
+		shop_drawer.closed.connect(_on_shop_closed)
+
+	if settings_menu != null:
+		settings_menu.resume_requested.connect(_on_resume_requested)
+		settings_menu.restart_requested.connect(_on_restart_requested)
+		settings_menu.quit_requested.connect(_on_quit_requested)
+
+	var settings_node := _get_settings_manager()
+	if settings_node != null and settings_node.has_signal("settings_changed"):
+		var cb_cfg := Callable(self, "_on_settings_changed")
+		if not settings_node.is_connected("settings_changed", cb_cfg):
+			settings_node.connect("settings_changed", cb_cfg)
+
+	var steam_node := _get_steam_bridge()
+	if steam_node != null and steam_node.has_signal("achievement_unlocked"):
+		var cb_ach := Callable(self, "_on_achievement_unlocked")
+		if not steam_node.is_connected("achievement_unlocked", cb_ach):
+			steam_node.connect("achievement_unlocked", cb_ach)
+
+
+func _input(event: InputEvent) -> void:
+	if _is_action_just_pressed_event(event, "pause"):
+		if _is_shop_open():
+			shop_drawer.close_drawer()
+		else:
+			_on_toggle_pause()
+		get_viewport().set_input_as_handled()
+		return
+
+	if _paused or sim == null or arena == null:
+		return
+
+	# Non-pausing Live Demolition Shop toggle (Tab / E / Gamepad Y)
+	if _has_shop_action and _is_action_just_pressed_event(event, "toggle_shop"):
+		if sim.phase != VoxelTypes.GamePhase.TITLE:
+			_toggle_shop()
+			get_viewport().set_input_as_handled()
+			return
+
+	# Pointer-lock mouse look during active play when Shop Drawer is closed
+	if event is InputEventMouseMotion and not _is_shop_open():
+		if _is_live_play_phase(sim.phase):
+			var mm := event as InputEventMouseMotion
+			_aim_yaw = clampf(_aim_yaw - mm.relative.x * _look_sensitivity, -AIM_YAW_MAX_RAD, AIM_YAW_MAX_RAD)
+			var y_sign: float = 1.0 if _invert_y else -1.0
+			_aim_pitch = clampf(
+				_aim_pitch + mm.relative.y * _look_sensitivity * y_sign,
+				AIM_PITCH_MIN_RAD,
+				AIM_PITCH_MAX_RAD
+			)
+			_push_aim_to_sim()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _paused or sim == null:
+		return
+
+	if _is_action_just_pressed_event(event, "restart"):
+		if sim.phase != VoxelTypes.GamePhase.TITLE and not _is_shop_open():
+			_on_restart_requested()
+			get_viewport().set_input_as_handled()
+			return
+
+	# Live A/B/C Tempo hotkeys (F1 = Fast Arcade, F2 = Balanced, F3 = Deliberate)
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_F1:
+				_switch_tempo_live(VoxelTypes.TempoPreset.FAST)
+				get_viewport().set_input_as_handled()
+				return
+			elif ke.keycode == KEY_F2:
+				_switch_tempo_live(VoxelTypes.TempoPreset.BALANCED)
+				get_viewport().set_input_as_handled()
+				return
+			elif ke.keycode == KEY_F3:
+				_switch_tempo_live(VoxelTypes.TempoPreset.DELIBERATE)
+				get_viewport().set_input_as_handled()
+				return
+
+	# While Shop Drawer is open, clicks go to Shop UI while 3D arena keeps running live!
+	if _is_shop_open():
+		return
+
+	# Release Hold-to-Charge Cataclysm Swing cleanly on LMB/RT release
+	if _charge_held and InputMap.has_action("swing") and event.is_action_released("swing"):
+		_release_charge_swing()
+		get_viewport().set_input_as_handled()
+		return
+
+	# Jump & Dash are responsive immediately during live play
+	if _is_live_play_phase(sim.phase):
+		if _is_action_just_pressed_event(event, "jump"):
+			sim.request_jump()
+			get_viewport().set_input_as_handled()
+			return
+		if _is_action_just_pressed_event(event, "dash"):
+			sim.request_dash()
+			get_viewport().set_input_as_handled()
+			return
+
+	if _input_lock_timer > 0.0:
+		return
+
+	match sim.phase:
+		VoxelTypes.GamePhase.SERVE:
+			if _is_action_just_pressed_event(event, "serve") or _is_action_just_pressed_event(event, "swing"):
+				launch_serve()
+				get_viewport().set_input_as_handled()
+		VoxelTypes.GamePhase.PLAYING:
+			if _is_action_just_pressed_event(event, "swing"):
+				if sim.has_method("set_charge_held"):
+					_charge_held = true
+					_last_charge_tier = 0
+					sim.call("set_charge_held", true)
+				else:
+					sim.trigger_swing()
+				get_viewport().set_input_as_handled()
+		VoxelTypes.GamePhase.STAGE_CLEAR:
+			if _is_action_just_pressed_event(event, "serve"):
+				_on_next_stage_requested()
+				get_viewport().set_input_as_handled()
+
+
+func _physics_process(delta: float) -> void:
+	if _input_lock_timer > 0.0:
+		_input_lock_timer = maxf(0.0, _input_lock_timer - delta)
+
+	if _paused or sim == null:
+		return
+
+	# NOTE: ShopDrawer NEVER pauses GameSim — 50-ball demolition & hired crew keep running live!
+	_poll_movement_look_and_bunt(delta)
+
+	var clamped_dt: float = minf(delta, 1.0 / 30.0)
+	var events: Array[Dictionary] = step_simulation(clamped_dt)
+	if not events.is_empty():
+		_pending_events.append_array(events)
+
+	if sim.grid_rebuilt and arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+
+
+func _process(delta: float) -> void:
+	if sim == null:
+		return
+
+	if sim.grid_rebuilt and arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+
+	if _paused:
+		if _pause_synced and _pending_events.is_empty():
+			return
+		_pause_synced = true
+
+	var render_dt: float = 0.0 if _paused else delta
+
+	# Periodic 15-second Incremental autosave (desktop / Steam Deck)
+	if not _paused and not _is_headless and sim.phase != VoxelTypes.GamePhase.TITLE:
+		_autosave_timer += delta
+		if _autosave_timer >= AUTOSAVE_INTERVAL:
+			_autosave_timer = 0.0
+			_save_incremental_state()
+
+	if arena != null:
+		arena.sync_from_sim(sim, _pending_events, render_dt)
+	if hud != null:
+		hud.update_from_sim(sim, _pending_events)
+		var cam: Camera3D = get_viewport().get_camera_3d()
+		hud.update_floating_popups(cam, render_dt)
+	if not _pending_events.is_empty():
+		_pending_events.clear()
+
+
+func start_new_run() -> void:
+	if sim == null:
+		return
+	_close_shop_silent()
+	_cancel_charge_input()
+	sim.high_score = maxi(sim.high_score, _steam_load_high_score())
+	sim.start_new_run()
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_input_lock_timer = PHASE_INPUT_LOCK
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func launch_serve() -> void:
+	if sim != null:
+		_push_aim_to_sim()
+		sim.launch_serve()
+		_update_mouse_capture()
+
+
+func load_stage(index: int) -> void:
+	if sim == null:
+		return
+	sim.load_stage(index)
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func next_stage() -> void:
+	if sim == null:
+		return
+	sim.next_stage()
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_input_lock_timer = PHASE_INPUT_LOCK
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func step_simulation(dt: float) -> Array[Dictionary]:
+	if sim == null:
+		return []
+	var events: Array[Dictionary] = sim.step(dt)
+	if not events.is_empty():
+		_handle_sim_events(events)
+	_check_incremental_milestones()
+	if sim.phase != _last_phase:
+		_last_phase = sim.phase
+		_update_mouse_capture()
+		if sim.phase != VoxelTypes.GamePhase.PLAYING and sim.phase != VoxelTypes.GamePhase.TITLE and sim.phase != VoxelTypes.GamePhase.EXPANDING:
+			_input_lock_timer = PHASE_INPUT_LOCK
+	return events
+
+
+func _poll_movement_look_and_bunt(delta: float) -> void:
+	var is_playing: bool = (
+		sim.phase == VoxelTypes.GamePhase.PLAYING
+		or sim.phase == VoxelTypes.GamePhase.EXPANDING
+	)
+	var is_serve: bool = (sim.phase == VoxelTypes.GamePhase.SERVE)
+	if (not is_playing and not is_serve) or _is_shop_open():
+		sim.set_move_input(Vector2.ZERO)
+		if sim.bunt_held:
+			sim.set_bunt(false)
+		if _charge_held:
+			_cancel_charge_input()
+		return
+
+	# Safeguard release of Hold-to-Charge if button is no longer held
+	if _charge_held and InputMap.has_action("swing") and not Input.is_action_pressed("swing"):
+		_release_charge_swing()
+
+	# 1. WASD + Left Stick movement
+	var move_2d := Vector2.ZERO
+	if _has_move_actions:
+		move_2d = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var lstick := Vector2(
+		Input.get_joy_axis(0, JOY_AXIS_LEFT_X),
+		Input.get_joy_axis(0, JOY_AXIS_LEFT_Y)
+	)
+	if lstick.length_squared() > GAMEPAD_DEADZONE * GAMEPAD_DEADZONE:
+		move_2d += lstick
+	sim.set_move_input(move_2d)
+
+	# 2. Right Stick camera look (Steam Deck / Gamepad)
+	var rstick := Vector2(
+		Input.get_joy_axis(0, JOY_AXIS_RIGHT_X),
+		Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
+	)
+	var rmag_sq: float = rstick.length_squared()
+	if rmag_sq > GAMEPAD_DEADZONE * GAMEPAD_DEADZONE:
+		var rmag: float = sqrt(rmag_sq)
+		var scaled: float = minf(1.0, (rmag - GAMEPAD_DEADZONE) / (1.0 - GAMEPAD_DEADZONE))
+		var rdir: Vector2 = rstick / rmag
+		var y_sign: float = 1.0 if _invert_y else -1.0
+		_aim_yaw = clampf(_aim_yaw - rdir.x * scaled * _gamepad_look_speed * delta, -AIM_YAW_MAX_RAD, AIM_YAW_MAX_RAD)
+		_aim_pitch = clampf(
+			_aim_pitch + rdir.y * scaled * _gamepad_look_speed * 0.78 * delta * y_sign,
+			AIM_PITCH_MIN_RAD,
+			AIM_PITCH_MAX_RAD
+		)
+
+	_push_aim_to_sim()
+
+	# 3. Hold-to-Bunt guard
+	var bunt_pressed: bool = is_playing and _has_bunt_action and Input.is_action_pressed("bunt")
+	if bunt_pressed != sim.bunt_held:
+		sim.set_bunt(bunt_pressed)
+
+
+func _release_charge_swing() -> void:
+	_charge_held = false
+	_last_charge_tier = 0
+	if sim == null:
+		return
+	if sim.has_method("set_charge_held"):
+		sim.call("set_charge_held", false)
+	elif sim.swing_phase == VoxelTypes.SwingPhase.IDLE:
+		sim.trigger_swing()
+
+
+func _cancel_charge_input() -> void:
+	if not _charge_held:
+		return
+	_charge_held = false
+	_last_charge_tier = 0
+	if sim != null and sim.has_method("set_charge_held"):
+		sim.call("set_charge_held", false)
+
+
+func _push_aim_to_sim() -> void:
+	if sim == null:
+		return
+	var cos_p: float = cos(_aim_pitch)
+	var fallback_dir := Vector3(
+		-sin(_aim_yaw) * cos_p,
+		sin(_aim_pitch),
+		-cos(_aim_yaw) * cos_p
+	).normalized()
+	var fallback_pt: Vector3 = sim.player.state.pos + Vector3(0.0, 1.55, 0.0) + fallback_dir * 26.0
+	sim.set_aim(_aim_yaw, _aim_pitch, fallback_pt)
+	if arena != null and arena.has_method("compute_crosshair_world_point"):
+		var world_pt: Vector3 = arena.call("compute_crosshair_world_point", sim)
+		sim.set_aim(_aim_yaw, _aim_pitch, world_pt)
+
+
+func _update_mouse_capture() -> void:
+	if _is_headless or sim == null:
+		return
+	var should_capture: bool = (
+		not _paused
+		and not _is_shop_open()
+		and _is_live_play_phase(sim.phase)
+	)
+	if should_capture != _mouse_captured:
+		_mouse_captured = should_capture
+		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if should_capture else Input.MOUSE_MODE_VISIBLE)
+
+
+func _apply_look_settings(cfg: Dictionary) -> void:
+	_look_sensitivity = clampf(float(cfg.get("look_sensitivity", 0.0028)), 0.001, 0.008)
+	_gamepad_look_speed = clampf(float(cfg.get("gamepad_look_speed", 2.6)), 0.8, 6.0)
+	_invert_y = bool(cfg.get("invert_y", false))
+
+
+func _toggle_shop() -> void:
+	if shop_drawer == null:
+		return
+	if shop_drawer.is_open():
+		shop_drawer.close_drawer()
+	else:
+		_cancel_charge_input()
+		_refresh_shop_drawer()
+		shop_drawer.open_drawer()
+		_update_mouse_capture()
+		if hud != null:
+			hud.set_shop_open_state(true)
+		if arena != null and arena.has_method("set_shop_open"):
+			arena.call("set_shop_open", true)
+
+
+func _on_shop_closed() -> void:
+	_update_mouse_capture()
+	if hud != null:
+		hud.set_shop_open_state(false)
+	if arena != null and arena.has_method("set_shop_open"):
+		arena.call("set_shop_open", false)
+
+
+func _close_shop_silent() -> void:
+	if shop_drawer != null and shop_drawer.is_open():
+		shop_drawer.close_drawer()
+
+
+func _is_shop_open() -> bool:
+	return shop_drawer != null and shop_drawer.is_open()
+
+
+func _refresh_shop_drawer() -> void:
+	if shop_drawer == null or sim == null or not ("economy" in sim):
+		return
+	var econ: Variant = sim.get("economy")
+	if econ != null:
+		shop_drawer.refresh(econ)
+
+
+func _on_upgrade_bought(id: String, mode: int) -> void:
+	if sim == null:
+		return
+	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
+	var is_ref: bool = bool(entry.get("is_refinery", false))
+	var res: Dictionary = {}
+	var handled_by_sim: bool = false
+	if is_ref:
+		if sim.has_method("try_buy_refinery"):
+			res = sim.call("try_buy_refinery", id)
+			handled_by_sim = true
+		elif "economy" in sim and sim.get("economy") != null and sim.get("economy").has_method("try_buy_refinery"):
+			res = sim.get("economy").call("try_buy_refinery", id)
+	else:
+		if sim.has_method("try_buy_upgrade"):
+			res = sim.call("try_buy_upgrade", id, mode)
+			handled_by_sim = true
+		elif "economy" in sim and sim.get("economy") != null:
+			res = sim.get("economy").call("try_buy", id, mode)
+
+	if not bool(res.get("ok", false)):
+		return
+
+	if is_ref:
+		_play_audio("play_refinery_transmute", [])
+		if int(res.get("total_transmutes", 0)) >= 5:
+			_steam_unlock("ACH_REFINERY_MASTER")
+		if not handled_by_sim:
+			_pending_events.append({"type": "refinery_transmute", "id": id, "grants": res.get("grants", {})})
+			for uev: Variant in res.get("unlocked_events", []):
+				if uev is Dictionary:
+					_pending_events.append(uev as Dictionary)
+					_handle_currency_unlocked_event(uev as Dictionary)
+	elif not handled_by_sim:
+		_play_audio("play_shop_buy", [])
+		if bool(res.get("plot_tier_changed", false)):
+			_play_audio("play_stage_expand", [])
+			_pending_events.append({
+				"type": "stage_expand",
+				"plot_tier": int(res.get("new_plot_tier", 0)),
+			})
+	_steam_rumble(0.22, 0.35, 0.07, 2)
+
+	if sim.grid_rebuilt and arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+
+	_check_incremental_milestones()
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_ascend_requested() -> void:
+	if sim == null:
+		return
+	var res: Dictionary = {}
+	var handled_by_sim: bool = false
+	if sim.has_method("request_ascension"):
+		var raw: Variant = sim.call("request_ascension")
+		if raw is Dictionary:
+			res = raw as Dictionary
+		handled_by_sim = true
+	elif "economy" in sim and sim.get("economy") != null:
+		res = sim.get("economy").call("perform_ascension")
+
+	if not bool(res.get("ok", false)):
+		return
+
+	if not handled_by_sim:
+		_play_audio("play_ascension", [])
+		_pending_events.append({
+			"type": "ascension",
+			"permits_gained": int(res.get("permits_gained", 1)),
+		})
+	_steam_unlock("ACH_FIRST_ASCENSION")
+	_steam_blast_rumble(1.0)
+	if sim.grid_rebuilt and arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_farm_tier_toggled(_farm: bool) -> void:
+	_save_incremental_state()
+
+
+func _check_incremental_milestones() -> void:
+	if sim == null or not ("economy" in sim):
+		return
+	var econ: Variant = sim.get("economy")
+	if econ == null:
+		return
+	if econ.has_method("get_total_crew_count") and int(econ.call("get_total_crew_count")) >= 1:
+		_steam_unlock("ACH_FIRST_HIRE")
+	if sim.active_ball_count >= 10 or int(econ.get("cached_max_balls")) >= 10:
+		_steam_unlock("ACH_TEN_BALLS")
+	var life_scrap: float = float(econ.get("lifetime_scrap"))
+	if life_scrap >= 1000000.0:
+		_steam_unlock("ACH_MILLION_SCRAP")
+	if life_scrap >= 1000000000.0:
+		_steam_unlock("ACH_BILLION_SCRAP")
+
+
+func _handle_sim_events(events: Array[Dictionary]) -> void:
+	for ev: Dictionary in events:
+		var ev_type: String = str(ev.get("type", ""))
+		match ev_type:
+			"bat_hit":
+				var grade: int = int(ev.get("grade", 0))
+				var is_meteor: bool = bool(ev.get("meteor", false))
+				if is_meteor:
+					_steam_rumble(0.70, 1.0, 0.24, 4)
+					_steam_unlock("ACH_METEOR_STRIKE")
+					_steam_unlock("ACH_FIRST_SWEET_SPOT")
+				elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
+					_steam_rumble(0.45, 0.85, 0.16, 3)
+					_steam_unlock("ACH_FIRST_SWEET_SPOT")
+				elif grade == VoxelTypes.HitGrade.GOOD:
+					_steam_rumble(0.25, 0.45, 0.09, 2)
+				elif grade == VoxelTypes.HitGrade.BUNT:
+					_steam_rumble(0.18, 0.12, 0.06, 1)
+				else:
+					_steam_rumble(0.20, 0.25, 0.07, 1)
+
+			"brick_break":
+				var combo: int = int(ev.get("combo", 0))
+				if combo >= 25:
+					_steam_unlock("ACH_COMBO_25")
+				var kind: int = int(ev.get("kind", 0))
+				if kind == VoxelTypes.BrickKind.CORE:
+					_steam_rumble(0.45, 0.72, 0.16, 3)
+
+			"reaction":
+				_steam_unlock("ACH_FIRST_REACTION")
+				_steam_blast_rumble(0.85)
+
+			"collapse":
+				if int(ev.get("count", ev.get("voxel_count", 0))) >= 12:
+					_steam_unlock("ACH_TOWER_COLLAPSE")
+					_steam_blast_rumble(0.95)
+
+			"golden_pinata_smashed":
+				_steam_unlock("ACH_GOLDEN_METEOR")
+				_steam_blast_rumble(0.95)
+
+			"orbital_strike":
+				_steam_unlock("ACH_ORBITAL_STRIKE")
+				_steam_blast_rumble(1.0)
+
+			"stage_expand":
+				_steam_blast_rumble(0.80)
+				_save_incremental_state()
+
+			"ascension":
+				_steam_unlock("ACH_FIRST_ASCENSION")
+				_save_incremental_state()
+
+			"currency_unlocked":
+				_handle_currency_unlocked_event(ev)
+
+			"refinery_transmute":
+				_play_audio("play_refinery_transmute", [])
+				if sim != null and "economy" in sim and sim.get("economy") != null:
+					if int(sim.get("economy").get("total_refinery_transmutes")) >= 5:
+						_steam_unlock("ACH_REFINERY_MASTER")
+				_save_incremental_state()
+
+			"turret_frozen":
+				_steam_unlock("ACH_FROST_TURRET")
+				_steam_rumble(0.32, 0.55, 0.14, 2)
+
+			"prism_split":
+				_steam_unlock("ACH_MULTIBALL")
+				_steam_rumble(0.38, 0.50, 0.12, 2)
+
+			"hazard_parried":
+				_steam_unlock("ACH_PARRY_FIREBALL")
+				_steam_rumble(0.62, 0.90, 0.18, 4)
+
+			"explosion":
+				_steam_blast_rumble(0.90)
+
+			"stage_clear":
+				var cleared_idx: int = int(ev.get("stage_index", sim.stage_index))
+				if cleared_idx == 0:
+					_steam_unlock("ACH_STAGE_CLEAR_1")
+				_sync_high_score(sim.score, false)
+				_save_incremental_state()
+
+			"game_over":
+				_sync_high_score(sim.score, true)
+				_save_incremental_state()
+
+			"victory":
+				_steam_unlock("ACH_CAMPAIGN_CLEAR")
+				_sync_high_score(sim.score, true)
+				_save_incremental_state()
+
+
+func _on_play_requested() -> void:
+	_set_paused(false)
+	if _has_loaded_save and sim != null:
+		_has_loaded_save = false
+		if sim.has_method("sync_after_load"):
+			sim.call("sync_after_load")
+		else:
+			var resume_idx: int = maxi(0, (int(sim.get("stage_number")) - 1) if "stage_number" in sim else 0)
+			sim.load_stage(resume_idx)
+		_aim_yaw = 0.0
+		_aim_pitch = 0.08
+		_push_aim_to_sim()
+		_pending_events.clear()
+		_input_lock_timer = PHASE_INPUT_LOCK
+		_last_phase = sim.phase
+		_update_mouse_capture()
+		if arena != null:
+			arena.setup_from_sim(sim)
+			sim.grid_rebuilt = false
+		if hud != null:
+			hud.update_from_sim(sim, [])
+			if _pending_offline_scrap > 0.0:
+				hud.show_offline_banner(_pending_offline_sec, _pending_offline_scrap)
+				_pending_offline_scrap = 0.0
+				_pending_offline_sec = 0.0
+		_refresh_shop_drawer()
+		_save_incremental_state()
+	else:
+		start_new_run()
+
+
+func _on_next_stage_requested() -> void:
+	_set_paused(false)
+	next_stage()
+
+
+func _on_restart_requested() -> void:
+	_set_paused(false)
+	start_new_run()
+
+
+func _on_toggle_pause() -> void:
+	_set_paused(not _paused)
+
+
+func _on_resume_requested() -> void:
+	_set_paused(false)
+
+
+func _on_quit_requested() -> void:
+	_save_incremental_state()
+	if sim != null and sim.score > 0:
+		_sync_high_score(sim.score, true)
+	get_tree().quit()
+
+
+func _set_paused(paused: bool) -> void:
+	_paused = paused
+	_pause_synced = false
+	if _paused:
+		_cancel_charge_input()
+	_update_mouse_capture()
+	if hud != null:
+		hud.set_focus_blocked(_paused)
+	if settings_menu != null:
+		if _paused:
+			settings_menu.open_menu()
+		else:
+			settings_menu.close_menu()
+
+
+func _on_settings_changed(cfg: Dictionary) -> void:
+	_apply_look_settings(cfg)
+	if sim != null:
+		var cfg_tempo: int = int(cfg.get("gameplay_tempo", sim.tempo_preset))
+		if cfg_tempo != sim.tempo_preset:
+			sim.set_tempo_preset(cfg_tempo)
+	if arena != null:
+		arena.apply_graphics_settings(cfg)
+
+
+func _switch_tempo_live(preset: int) -> void:
+	if sim == null:
+		return
+	sim.set_tempo_preset(preset)
+	var settings_node := _get_settings_manager()
+	if settings_node != null and settings_node.has_method("set_setting"):
+		settings_node.call("set_setting", "gameplay_tempo", sim.tempo_preset, true)
+	if hud != null and sim.tempo != null:
+		hud.show_tempo_toast(sim.tempo.code, sim.tempo.label, sim.tempo_preset)
+
+
+func _on_achievement_unlocked(achievement_id: String) -> void:
+	if hud != null:
+		hud.show_achievement_toast(achievement_id)
+
+
+func _handle_currency_unlocked_event(ev: Dictionary) -> void:
+	var cur_id: String = str(ev.get("currency", ""))
+	_play_audio("play_currency_unlock", [cur_id])
+	_steam_rumble(0.45, 0.72, 0.18, 3)
+	if cur_id == "essence":
+		_steam_unlock("ACH_UNLOCK_ESSENCE")
+	elif cur_id == "relics":
+		_steam_unlock("ACH_UNLOCK_RELICS")
+	_save_incremental_state()
+
+
+func _save_incremental_state() -> void:
+	if _is_headless or sim == null:
+		return
+	SaveManagerScript.save_game(sim, _get_steam_bridge())
+
+
+func _play_audio(method_name: String, args: Array) -> void:
+	if arena == null or not ("audio" in arena):
+		return
+	var audio_node: Variant = arena.get("audio")
+	if audio_node != null and audio_node.has_method(method_name):
+		audio_node.callv(method_name, args)
+
+
+func _is_live_play_phase(phase: int) -> bool:
+	return (
+		phase == VoxelTypes.GamePhase.SERVE
+		or phase == VoxelTypes.GamePhase.PLAYING
+		or phase == VoxelTypes.GamePhase.EXPANDING
+	)
+
+
+func _is_action_just_pressed_event(event: InputEvent, action_name: String) -> bool:
+	if not InputMap.has_action(action_name):
+		return false
+	if event is InputEventJoypadMotion:
+		return event.is_action_pressed(action_name, false) and Input.is_action_just_pressed(action_name)
+	return event.is_action_pressed(action_name, false)
+
+
+func _get_settings_manager() -> Node:
+	if not is_instance_valid(_settings_mgr):
+		_settings_mgr = get_node_or_null("/root/SettingsManager")
+	return _settings_mgr
+
+
+func _get_steam_bridge() -> Node:
+	if not is_instance_valid(_steam_bridge):
+		_steam_bridge = get_node_or_null("/root/SteamBridge")
+	return _steam_bridge
+
+
+func _steam_load_high_score() -> int:
+	var steam_node := _get_steam_bridge()
+	if steam_node != null and steam_node.has_method("load_high_score"):
+		return int(steam_node.call("load_high_score"))
+	return 0
+
+
+func _sync_high_score(score: int, submit_leaderboard: bool) -> void:
+	if sim != null:
+		sim.high_score = maxi(sim.high_score, score)
+	var steam_node := _get_steam_bridge()
+	if steam_node == null:
+		return
+	if steam_node.has_method("save_high_score"):
+		steam_node.call("save_high_score", score)
+	if submit_leaderboard and steam_node.has_method("submit_score"):
+		steam_node.call("submit_score", score)
+
+
+func _steam_unlock(ach_id: String) -> void:
+	var steam_node := _get_steam_bridge()
+	if steam_node != null and steam_node.has_method("unlock_achievement"):
+		steam_node.call("unlock_achievement", ach_id)
+
+
+func _steam_rumble(weak: float, strong: float, duration: float, priority: int = 1) -> void:
+	var steam_node := _get_steam_bridge()
+	if steam_node != null and steam_node.has_method("trigger_rumble"):
+		steam_node.call("trigger_rumble", weak, strong, duration, priority)
+
+
+func _steam_blast_rumble(intensity: float) -> void:
+	var steam_node := _get_steam_bridge()
+	if steam_node != null:
+		if steam_node.has_method("trigger_blast_rumble"):
+			steam_node.call("trigger_blast_rumble", intensity)
+		elif steam_node.has_method("trigger_rumble"):
+			steam_node.call("trigger_rumble", 0.55 * intensity, 0.95 * intensity, 0.22)

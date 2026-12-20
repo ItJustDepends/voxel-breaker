@@ -1,0 +1,266 @@
+class_name ArenaCamera
+extends RefCounted
+
+## Over-the-shoulder arena camera controller.
+## Handles spring-arm collision hysteresis, lateral micro-kick, capped FOV punch,
+## live-shop framing pan, title diorama orbit, and crosshair voxel raycasting.
+
+const CAM_BASE_FOV: float = 70.0
+const CAM_SHOULDER_RIGHT: float = 1.05
+const CAM_SHOULDER_UP: float = 1.35
+const CAM_DIST_NORMAL: float = 6.20
+const CAM_DIST_DASH: float = 6.50
+const CAM_PROBE_STEP: float = 0.24
+const CAM_COLLISION_PAD: float = 0.26
+const CAM_WALL_LIMIT_X: float = 15.8
+const CAM_WALL_MIN_Y: float = 1.2
+const CAM_WALL_MAX_Z: float = 12.0
+const CAM_MAX_KICK_OFFSET: float = 0.14
+const CAM_MAX_EXTRA_FOV: float = 2.0
+
+const TITLE_CAM_POS: Vector3 = Vector3(0.0, 14.5, 19.5)
+const TITLE_CAM_TARGET: Vector3 = Vector3(0.0, 7.0, -24.0)
+
+var _camera: Camera3D = null
+var _trauma: float = 0.0
+var _fov_punch: float = 0.0
+var _cam_kick: Vector3 = Vector3.ZERO
+var _cam_kick_vel: Vector3 = Vector3.ZERO
+var _cam_smooth_dist: float = CAM_DIST_NORMAL
+var _cam_spring_dist: float = CAM_DIST_NORMAL
+var _cam_initialized: bool = false
+var _shop_open: bool = false
+var _shop_pan_t: float = 0.0
+var _rng := RandomNumberGenerator.new()
+
+
+func setup(camera: Camera3D) -> void:
+	_rng.randomize()
+	_camera = camera
+	if _camera == null:
+		return
+	_camera.fov = CAM_BASE_FOV
+	_camera.near = 0.15
+	_camera.far = 220.0
+	_camera.look_at_from_position(TITLE_CAM_POS, TITLE_CAM_TARGET, Vector3.UP)
+	_camera.current = true
+
+
+func reset_for_sim(sim: GameSim) -> void:
+	_trauma = 0.0
+	_fov_punch = 0.0
+	_cam_kick = Vector3.ZERO
+	_cam_kick_vel = Vector3.ZERO
+	if sim == null or sim.phase == VoxelTypes.GamePhase.TITLE or not _cam_initialized:
+		_cam_smooth_dist = CAM_DIST_NORMAL
+		_cam_spring_dist = CAM_DIST_NORMAL
+
+
+func set_shop_open(open: bool) -> void:
+	_shop_open = open
+
+
+func add_trauma(amount: float) -> void:
+	_trauma = minf(1.0, _trauma + maxf(0.0, amount))
+
+
+func add_fov_punch(deg: float) -> void:
+	_fov_punch = maxf(_fov_punch, deg)
+
+
+func apply_lateral_kick(source_pos: Vector3, strength: float) -> void:
+	if _camera == null:
+		return
+	# Lateral/vertical micro-kick only (no backward +Z offset).
+	var cam_b: Basis = _camera.global_basis
+	var to_src: Vector3 = source_pos - _camera.global_position
+	var lat_x: float = clampf(to_src.dot(cam_b.x) * 0.15, -1.0, 1.0)
+	if absf(lat_x) < 0.2:
+		lat_x = 0.65 if (_rng.randf() > 0.5) else -0.65
+	var lat_y: float = clampf(0.35 + to_src.dot(cam_b.y) * 0.08, -0.6, 0.8)
+	var lateral_dir: Vector3 = (cam_b.x * lat_x + cam_b.y * lat_y).normalized()
+	_cam_kick_vel += lateral_dir * (clampf(strength, 0.0, 0.18) * 12.0)
+
+
+func update(sim: GameSim, player_rig: PlayerRig, time_elapsed: float, dt: float) -> void:
+	if _camera == null or sim == null:
+		return
+
+	if _trauma > 0.0:
+		_trauma = maxf(0.0, _trauma - dt * 2.6)
+	if _fov_punch > 0.0:
+		_fov_punch = maxf(0.0, _fov_punch * exp(-dt * 7.5))
+		if _fov_punch < 0.01:
+			_fov_punch = 0.0
+
+	# Critically-damped lateral-only micro-kick spring (clamped <= 0.14 u).
+	if _cam_kick.length_squared() > 1e-6 or _cam_kick_vel.length_squared() > 1e-6:
+		var k_force: Vector3 = -_cam_kick * 180.0 - _cam_kick_vel * 26.0
+		_cam_kick_vel += k_force * dt
+		_cam_kick += _cam_kick_vel * dt
+		if _cam_kick.length_squared() > CAM_MAX_KICK_OFFSET * CAM_MAX_KICK_OFFSET:
+			_cam_kick = _cam_kick.normalized() * CAM_MAX_KICK_OFFSET
+		if _cam_kick.length_squared() < 1e-6 and _cam_kick_vel.length_squared() < 1e-5:
+			_cam_kick = Vector3.ZERO
+			_cam_kick_vel = Vector3.ZERO
+
+	# Wide diorama camera only on TITLE screen.
+	if sim.phase == VoxelTypes.GamePhase.TITLE or sim.player == null or sim.player.state == null:
+		var sway_x: float = sin(time_elapsed * 0.35) * 2.2
+		var sway_y: float = cos(time_elapsed * 0.25) * 0.45
+		_camera.look_at_from_position(TITLE_CAM_POS + Vector3(sway_x, sway_y, 0.0), TITLE_CAM_TARGET, Vector3.UP)
+		_camera.fov = lerpf(_camera.fov, 58.0, clampf(dt * 8.0, 0.0, 1.0))
+		if player_rig != null:
+			player_rig.set_camera_distance_fade(1.0)
+		return
+
+	_cam_initialized = true
+	var p: VoxelTypes.PlayerState = sim.player.state
+	var vis_player: Vector3 = p.pos
+	if sim.phase == VoxelTypes.GamePhase.PLAYING and sim.hitstop_timer <= 0.0:
+		var frac: float = clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+		vis_player = p.prev_pos.lerp(p.pos, frac)
+
+	# Smooth gentle dash shift (6.20 -> 6.50 over ~0.25s) + Live-Shop Camera Pan
+	var target_shop_t: float = 1.0 if _shop_open else 0.0
+	_shop_pan_t = lerpf(_shop_pan_t, target_shop_t, clampf(dt * 8.0, 0.0, 1.0))
+
+	var target_dist: float = CAM_DIST_DASH if p.dashing else CAM_DIST_NORMAL
+	target_dist += _shop_pan_t * 2.2
+	_cam_smooth_dist = lerpf(_cam_smooth_dist, target_dist, clampf(dt * 5.2, 0.0, 1.0))
+
+	# Over-the-shoulder basis built cleanly from player aim_yaw & aim_pitch + shop pan offset
+	var shop_yaw_off: float = deg_to_rad(-10.0) * _shop_pan_t
+	var shop_pitch_off: float = deg_to_rad(-4.5) * _shop_pan_t
+	var cam_basis: Basis = Basis(Vector3.UP, p.aim_yaw + shop_yaw_off) * Basis(Vector3.RIGHT, p.aim_pitch + shop_pitch_off)
+	var shoulder_pivot: Vector3 = vis_player + Vector3(0.0, 1.38, 0.0)
+	var ideal_offset: Vector3 = (
+		cam_basis.x * (CAM_SHOULDER_RIGHT + _shop_pan_t * 1.4)
+		+ Vector3.UP * (CAM_SHOULDER_UP + _shop_pan_t * 1.45)
+		+ cam_basis.z * _cam_smooth_dist
+	)
+
+	var safe_cam: Vector3 = _sweep_spring_arm_smooth(sim.grid, shoulder_pivot, ideal_offset, dt)
+
+	# Harmonic lateral/rotational micro-trauma only.
+	var shake: float = _trauma * _trauma
+	var shake_off := Vector3.ZERO
+	var roll_shake: float = 0.0
+	if shake > 1e-4:
+		var sx: float = sin(time_elapsed * 47.0) + 0.5 * sin(time_elapsed * 73.0)
+		var sy: float = cos(time_elapsed * 53.0) + 0.5 * cos(time_elapsed * 81.0)
+		shake_off = (cam_basis.x * sx * 0.13 + cam_basis.y * sy * 0.10) * shake
+		roll_shake = sin(time_elapsed * 61.0) * 0.015 * shake
+
+	# Strip any accidental Z component from _cam_kick in current camera space
+	var kick_lateral: Vector3 = _cam_kick - cam_basis.z * _cam_kick.dot(cam_basis.z)
+	_camera.global_position = safe_cam + shake_off + kick_lateral
+	_camera.global_basis = cam_basis * Basis(Vector3.BACK, roll_shake)
+
+	# Proximity Bayer dither fade if camera compresses close to character
+	if player_rig != null:
+		var torso_dist: float = _camera.global_position.distance_to(vis_player + Vector3(0.0, 1.15, 0.0))
+		var fade_alpha: float = clampf((torso_dist - 1.1) / 1.1, 0.18, 1.0)
+		player_rig.set_camera_distance_fade(fade_alpha)
+
+	var dash_fov: float = 0.75 if p.dashing else 0.0
+	var meteor_fov: float = 0.65 if (sim.ball != null and sim.ball.meteor) else 0.0
+	var extra_fov: float = minf(_fov_punch + dash_fov + meteor_fov, CAM_MAX_EXTRA_FOV)
+	var target_fov: float = CAM_BASE_FOV + extra_fov
+	if absf(_camera.fov - target_fov) > 0.01:
+		_camera.fov = lerpf(_camera.fov, target_fov, clampf(dt * 8.5, 0.0, 1.0))
+	else:
+		_camera.fov = target_fov
+
+
+func compute_crosshair_world_point(sim: GameSim) -> Vector3:
+	if _camera == null:
+		return Vector3(0.0, 6.0, -30.0)
+
+	var origin: Vector3 = _camera.global_position
+	var dir: Vector3 = (-_camera.global_basis.z).normalized()
+	var fallback: Vector3 = origin + dir * 72.0
+	if sim == null or sim.grid == null:
+		return fallback
+
+	var grid: VoxelGrid = sim.grid
+	var step_len: float = VoxelTypes.GRID_VOXEL_SIZE * 0.85
+	var max_dist: float = 96.0
+	var dist: float = 1.5
+	while dist <= max_dist:
+		var p: Vector3 = origin + dir * dist
+		var cell: Vector3i = grid.world_to_cell(p)
+		if grid.in_bounds(cell.x, cell.y, cell.z) and grid.is_solid(cell.x, cell.y, cell.z):
+			return p
+		if p.y < 0.0:
+			return Vector3(p.x, 0.0, p.z)
+		dist += step_len
+
+	return fallback
+
+
+func screen_to_strike_plane(vp: Viewport, screen_pos: Vector2) -> Vector2:
+	if _camera == null or vp == null or vp.get_visible_rect().size.length_squared() < 1.0:
+		return Vector2(0.0, 4.5)
+	var origin: Vector3 = _camera.project_ray_origin(screen_pos)
+	var dir: Vector3 = _camera.project_ray_normal(screen_pos)
+	var strike_plane := Plane(Vector3.BACK, VoxelTypes.STRIKE_Z)
+	var hit: Variant = strike_plane.intersects_ray(origin, dir)
+	if hit == null:
+		return Vector2(0.0, 4.5)
+	var hit_pos: Vector3 = hit
+	return Vector2(
+		clampf(hit_pos.x, VoxelTypes.BAT_MIN_X, VoxelTypes.BAT_MAX_X),
+		clampf(hit_pos.y, VoxelTypes.BAT_MIN_Y, VoxelTypes.BAT_MAX_Y)
+	)
+
+
+func _sweep_spring_arm_smooth(grid: VoxelGrid, from_pt: Vector3, ideal_offset: Vector3, dt: float) -> Vector3:
+	var ideal_len: float = ideal_offset.length()
+	if ideal_len < 0.05:
+		return from_pt + ideal_offset
+	var dir: Vector3 = ideal_offset / ideal_len
+
+	var min_x: float = -CAM_WALL_LIMIT_X
+	var max_x: float = CAM_WALL_LIMIT_X
+	var min_z: float = VoxelTypes.COURT_MIN.z + CAM_COLLISION_PAD
+	var max_z: float = CAM_WALL_MAX_Z
+	if grid != null:
+		var cmin: Vector3 = grid.court_min
+		var cmax: Vector3 = grid.court_max
+		min_x = minf(cmin.x - 1.2, -10.0)
+		max_x = maxf(cmax.x + 1.2, 10.0)
+		min_z = cmin.z + CAM_COLLISION_PAD
+		max_z = maxf(cmax.z + 3.0, 9.5)
+
+	var ignore_low_y: float = VoxelTypes.APRON_GROUND_Y + 1.2
+	var safe_len: float = ideal_len
+	var d: float = CAM_PROBE_STEP
+	while d <= ideal_len:
+		var p: Vector3 = from_pt + dir * d
+		if p.x < min_x or p.x > max_x or p.z < min_z or p.z > max_z:
+			safe_len = maxf(1.35, d - CAM_PROBE_STEP)
+			break
+		if grid != null and p.y > ignore_low_y:
+			var cell: Vector3i = grid.world_to_cell(p)
+			if grid.in_bounds(cell.x, cell.y, cell.z) and grid.is_solid(cell.x, cell.y, cell.z):
+				safe_len = maxf(1.35, d - CAM_PROBE_STEP)
+				break
+		d += CAM_PROBE_STEP
+
+	var rate: float = 11.0 if safe_len < _cam_spring_dist else 5.0
+	_cam_spring_dist = lerpf(_cam_spring_dist, safe_len, clampf(dt * rate, 0.0, 1.0))
+	var final_p: Vector3 = from_pt + dir * _cam_spring_dist
+	final_p.x = clampf(final_p.x, min_x, max_x)
+	final_p.z = clampf(final_p.z, min_z, max_z)
+	var end_gy: float = _sample_ground_y_safe(grid, final_p.x, final_p.z, final_p.y + 0.5)
+	var end_min_y: float = maxf(CAM_WALL_MIN_Y, end_gy + 0.45)
+	if final_p.y < end_min_y:
+		final_p.y = end_min_y
+	return final_p
+
+
+static func _sample_ground_y_safe(grid: VoxelGrid, wx: float, wz: float, max_y: float) -> float:
+	if grid != null:
+		return grid.sample_ground_y(wx, wz, max_y)
+	return VoxelTypes.APRON_GROUND_Y if wz >= VoxelTypes.FORECOURT_Z else 0.0

@@ -1,0 +1,875 @@
+class_name ShopDrawer
+extends CanvasLayer
+
+## Non-pausing right-hand Cookie-Clicker Shop Drawer (Tab / E / Y).
+## 6 Crisp 1-Row Tabs: CREW | BALLS | ELEM | EXPAND | REFINE | ASCEND (incl. Obsidian Relic Vault).
+## Progressive 5-currency header with hover multiplier tooltips, compound multi-currency cost pills,
+## custom 32x32 IconFactory icons, 2x milestone progress bars, and zero per-frame StyleBox allocations.
+
+const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+
+signal upgrade_bought(id: String, mode: int)
+signal ascend_requested
+signal farm_tier_toggled(farm: bool)
+signal closed
+
+const DRAWER_WIDTH: float = 462.0
+const SLIDE_SPEED: float = 11.5
+
+const COL_BG := Color(0.036, 0.048, 0.088, 0.94)
+const COL_CARD := Color(0.062, 0.084, 0.145, 0.95)
+const COL_CARD_AFFORD := Color(0.060, 0.148, 0.118, 0.97)
+const COL_CARD_LOCKED := Color(0.042, 0.052, 0.088, 0.76)
+const COL_CARD_MAX := Color(0.135, 0.105, 0.045, 0.94)
+const COL_BORDER := Color(0.24, 0.42, 0.64, 0.76)
+const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
+const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
+const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
+const COL_MAGENTA := Color(1.0, 0.30, 0.76, 1.0)
+const COL_RELIC := Color(1.0, 0.46, 0.18, 1.0)
+const COL_TEXT := Color(0.96, 0.97, 1.0, 1.0)
+const COL_MUTED := Color(0.64, 0.74, 0.86, 1.0)
+
+var _open: bool = false
+var _slide_t: float = 0.0
+var _active_tab: String = "CREW"
+var _buy_mode: int = EconomyStateScript.BUY_MODE_ONE
+var _last_econ: EconomyStateScript = null
+var _refresh_accum: float = 0.0
+
+var _root: Control
+var _panel: PanelContainer
+var _scrap_box: Control
+var _scrap_lbl: Label
+var _rate_lbl: Label
+var _shards_box: Control
+var _shards_lbl: Label
+var _essence_box: Control
+var _essence_lbl: Label
+var _permits_box: Control
+var _permits_lbl: Label
+var _relics_box: Control
+var _relics_lbl: Label
+var _farm_btn: Button
+var _mode_btns: Dictionary = {}
+var _tab_btns: Dictionary = {}
+var _tab_containers: Dictionary = {}
+
+# Section lock / header cards
+var _elem_lock_card: PanelContainer
+var _refine_lock_card: PanelContainer
+var _relic_hdr_card: PanelContainer
+var _relic_hdr_sub: Label
+
+# Ascension preview widgets
+var _asc_card: PanelContainer
+var _asc_status_lbl: Label
+var _asc_bonus_lbl: Label
+var _asc_btn: Button
+
+# Pre-allocated card widget map: id -> Dictionary of Control refs
+var _cards: Dictionary = {}
+
+# Cached StyleBoxFlats (zero per-frame Resource allocations)
+var _sb_drawer: StyleBoxFlat
+var _sb_card_normal: StyleBoxFlat
+var _sb_card_afford: StyleBoxFlat
+var _sb_card_locked: StyleBoxFlat
+var _sb_card_max: StyleBoxFlat
+var _sb_btn_buy_ok: StyleBoxFlat
+var _sb_btn_buy_hover: StyleBoxFlat
+var _sb_btn_buy_no: StyleBoxFlat
+var _sb_btn_buy_max: StyleBoxFlat
+var _sb_tab_on: StyleBoxFlat
+var _sb_tab_off: StyleBoxFlat
+var _sb_tab_afford: StyleBoxFlat
+var _sb_tab_locked: StyleBoxFlat
+var _sb_mode_on: StyleBoxFlat
+var _sb_mode_off: StyleBoxFlat
+var _sb_farm_auto: StyleBoxFlat
+var _sb_farm_hold: StyleBoxFlat
+var _sb_asc_card: StyleBoxFlat
+var _sb_asc_btn_ok: StyleBoxFlat
+var _sb_asc_btn_no: StyleBoxFlat
+
+
+func _ready() -> void:
+	layer = 15
+	_build_cached_styles()
+	_build_ui()
+	_apply_slide(0.0)
+	_root.visible = false
+
+
+func _process(delta: float) -> void:
+	var target: float = 1.0 if _open else 0.0
+	if absf(_slide_t - target) > 0.002:
+		_slide_t = lerpf(_slide_t, target, minf(1.0, delta * SLIDE_SPEED))
+		if absf(_slide_t - target) <= 0.004:
+			_slide_t = target
+		_apply_slide(_slide_t)
+		_root.visible = (_slide_t > 0.005)
+	elif not _open and _root.visible:
+		_root.visible = false
+
+	# Live affordability refresh ~6 Hz while drawer is open
+	if _open and _last_econ != null:
+		_refresh_accum += delta
+		if _refresh_accum >= 0.16:
+			_refresh_accum = 0.0
+			refresh(_last_econ)
+
+
+func is_open() -> bool:
+	return _open
+
+
+func toggle() -> void:
+	if _open:
+		close_drawer()
+	else:
+		open_drawer()
+
+
+func open_drawer() -> void:
+	if _open:
+		return
+	_open = true
+	if _root != null:
+		_root.visible = true
+	_refresh_accum = 0.0
+	if _last_econ != null:
+		refresh(_last_econ)
+
+
+func close_drawer() -> void:
+	if not _open:
+		return
+	_open = false
+	closed.emit()
+
+
+func refresh(econ: EconomyStateScript) -> void:
+	if econ == null or _panel == null:
+		return
+	_last_econ = econ
+
+	var ledger := econ.ledger
+	_scrap_lbl.text = BigNumScript.fmt(econ.scrap)
+	_rate_lbl.text = BigNumScript.fmt_rate(econ.ema_scrap_per_sec)
+	_scrap_box.tooltip_text = _format_currency_tooltip(ledger, "scrap")
+
+	var sh_on: bool = ledger.is_unlocked("shards")
+	_shards_box.visible = sh_on
+	if sh_on:
+		_shards_lbl.text = "%d" % econ.core_shards
+		_shards_box.tooltip_text = _format_currency_tooltip(ledger, "shards")
+
+	var ess_on: bool = ledger.is_unlocked("essence")
+	_essence_box.visible = ess_on
+	if ess_on:
+		_essence_lbl.text = BigNumScript.fmt(econ.essence)
+		_essence_box.tooltip_text = _format_currency_tooltip(ledger, "essence")
+
+	var prm_on: bool = ledger.is_unlocked("permits")
+	_permits_box.visible = prm_on
+	if prm_on:
+		_permits_lbl.text = "%d" % econ.demolition_permits
+		_permits_box.tooltip_text = _format_currency_tooltip(ledger, "permits")
+
+	var rlc_on: bool = ledger.is_unlocked("relics")
+	_relics_box.visible = rlc_on
+	if rlc_on:
+		_relics_lbl.text = "%d" % econ.relics
+		_relics_box.tooltip_text = _format_currency_tooltip(ledger, "relics")
+
+	# Auto-Advance / Farm Tier toggle visual
+	if econ.farm_current_tier:
+		_farm_btn.text = "FARM TIER: ON"
+		_farm_btn.add_theme_stylebox_override("normal", _sb_farm_hold)
+		_farm_btn.add_theme_color_override("font_color", COL_GOLD)
+	else:
+		_farm_btn.text = "AUTO-ADVANCE: ON"
+		_farm_btn.add_theme_stylebox_override("normal", _sb_farm_auto)
+		_farm_btn.add_theme_color_override("font_color", COL_GREEN)
+
+	# Lock banners for ELEM, REFINE & Obsidian Relic Vault
+	if _elem_lock_card != null:
+		_elem_lock_card.visible = not ess_on
+	if _refine_lock_card != null:
+		_refine_lock_card.visible = (econ.highest_stage_cleared < 1)
+	if _relic_hdr_sub != null:
+		_relic_hdr_sub.text = (
+			"PERMANENT MYTHIC RELICS · PERSIST ACROSS ALL ASCENSIONS"
+			if rlc_on
+			else "LOCKED: Ascend 1x & Clear Stage 4+ to earn Obsidian Relics"
+		)
+
+	# Track per-tab affordability for emerald tab highlights
+	var tab_has_afford: Dictionary = {}
+	for t: String in EconomyCatalogScript.TABS:
+		tab_has_afford[t] = false
+
+	# Update every pre-built card in place
+	for entry: Dictionary in EconomyCatalogScript.get_all_entries():
+		var id: String = str(entry["id"])
+		if not _cards.has(id):
+			continue
+		var card_ref: Dictionary = _cards[id]
+		var is_ref: bool = bool(entry.get("is_refinery", false))
+		var q: Dictionary = econ.get_refinery_quote(id) if is_ref else econ.get_buy_quote(id, _buy_mode)
+		var can_afford: bool = bool(q.get("can_afford", false))
+		var maxed: bool = bool(q.get("maxed", false))
+		var unlocked: bool = bool(q.get("unlocked", false))
+		var owned: int = int(q.get("owned", 0))
+		var max_lv: int = int(q.get("max_level", 0))
+		var count: int = int(q.get("count", 1))
+		var cost_map: Dictionary = q.get("costs", {})
+
+		var tab_name: String = str(entry["tab"])
+		if can_afford:
+			tab_has_afford[tab_name] = true
+
+		if tab_name != _active_tab:
+			continue
+
+		var panel: PanelContainer = card_ref["panel"]
+		var lv_lbl: Label = card_ref["lv_lbl"]
+		var buy_btn: Button = card_ref["buy_btn"]
+		var ms_fill: ColorRect = card_ref.get("ms_fill", null)
+		var ms_lbl: Label = card_ref.get("ms_lbl", null)
+
+		if is_ref:
+			lv_lbl.text = "%dx smelted" % owned
+		elif max_lv > 0:
+			lv_lbl.text = "MAX" if maxed else ("LV %d/%d" % [owned, max_lv])
+		else:
+			lv_lbl.text = "x%d" % owned
+
+		if ms_fill != null and ms_lbl != null:
+			var mi: Dictionary = EconomyStateScript.milestone_info(owned)
+			ms_fill.size.x = 128.0 * float(mi["ratio"])
+			ms_lbl.text = "%d/%d -> 2x" % [owned, int(mi["next"])]
+
+		var price_txt: String = _format_cost_map(cost_map)
+
+		if maxed:
+			panel.add_theme_stylebox_override("panel", _sb_card_max)
+			lv_lbl.add_theme_color_override("font_color", COL_GOLD)
+			buy_btn.text = "MAXED"
+			buy_btn.disabled = true
+			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_max)
+			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_max)
+		elif not unlocked:
+			panel.add_theme_stylebox_override("panel", _sb_card_locked)
+			lv_lbl.add_theme_color_override("font_color", COL_MUTED)
+			buy_btn.text = _locked_reason(entry)
+			buy_btn.disabled = true
+			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
+			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
+		elif can_afford:
+			panel.add_theme_stylebox_override("panel", _sb_card_afford)
+			lv_lbl.add_theme_color_override("font_color", COL_GREEN)
+			buy_btn.text = ("REFINE\n%s" % price_txt) if is_ref else ("+%d\n%s" % [count, price_txt])
+			buy_btn.disabled = false
+			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_ok)
+			buy_btn.add_theme_stylebox_override("hover", _sb_btn_buy_hover)
+		else:
+			panel.add_theme_stylebox_override("panel", _sb_card_normal)
+			lv_lbl.add_theme_color_override("font_color", COL_CYAN if owned > 0 else COL_MUTED)
+			buy_btn.text = ("REFINE\n%s" % price_txt) if is_ref else ("+%d\n%s" % [count, price_txt])
+			buy_btn.disabled = true
+			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
+			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
+
+	# Ascension preview card (active when ASCEND tab is shown)
+	var pending: int = econ.calc_pending_permits()
+	if pending > 0:
+		tab_has_afford["ASCEND"] = true
+	if _active_tab == "ASCEND":
+		var div_lv: int = econ.get_level("asc_permit_dividends")
+		var div_mult: float = 1.0 + 0.25 * float(div_lv)
+		var next_target_total: int = econ.total_permits_earned + pending + 1
+		var next_threshold: float = maxf(
+			EconomyStateScript.PERMIT_DIVISOR,
+			pow(float(next_target_total) / div_mult, 3.0) * EconomyStateScript.PERMIT_DIVISOR
+		)
+		var basis: float = maxf(econ.lifetime_scrap, econ.run_scrap)
+		var remaining: float = maxf(0.0, next_threshold - basis)
+		_asc_status_lbl.text = "LIFETIME: %s / %s NEXT PERMIT   ·   ASCENSIONS: %d" % [
+			BigNumScript.fmt(basis), BigNumScript.fmt(next_threshold), econ.total_ascensions
+		]
+		var cur_bonus_pct: int = econ.total_permits_earned * 10
+		var next_bonus_pct: int = (econ.total_permits_earned + pending) * 10
+		_asc_bonus_lbl.text = "PERMANENT PERMIT BONUS: +%d%% -> +%d%% GLOBAL SCRAP" % [cur_bonus_pct, next_bonus_pct]
+		if pending > 0:
+			_asc_btn.text = "ASCEND FOR +%d PERMIT%s! (NEXT AT %s)" % [
+				pending, "S" if pending > 1 else "", BigNumScript.fmt(next_threshold)
+			]
+			_asc_btn.disabled = false
+			_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
+		else:
+			_asc_btn.text = "NEED %s MORE SCRAP (NEXT PERMIT AT %s)" % [
+				BigNumScript.fmt(remaining), BigNumScript.fmt(next_threshold)
+			]
+			_asc_btn.disabled = true
+			_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_no)
+			_asc_btn.add_theme_stylebox_override("disabled", _sb_asc_btn_no)
+
+	# Update 6 tab buttons (active vs affordable vs locked vs default)
+	for t: String in EconomyCatalogScript.TABS:
+		var tb: Button = _tab_btns[t]
+		var lbl_txt: String = str(EconomyCatalogScript.TAB_LABELS.get(t, t))
+		var is_locked_tab: bool = (
+			(t == "ELEM" and not ess_on)
+			or (t == "REFINE" and econ.highest_stage_cleared < 1)
+		)
+		var has_aff: bool = bool(tab_has_afford.get(t, false))
+		if is_locked_tab and t != _active_tab:
+			tb.text = lbl_txt
+			tb.tooltip_text = "Clear Stage 2 to unlock Elemental Essence" if t == "ELEM" else "Clear Stage 1 to unlock the Refinery"
+			tb.add_theme_stylebox_override("normal", _sb_tab_locked)
+			tb.add_theme_color_override("font_color", Color(0.45, 0.52, 0.64, 0.85))
+		elif t == _active_tab:
+			tb.text = lbl_txt
+			tb.tooltip_text = ""
+			tb.add_theme_stylebox_override("normal", _sb_tab_on)
+			tb.add_theme_color_override("font_color", Color.WHITE)
+		elif has_aff:
+			tb.text = "* " + lbl_txt
+			tb.tooltip_text = "Upgrades available!"
+			tb.add_theme_stylebox_override("normal", _sb_tab_afford)
+			tb.add_theme_color_override("font_color", COL_GREEN)
+		else:
+			tb.text = lbl_txt
+			tb.tooltip_text = ""
+			tb.add_theme_stylebox_override("normal", _sb_tab_off)
+			tb.add_theme_color_override("font_color", COL_MUTED)
+
+
+func _format_cost_map(cost_map: Dictionary) -> String:
+	if cost_map.is_empty():
+		return "FREE"
+	var parts := PackedStringArray()
+	var order: PackedStringArray = ["scrap", "shards", "essence", "permits", "relics"]
+	var tags: Dictionary = {
+		"scrap": "SCR",
+		"shards": "SHD",
+		"essence": "ESS",
+		"permits": "PRM",
+		"relics": "RLC",
+	}
+	for cur_id: String in order:
+		if cost_map.has(cur_id):
+			var amt: float = float(cost_map[cur_id])
+			if amt > 0.0:
+				parts.append("%s %s" % [BigNumScript.fmt(amt), str(tags.get(cur_id, cur_id.to_upper()))])
+	return " + ".join(parts) if parts.size() <= 1 else "\n+ ".join(parts)
+
+
+func _locked_reason(entry: Dictionary) -> String:
+	var req_pa: int = int(entry.get("req_post_asc_stage", 0))
+	if req_pa > 0:
+		return "LOCKED\nAsc+Stg%d" % req_pa
+	var req_cur: String = str(entry.get("req_currency", ""))
+	if req_cur == "essence":
+		return "LOCKED\nStage 2"
+	if req_cur == "relics":
+		return "LOCKED\nAsc+Stg4"
+	var req_st: int = int(entry.get("req_stage", 0))
+	if req_st > 0:
+		return "LOCKED\nStage %d" % req_st
+	var req_s: float = float(entry.get("unlock_scrap", 0.0))
+	if req_s > 0.0:
+		return "LOCKED\n%s" % BigNumScript.fmt(req_s * 0.5)
+	return "LOCKED"
+
+
+func _format_currency_tooltip(ledger: Object, cur_id: String) -> String:
+	if ledger == null or not ledger.has_method("get_tooltip_breakdown"):
+		return ""
+	var info: Dictionary = ledger.call("get_tooltip_breakdown", cur_id)
+	var lines := PackedStringArray()
+	lines.append("%s: %s" % [str(info.get("display_name", cur_id)), BigNumScript.fmt(float(info.get("balance", 0.0)))])
+	lines.append("Rate: %s   |   Peak: %s" % [
+		BigNumScript.fmt_rate(float(info.get("rate", 0.0))),
+		BigNumScript.fmt_rate(float(info.get("peak_rate", 0.0))),
+	])
+	var mults: Dictionary = info.get("multipliers", {})
+	var tot_m: float = float(mults.get("total", 1.0))
+	if tot_m > 1.01:
+		lines.append("Multiplier: %.2fx (Upgrades %.2fx, Permits %.2fx, Relics %.2fx)" % [
+			tot_m,
+			float(mults.get("upgrades", 1.0)),
+			float(mults.get("permits", 1.0)),
+			float(mults.get("relics", 1.0)),
+		])
+	var sources: Dictionary = info.get("sources", {})
+	if not sources.is_empty():
+		var src_parts := PackedStringArray()
+		for k: Variant in sources.keys():
+			if src_parts.size() >= 3:
+				break
+			src_parts.append("%s: %s" % [str(k), BigNumScript.fmt(float(sources[k]))])
+		lines.append("Sources: " + ", ".join(src_parts))
+	return "\n".join(lines)
+
+
+func _select_tab(tab_name: String) -> void:
+	_active_tab = tab_name
+	for t: String in EconomyCatalogScript.TABS:
+		var box: VBoxContainer = _tab_containers[t]
+		box.visible = (t == _active_tab)
+	if _last_econ != null:
+		refresh(_last_econ)
+
+
+func _select_buy_mode(mode: int) -> void:
+	_buy_mode = mode
+	for m: int in _mode_btns.keys():
+		var b: Button = _mode_btns[m]
+		var active: bool = (m == _buy_mode)
+		b.add_theme_stylebox_override("normal", _sb_mode_on if active else _sb_mode_off)
+		b.add_theme_color_override("font_color", Color.WHITE if active else COL_MUTED)
+	if _last_econ != null:
+		refresh(_last_econ)
+
+
+func _on_farm_toggle_pressed() -> void:
+	if _last_econ == null:
+		return
+	_last_econ.farm_current_tier = not _last_econ.farm_current_tier
+	farm_tier_toggled.emit(_last_econ.farm_current_tier)
+	refresh(_last_econ)
+
+
+func _on_buy_pressed(id: String) -> void:
+	upgrade_bought.emit(id, _buy_mode)
+
+
+func _on_ascend_pressed() -> void:
+	ascend_requested.emit()
+
+
+func _apply_slide(t: float) -> void:
+	if _panel == null:
+		return
+	var offset_x: float = lerpf(DRAWER_WIDTH + 24.0, 0.0, t)
+	_panel.offset_left = -DRAWER_WIDTH + offset_x
+	_panel.offset_right = -10.0 + offset_x
+
+
+func _build_cached_styles() -> void:
+	_sb_drawer = _make_style(COL_BG, COL_GOLD, 14, 2, 12, 12, 10)
+	_sb_card_normal = _make_style(COL_CARD, COL_BORDER, 9, 1, 9, 7, 2)
+	_sb_card_afford = _make_style(COL_CARD_AFFORD, COL_GREEN, 9, 2, 9, 7, 4)
+	_sb_card_locked = _make_style(COL_CARD_LOCKED, Color(0.20, 0.25, 0.35, 0.45), 9, 1, 9, 7, 0)
+	_sb_card_max = _make_style(COL_CARD_MAX, COL_GOLD, 9, 1, 9, 7, 2)
+
+	_sb_btn_buy_ok = _make_style(Color(0.08, 0.34, 0.19, 0.98), COL_GREEN, 7, 2, 6, 4, 3)
+	_sb_btn_buy_hover = _make_style(Color(0.14, 0.48, 0.27, 1.0), Color.WHITE, 7, 2, 6, 4, 4)
+	_sb_btn_buy_no = _make_style(Color(0.08, 0.10, 0.16, 0.88), Color(0.26, 0.32, 0.44, 0.6), 7, 1, 6, 4, 0)
+	_sb_btn_buy_max = _make_style(Color(0.26, 0.19, 0.05, 0.94), COL_GOLD, 7, 1, 6, 4, 0)
+
+	_sb_tab_on = _make_style(Color(0.11, 0.28, 0.46, 0.98), COL_CYAN, 7, 2, 4, 5, 2)
+	_sb_tab_off = _make_style(Color(0.05, 0.07, 0.13, 0.88), Color(0.20, 0.30, 0.45, 0.55), 7, 1, 4, 5, 0)
+	_sb_tab_afford = _make_style(Color(0.06, 0.22, 0.15, 0.95), COL_GREEN, 7, 2, 4, 5, 2)
+	_sb_tab_locked = _make_style(Color(0.04, 0.05, 0.09, 0.72), Color(0.18, 0.22, 0.30, 0.42), 7, 1, 4, 5, 0)
+
+	_sb_mode_on = _make_style(Color(0.12, 0.30, 0.48, 0.98), COL_CYAN, 6, 2, 8, 3, 0)
+	_sb_mode_off = _make_style(Color(0.06, 0.08, 0.14, 0.88), Color(0.22, 0.32, 0.48, 0.5), 6, 1, 8, 3, 0)
+
+	_sb_farm_auto = _make_style(Color(0.06, 0.22, 0.14, 0.95), COL_GREEN, 6, 1, 8, 3, 0)
+	_sb_farm_hold = _make_style(Color(0.25, 0.16, 0.05, 0.95), COL_GOLD, 6, 1, 8, 3, 0)
+
+	_sb_asc_card = _make_style(Color(0.15, 0.11, 0.04, 0.96), COL_GOLD, 10, 2, 12, 10, 4)
+	_sb_asc_btn_ok = _make_style(Color(0.40, 0.27, 0.04, 0.98), COL_GOLD, 8, 2, 10, 8, 3)
+	_sb_asc_btn_no = _make_style(Color(0.10, 0.10, 0.15, 0.88), Color(0.32, 0.30, 0.38, 0.6), 8, 1, 10, 8, 0)
+
+
+func _build_ui() -> void:
+	_root = Control.new()
+	_root.name = "ShopDrawerRoot"
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_panel = PanelContainer.new()
+	_panel.name = "DrawerPanel"
+	_panel.anchor_left = 1.0
+	_panel.anchor_right = 1.0
+	_panel.anchor_top = 0.0
+	_panel.anchor_bottom = 1.0
+	_panel.offset_left = -DRAWER_WIDTH
+	_panel.offset_right = -10.0
+	_panel.offset_top = 92.0
+	_panel.offset_bottom = -14.0
+	_panel.add_theme_stylebox_override("panel", _sb_drawer)
+	_root.add_child(_panel)
+
+	var main_v := VBoxContainer.new()
+	main_v.add_theme_constant_override("separation", 7)
+	_panel.add_child(main_v)
+
+	# --- HEADER ROW ---
+	var hdr_row := HBoxContainer.new()
+	hdr_row.add_theme_constant_override("separation", 8)
+	main_v.add_child(hdr_row)
+
+	hdr_row.add_child(_make_icon("scrap", 26))
+
+	var title_v := VBoxContainer.new()
+	title_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_v.add_theme_constant_override("separation", 1)
+	hdr_row.add_child(title_v)
+
+	title_v.add_child(_make_label("DEMOLITION WORKSHOP", 18, COL_GOLD))
+	title_v.add_child(_make_label("LIVE ARENA ACTIVE · CREW KEEPS WORKING", 10, COL_GREEN))
+
+	var close_btn := Button.new()
+	close_btn.text = "CLOSE [TAB]"
+	close_btn.custom_minimum_size = Vector2(96, 32)
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.add_theme_font_size_override("font_size", 11)
+	close_btn.add_theme_color_override("font_color", COL_TEXT)
+	close_btn.add_theme_stylebox_override("normal", _sb_mode_off)
+	close_btn.add_theme_stylebox_override("hover", _sb_mode_on)
+	close_btn.pressed.connect(close_drawer)
+	hdr_row.add_child(close_btn)
+
+	# --- PROGRESSIVE 5-CURRENCY ICON STRIP (WITH HOVER TOOLTIPS) ---
+	var cur_panel := PanelContainer.new()
+	cur_panel.add_theme_stylebox_override("panel", _make_style(Color(0.024, 0.036, 0.072, 0.94), COL_BORDER, 9, 1, 9, 5, 0))
+	main_v.add_child(cur_panel)
+
+	var cur_row := HBoxContainer.new()
+	cur_row.add_theme_constant_override("separation", 8)
+	cur_panel.add_child(cur_row)
+
+	var scrap_hb := HBoxContainer.new()
+	scrap_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scrap_hb.add_theme_constant_override("separation", 5)
+	scrap_hb.mouse_filter = Control.MOUSE_FILTER_PASS
+	cur_row.add_child(scrap_hb)
+	_scrap_box = scrap_hb
+	scrap_hb.add_child(_make_icon("scrap", 20))
+
+	var scrap_v := VBoxContainer.new()
+	scrap_v.add_theme_constant_override("separation", 0)
+	scrap_hb.add_child(scrap_v)
+	_scrap_lbl = _make_label("0", 15, COL_GOLD)
+	scrap_v.add_child(_scrap_lbl)
+	_rate_lbl = _make_label("+0/s", 10, COL_GREEN)
+	scrap_v.add_child(_rate_lbl)
+
+	_shards_box = _make_cur_pill(cur_row, "core_shard", COL_MAGENTA)
+	_shards_lbl = _shards_box.get_child(1) as Label
+	_shards_box.visible = false
+
+	_essence_box = _make_cur_pill(cur_row, "essence", COL_CYAN)
+	_essence_lbl = _essence_box.get_child(1) as Label
+	_essence_box.visible = false
+
+	_permits_box = _make_cur_pill(cur_row, "permit", COL_GOLD)
+	_permits_lbl = _permits_box.get_child(1) as Label
+	_permits_box.visible = false
+
+	_relics_box = _make_cur_pill(cur_row, "relic", COL_RELIC)
+	_relics_lbl = _relics_box.get_child(1) as Label
+	_relics_box.visible = false
+
+	# --- BUY MODE + AUTO-ADVANCE / FARM TIER ROW ---
+	var ctrl_row := HBoxContainer.new()
+	ctrl_row.add_theme_constant_override("separation", 6)
+	main_v.add_child(ctrl_row)
+
+	var buy_lbl := _make_label("BUY:", 11, COL_MUTED)
+	buy_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ctrl_row.add_child(buy_lbl)
+
+	var modes: Array = [
+		[EconomyStateScript.BUY_MODE_ONE, "x1"],
+		[EconomyStateScript.BUY_MODE_TEN, "x10"],
+		[EconomyStateScript.BUY_MODE_MAX, "MAX"],
+	]
+	for pair: Variant in modes:
+		var m_val: int = int(pair[0])
+		var m_txt: String = str(pair[1])
+		var mb := Button.new()
+		mb.text = m_txt
+		mb.custom_minimum_size = Vector2(44, 27)
+		mb.focus_mode = Control.FOCUS_NONE
+		mb.add_theme_font_size_override("font_size", 11)
+		mb.pressed.connect(_select_buy_mode.bind(m_val))
+		ctrl_row.add_child(mb)
+		_mode_btns[m_val] = mb
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ctrl_row.add_child(spacer)
+
+	_farm_btn = Button.new()
+	_farm_btn.text = "AUTO-ADVANCE: ON"
+	_farm_btn.custom_minimum_size = Vector2(144, 27)
+	_farm_btn.focus_mode = Control.FOCUS_NONE
+	_farm_btn.add_theme_font_size_override("font_size", 11)
+	_farm_btn.add_theme_stylebox_override("normal", _sb_farm_auto)
+	_farm_btn.add_theme_color_override("font_color", COL_GREEN)
+	_farm_btn.pressed.connect(_on_farm_toggle_pressed)
+	ctrl_row.add_child(_farm_btn)
+
+	# --- 6 CRISP 1-ROW SHOP TABS ---
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 3)
+	main_v.add_child(tab_row)
+
+	for tab_key: String in EconomyCatalogScript.TABS:
+		var tb := Button.new()
+		tb.text = str(EconomyCatalogScript.TAB_LABELS.get(tab_key, tab_key))
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.custom_minimum_size = Vector2(0, 30)
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.add_theme_font_size_override("font_size", 10)
+		tb.pressed.connect(_select_tab.bind(tab_key))
+		tab_row.add_child(tb)
+		_tab_btns[tab_key] = tb
+
+	# --- SCROLLABLE LIST OF PRE-ALLOCATED TAB CONTAINERS ---
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	main_v.add_child(scroll)
+
+	var scroll_host := VBoxContainer.new()
+	scroll_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll_host.add_theme_constant_override("separation", 6)
+	scroll.add_child(scroll_host)
+
+	for tab_key: String in EconomyCatalogScript.TABS:
+		var tv := VBoxContainer.new()
+		tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tv.add_theme_constant_override("separation", 6)
+		tv.visible = (tab_key == _active_tab)
+		scroll_host.add_child(tv)
+		_tab_containers[tab_key] = tv
+
+		if tab_key == "ELEM":
+			_elem_lock_card = _build_info_banner(tv, "essence", COL_CYAN, "ELEMENTAL MASTERY TREE", "LOCKED: Clear Stage 2 to unlock Elemental Essence!")
+		elif tab_key == "REFINE":
+			_refine_lock_card = _build_info_banner(tv, "refinery", COL_GOLD, "CURRENCY REFINERY & TRANSMUTER", "LOCKED: Clear Stage 1 to fire up the Smelter!")
+		elif tab_key == "ASCEND":
+			_build_ascension_card(tv)
+
+		var added_syn_hdr: bool = false
+		var added_rel_hdr: bool = false
+		for entry: Dictionary in EconomyCatalogScript.get_tab_entries(tab_key):
+			var sec: String = str(entry.get("section", ""))
+			if tab_key == "BALLS_BAT" and sec == "SYNERGIES" and not added_syn_hdr:
+				added_syn_hdr = true
+				_build_info_banner(tv, "upg_synergy", COL_CYAN, "CROSS-SYNERGY CONTRACTS", "Multiply Crew, Piñata, Collapse & Cataclysm output!")
+			elif tab_key == "ASCEND" and sec == "RELICS" and not added_rel_hdr:
+				added_rel_hdr = true
+				_relic_hdr_card = _build_info_banner(tv, "relic", COL_RELIC, "OBSIDIAN RELIC VAULT", "LOCKED: Ascend 1x & Clear Stage 4+ to earn Obsidian Relics")
+				_relic_hdr_sub = _relic_hdr_card.get_meta("sub_label") as Label
+			_build_entry_card(tv, entry)
+
+	_select_buy_mode(EconomyStateScript.BUY_MODE_ONE)
+	_select_tab("CREW")
+
+
+func _make_cur_pill(parent: HBoxContainer, icon_id: String, col: Color) -> HBoxContainer:
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 3)
+	hb.mouse_filter = Control.MOUSE_FILTER_PASS
+	parent.add_child(hb)
+	hb.add_child(_make_icon(icon_id, 16))
+	hb.add_child(_make_label("0", 12, col))
+	return hb
+
+
+func _build_info_banner(parent: VBoxContainer, icon_id: String, accent: Color, title: String, sub: String) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _make_style(accent.darkened(0.82), accent, 9, 1, 10, 7, 0))
+	parent.add_child(p)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	p.add_child(h)
+	h.add_child(_make_icon(icon_id, 24))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 1)
+	h.add_child(v)
+	v.add_child(_make_label(title, 12, accent.lightened(0.22)))
+	var sub_lbl := _make_label(sub, 10, COL_MUTED)
+	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(sub_lbl)
+	p.set_meta("sub_label", sub_lbl)
+	return p
+
+
+func _build_ascension_card(parent: VBoxContainer) -> void:
+	_asc_card = PanelContainer.new()
+	_asc_card.add_theme_stylebox_override("panel", _sb_asc_card)
+	parent.add_child(_asc_card)
+
+	var av := VBoxContainer.new()
+	av.add_theme_constant_override("separation", 5)
+	_asc_card.add_child(av)
+
+	var hdr_row := HBoxContainer.new()
+	hdr_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	hdr_row.add_theme_constant_override("separation", 8)
+	av.add_child(hdr_row)
+	hdr_row.add_child(_make_icon("permit", 22))
+	hdr_row.add_child(_make_label("GOLDEN BLUEPRINT ASCENSION", 15, COL_GOLD))
+
+	_asc_status_lbl = _make_label("LIFETIME SCRAP: 0   ·   ASCENSIONS: 0", 11, COL_TEXT)
+	_asc_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	av.add_child(_asc_status_lbl)
+
+	_asc_bonus_lbl = _make_label("PERMANENT PERMIT BONUS: +0% -> +0% GLOBAL SCRAP", 11, COL_CYAN)
+	_asc_bonus_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	av.add_child(_asc_bonus_lbl)
+
+	_asc_btn = Button.new()
+	_asc_btn.text = "NEED 100M MORE SCRAP (NEXT PERMIT AT 100M)"
+	_asc_btn.custom_minimum_size = Vector2(0, 36)
+	_asc_btn.focus_mode = Control.FOCUS_NONE
+	_asc_btn.add_theme_font_size_override("font_size", 12)
+	_asc_btn.add_theme_color_override("font_color", Color.WHITE)
+	_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_no)
+	_asc_btn.pressed.connect(_on_ascend_pressed)
+	av.add_child(_asc_btn)
+
+
+func _build_entry_card(parent: VBoxContainer, entry: Dictionary) -> void:
+	var id: String = str(entry["id"])
+	var accent: Color = entry.get("accent", COL_CYAN)
+	var icon_id: String = str(entry.get("icon", "scrap"))
+	var max_lv: int = int(entry.get("max_level", 0))
+	var is_ref: bool = bool(entry.get("is_refinery", false))
+
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _sb_card_normal)
+	parent.add_child(card)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	card.add_child(row)
+
+	var badge := PanelContainer.new()
+	badge.custom_minimum_size = Vector2(46, 46)
+	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	badge.add_theme_stylebox_override("panel", _make_style(Color(0.032, 0.044, 0.082, 0.96), accent, 8, 2, 5, 5, 0))
+	row.add_child(badge)
+	badge.add_child(_make_icon(icon_id, 32))
+
+	var info_v := VBoxContainer.new()
+	info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_v.add_theme_constant_override("separation", 2)
+	row.add_child(info_v)
+
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 6)
+	info_v.add_child(title_row)
+
+	var name_lbl := _make_label(str(entry.get("name", id)), 12, COL_TEXT)
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_row.add_child(name_lbl)
+
+	var lv_lbl := _make_label("x0", 11, COL_MUTED)
+	title_row.add_child(lv_lbl)
+
+	var desc_lbl := _make_label(str(entry.get("desc", "")), 10, COL_MUTED)
+	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info_v.add_child(desc_lbl)
+
+	var ms_fill: ColorRect = null
+	var ms_lbl: Label = null
+	if max_lv == 0 and not is_ref:
+		var ms_row := HBoxContainer.new()
+		ms_row.add_theme_constant_override("separation", 6)
+		info_v.add_child(ms_row)
+
+		var ms_bg := ColorRect.new()
+		ms_bg.custom_minimum_size = Vector2(128.0, 5.0)
+		ms_bg.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		ms_bg.color = Color(0.11, 0.14, 0.22, 0.92)
+		ms_row.add_child(ms_bg)
+
+		ms_fill = ColorRect.new()
+		ms_fill.size = Vector2(0.0, 5.0)
+		ms_fill.color = accent
+		ms_bg.add_child(ms_fill)
+
+		ms_lbl = _make_label("0/10 -> 2x", 10, accent.lightened(0.18))
+		ms_row.add_child(ms_lbl)
+
+	var buy_btn := Button.new()
+	buy_btn.text = "+1\n450 SCR"
+	buy_btn.custom_minimum_size = Vector2(106, 46)
+	buy_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	buy_btn.focus_mode = Control.FOCUS_NONE
+	buy_btn.add_theme_font_size_override("font_size", 10)
+	buy_btn.add_theme_color_override("font_color", Color.WHITE)
+	buy_btn.add_theme_color_override("font_disabled_color", COL_MUTED)
+	buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
+	buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
+	buy_btn.pressed.connect(_on_buy_pressed.bind(id))
+	row.add_child(buy_btn)
+
+	_cards[id] = {
+		"panel": card,
+		"lv_lbl": lv_lbl,
+		"buy_btn": buy_btn,
+		"ms_fill": ms_fill,
+		"ms_lbl": ms_lbl,
+	}
+
+
+func _make_icon(icon_id: String, sz: int) -> TextureRect:
+	var tr := TextureRect.new()
+	tr.texture = IconFactoryScript.get_icon(icon_id)
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tr.custom_minimum_size = Vector2(sz, sz)
+	tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return tr
+
+
+func _make_label(text: String, font_size: int, color: Color) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", color)
+	return lbl
+
+
+func _make_style(
+	bg: Color,
+	border: Color,
+	radius: int,
+	border_w: int,
+	pad_x: int,
+	pad_y: int,
+	shadow_sz: int = 0
+) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = pad_x
+	sb.content_margin_right = pad_x
+	sb.content_margin_top = pad_y
+	sb.content_margin_bottom = pad_y
+	if shadow_sz > 0:
+		sb.shadow_size = shadow_sz
+		sb.shadow_color = Color(0.0, 0.0, 0.0, 0.42)
+		sb.shadow_offset = Vector2(0, 3)
+	return sb
