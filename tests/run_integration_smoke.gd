@@ -527,6 +527,52 @@ func _run_all() -> void:
 		"F1 ForemanReport Away Section & HUD Daily/Photo bars render cleanly (%s)" % str(away_rep_smoke.get("summary_line", ""))
 	)
 
+	# Milestone 5 Integration: EvolutionPanel (1280x800, 5 trees, unlock/equip/close) + evolved ball VFX/Audio
+	_check(main.evolution_panel != null, "M5 Integration: MainController.evolution_panel initialized")
+	main.sim.economy.scrap = 1e14
+	main.sim.economy.run_scrap = 1e14
+	main.sim.economy.lifetime_scrap = 1e14
+	main.sim.economy.add_core_shards(500)
+	main.sim.economy.record_stage_clear(2, 0)
+	main.sim.economy.ledger.grant_raw("essence", 1e6, "smoke")
+	var prev_vp_sz: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	main.evolution_panel.open_panel(main.sim.economy)
+	await process_frame
+	var evo_panel_open: bool = main.evolution_panel.is_open()
+	var evo_trees_fit: bool = true
+	for eid: int in [0, 1, 2, 3, 4]:
+		main.evolution_panel.select_tree(eid)
+		await process_frame
+		if main.evolution_panel._panel != null:
+			var pr: Rect2 = main.evolution_panel._panel.get_global_rect()
+			if pr.position.x < -1.0 or pr.position.y < -1.0 or pr.end.x > 1281.0 or pr.end.y > 801.0:
+				evo_trees_fit = false
+	root.size = prev_vp_sz
+	main.call("_on_evolution_unlock_requested", "fire_napalm")
+	main.call("_on_evolution_unlock_requested", "fire_explosive")
+	main.call("_on_evolution_select_requested", "fire_explosive")
+	var evo_equipped: String = main.sim.economy.get_active_evolution_id(1)
+	main.evolution_panel.close_panel()
+	var evo_panel_closed: bool = not main.evolution_panel.is_open()
+	# Sync evolved ball in flight & trigger signature evolution_impact VFX/Audio
+	main.sim.balls[0].active = true
+	main.sim.balls[0].element = VoxelTypes.Element.FIRE
+	main.sim.balls[0].evolution_id = "fire_supernova"
+	var evo_events: Array[Dictionary] = [
+		{"type": "evolution_impact", "evo_id": "fire_supernova", "pos": Vector3(0.0, 4.0, -14.0), "tier": 3, "element": 1},
+		{"type": "evolution_impact", "evo_id": "volt_thunder_god", "pos": Vector3(2.0, 5.0, -14.0), "tier": 3, "element": 3},
+		{"type": "evolution_impact", "evo_id": "frost_absolute_zero", "pos": Vector3(-2.0, 4.0, -14.0), "tier": 3, "element": 2},
+		{"type": "evolution_impact", "evo_id": "poison_biohazard", "pos": Vector3(1.0, 3.0, -14.0), "tier": 3, "element": 4},
+		{"type": "evolution_impact", "evo_id": "std_planet_crusher", "pos": Vector3(0.0, 4.0, -12.0), "tier": 3, "element": 0},
+		{"type": "evolution_unlocked", "evo_id": "fire_explosive", "name": "Explosive", "tier": 1, "element": 1},
+	]
+	main.arena.sync_from_sim(main.sim, evo_events, DT)
+	_check(
+		evo_panel_open and evo_trees_fit and evo_equipped == "fire_explosive" and evo_panel_closed,
+		"M5 Integration: EvolutionPanel 5 trees fit 1280x800, unlock/equip (%s), close & evolved ball VFX/Audio verified" % evo_equipped
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

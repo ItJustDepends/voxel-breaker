@@ -18,6 +18,7 @@ const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 signal upgrade_bought(id: String, mode: int)
 signal ascend_requested
 signal farm_tier_toggled(farm: bool)
+signal evolution_panel_requested
 signal closed
 
 const DRAWER_WIDTH: float = 846.0
@@ -719,6 +720,17 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	hdr_row.add_child(title_v)
 	title_v.add_child(_make_label("DEMOLITION WORKSHOP", 22, Club.GOLD))
 	title_v.add_child(_make_label("Live arena   •   Crew still working", 13, COL_GREEN))
+
+	var evo_btn := Button.new()
+	evo_btn.text = "EVOLVE [F7]"
+	evo_btn.custom_minimum_size = Vector2(106, 38)
+	evo_btn.focus_mode = Control.FOCUS_NONE
+	evo_btn.add_theme_font_size_override("font_size", 11)
+	evo_btn.add_theme_color_override("font_color", COL_GOLD)
+	evo_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
+	evo_btn.add_theme_stylebox_override("hover", _sb_mode_on)
+	evo_btn.pressed.connect(func() -> void: evolution_panel_requested.emit())
+	hdr_row.add_child(evo_btn)
 
 	var close_btn := Button.new()
 	close_btn.text = "Close   Tab / Y"

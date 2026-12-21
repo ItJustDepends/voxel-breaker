@@ -7,6 +7,7 @@ extends RefCounted
 ## parent_arena to preserve scene-tree node paths.
 
 const Models := preload("res://scripts/view/projectile_models.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 var _shell_batches: Array[MultiMesh] = []
 var _shell_counts := PackedInt32Array()
 var _hazard_meshes: Array[ArrayMesh] = []
@@ -164,8 +165,12 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 		_ball_squash[b_idx] = maxf(0.0, _ball_squash[b_idx] - dt * 6.8)
 
 		var spd: float = b.vel.length()
+		var evo_spec: Dictionary = ProjectileEvolutionScript.get_node(b.evolution_id) if not b.evolution_id.is_empty() else {}
+		var has_evo: bool = not evo_spec.is_empty()
+		var evo_scale: float = clampf(float(evo_spec.get("scale_mult", 1.0)), 0.85, 1.75) if has_evo else 1.0
+		var evo_tier: int = int(evo_spec.get("tier", 0)) if has_evo else 0
 		var ball_basis := Basis.IDENTITY
-		var echo_sc: float = 0.84 if b.is_split_echo else 1.0
+		var echo_sc: float = (0.84 if b.is_split_echo else 1.0) * evo_scale
 		if spd > 1.0:
 			var dir: Vector3 = b.vel / spd
 			var up_ref: Vector3 = Vector3.UP if absf(dir.y) < 0.96 else Vector3.RIGHT
@@ -181,7 +186,12 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 		var b_col: Color = ball_accent_color(b.element, b.meteor)
 		if b.is_split_echo and not b.meteor and b.element == VoxelTypes.Element.NONE:
 			b_col = Color(0.76, 0.52, 1.0)
-		var emit_pow: float = 4.2 if b.meteor else (3.4 if b.overcharged else (2.4 if b.is_split_echo else 2.8))
+		var trail_accent: Color = b_col
+		if has_evo:
+			var evo_core: Color = evo_spec.get("core_color", b_col)
+			b_col = b_col.lerp(evo_core, 0.55) if b.meteor else evo_core
+			trail_accent = evo_spec.get("trail_color", b_col)
+		var emit_pow: float = (4.2 if b.meteor else (3.4 if b.overcharged else (2.4 if b.is_split_echo else 2.8))) + float(evo_tier) * 0.35
 
 		var is_poison_ball: bool = (b.element == ELEM_POISON and not b.meteor)
 		var xform := Transform3D(ball_basis, vis_pos)
@@ -199,7 +209,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			var cb_rot: float = float(b.element) * (PI * 0.25) + _trail_time * (1.8 if b.element == ELEM_POISON else (-3.2 if b.element == ELEM_VOID else 0.0))
 			var cb_sc := Vector3(1.15 if b.element == VoxelTypes.Element.FIRE else 0.92, 0.92 if b.element != VoxelTypes.Element.LIGHTNING else 1.45, 0.92)
 			var cb_basis: Basis = Basis(Vector3.UP, cb_rot) * Basis(Vector3.RIGHT, PI * 0.5 if b.element == VoxelTypes.Element.FROST else 0.0) * Basis.from_scale(cb_sc)
-			_cb_marker_mm.set_instance_transform(cb_write, Transform3D(cb_basis, vis_pos + Vector3(0.0, VoxelTypes.BALL_RADIUS + 0.34, 0.0)))
+			_cb_marker_mm.set_instance_transform(cb_write, Transform3D(cb_basis, vis_pos + Vector3(0.0, VoxelTypes.BALL_RADIUS * evo_scale + 0.34, 0.0)))
 			_cb_marker_mm.set_instance_color(cb_write, _colorblind_accent(b.element))
 			cb_write += 1
 
@@ -208,7 +218,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			_primary_ball_light.visible = true
 			_primary_ball_light.position = vis_pos
 			_primary_ball_light.light_color = b_col
-			_primary_ball_light.light_energy = 2.4 if b.meteor else 1.6
+			_primary_ball_light.light_energy = (2.4 if b.meteor else 1.6) + float(evo_tier) * 0.25
 
 		if b.vel.z > 0.3 or active_total <= 10:
 			var ground_y: float = sample_ground_y_safe(sim.grid, vis_pos.x, vis_pos.z, vis_pos.y + 0.5)
@@ -219,47 +229,8 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 			_ball_shadow_mm.set_instance_color(shadow_write, Color(0.02, 0.02, 0.04, lerpf(0.72, 0.20, h_norm)))
 			shadow_write += 1
 
-		var base_off: int = b_idx * BALL_TRAIL_LEN
 		if b.active and spd > 0.5:
-			if _trail_active_balls[b_idx] == 0:
-				_trail_active_balls[b_idx] = 1
-				for k: int in range(BALL_TRAIL_LEN):
-					_trail_pos[base_off + k] = vis_pos
-				_trail_heads[b_idx] = 0
-			var head: int = (_trail_heads[b_idx] + BALL_TRAIL_LEN - 1) % BALL_TRAIL_LEN
-			_trail_heads[b_idx] = head
-			_trail_pos[base_off + head] = vis_pos
-
-			var sc_cap: float = (1.06 if b.meteor else 0.86) * echo_sc
-			var is_poison: bool = (b.element == ELEM_POISON and not b.meteor)
-			var is_void: bool = (b.element == ELEM_VOID and not b.meteor)
-			for k: int in range(trail_len_eff):
-				var r_idx: int = (head + k) % BALL_TRAIL_LEN
-				var f: float = 1.0 - float(k) * inv_trail
-				var sc: float = maxf(0.10, f * sc_cap)
-				var t_pos: Vector3 = _trail_pos[base_off + r_idx]
-				var t_col := Color(b_col.r, b_col.g, b_col.b, f * 0.48)
-				if is_poison:
-					var age_f: float = 1.0 - f
-					var bub: float = sin(_trail_time * 14.0 + float(b_idx) * 2.1 + float(k) * 1.35)
-					t_pos += Vector3(bub * 0.055 * age_f, age_f * 0.24 + absf(bub) * 0.05, 0.0)
-					sc *= (0.86 + 0.30 * absf(bub))
-					t_col = Color(lerpf(0.12, 0.36, f), lerpf(0.72, 1.0, f), lerpf(0.16, 0.42, f), f * 0.56)
-				elif is_void:
-					# Trail spirals inward around the flight path like matter falling into a singularity.
-					var age_v: float = 1.0 - f
-					var ang_v: float = _trail_time * 11.0 + float(b_idx) * 1.7 + float(k) * 0.9
-					t_pos += Vector3(cos(ang_v), sin(ang_v), 0.0) * (0.16 * age_v)
-					sc *= lerpf(1.0, 0.55, age_v)
-					t_col = Color(lerpf(0.10, 0.74, f), lerpf(0.02, 0.46, f), lerpf(0.22, 1.0, f), f * 0.62)
-				elif _cosmetic_trail_id != "default":
-					var c_res: Array = _apply_cosmetic_trail(t_pos, sc, f, b_idx, k)
-					t_pos = c_res[0]
-					sc = float(c_res[1])
-					t_col = c_res[2]
-				_trail_mm.set_instance_transform(trail_write, Transform3D(Basis.IDENTITY * sc, t_pos))
-				_trail_mm.set_instance_color(trail_write, t_col)
-				trail_write += 1
+			trail_write = _append_ball_trail(b, b_idx, vis_pos, echo_sc, trail_accent, has_evo, evo_tier, trail_len_eff, inv_trail, trail_write)
 		else:
 			_trail_active_balls[b_idx] = 0
 
@@ -273,6 +244,64 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 	_trail_mm.visible_instance_count = trail_write
 	if _cb_marker_mm != null:
 		_cb_marker_mm.visible_instance_count = cb_write if _colorblind_mode else 0
+
+
+func _append_ball_trail(
+	b: VoxelTypes.BallState,
+	b_idx: int,
+	vis_pos: Vector3,
+	ball_sc: float,
+	trail_col: Color,
+	has_evo: bool,
+	evo_tier: int,
+	trail_len_eff: int,
+	inv_trail: float,
+	trail_write: int
+) -> int:
+	var base_off: int = b_idx * BALL_TRAIL_LEN
+	if _trail_active_balls[b_idx] == 0:
+		_trail_active_balls[b_idx] = 1
+		for k: int in range(BALL_TRAIL_LEN):
+			_trail_pos[base_off + k] = vis_pos
+		_trail_heads[b_idx] = 0
+	var head: int = (_trail_heads[b_idx] + BALL_TRAIL_LEN - 1) % BALL_TRAIL_LEN
+	_trail_heads[b_idx] = head
+	_trail_pos[base_off + head] = vis_pos
+
+	var sc_cap: float = (1.06 if b.meteor else 0.86) * ball_sc
+	var is_poison: bool = (b.element == ELEM_POISON and not b.meteor)
+	var is_void: bool = (b.element == ELEM_VOID and not b.meteor)
+	for k: int in range(trail_len_eff):
+		var r_idx: int = (head + k) % BALL_TRAIL_LEN
+		var f: float = 1.0 - float(k) * inv_trail
+		var sc: float = maxf(0.10, f * sc_cap)
+		var t_pos: Vector3 = _trail_pos[base_off + r_idx]
+		var t_col := Color(trail_col.r, trail_col.g, trail_col.b, f * (0.58 if has_evo else 0.48))
+		if is_poison:
+			var age_f: float = 1.0 - f
+			var bub: float = sin(_trail_time * 14.0 + float(b_idx) * 2.1 + float(k) * 1.35)
+			t_pos += Vector3(bub * 0.055 * age_f, age_f * 0.24 + absf(bub) * 0.05, 0.0)
+			sc *= (0.86 + 0.30 * absf(bub))
+			var p_base: Color = trail_col if has_evo else Color(0.36, 1.0, 0.42)
+			t_col = Color(lerpf(p_base.r * 0.35, p_base.r, f), lerpf(p_base.g * 0.72, p_base.g, f), lerpf(p_base.b * 0.40, p_base.b, f), f * 0.58)
+		elif is_void:
+			var age_v: float = 1.0 - f
+			var ang_v: float = _trail_time * 11.0 + float(b_idx) * 1.7 + float(k) * 0.9
+			t_pos += Vector3(cos(ang_v), sin(ang_v), 0.0) * (0.16 * age_v)
+			sc *= lerpf(1.0, 0.55, age_v)
+			t_col = Color(lerpf(0.10, 0.74, f), lerpf(0.02, 0.46, f), lerpf(0.22, 1.0, f), f * 0.62)
+		elif has_evo and evo_tier >= 2 and _cosmetic_trail_id == "default":
+			var pulse: float = 0.5 + 0.5 * sin(_trail_time * 16.0 + float(k) * 1.15 + float(b_idx))
+			sc *= (0.94 + float(evo_tier) * 0.08 * pulse)
+		elif _cosmetic_trail_id != "default":
+			var c_res: Array = _apply_cosmetic_trail(t_pos, sc, f, b_idx, k)
+			t_pos = c_res[0]
+			sc = float(c_res[1])
+			t_col = c_res[2]
+		_trail_mm.set_instance_transform(trail_write, Transform3D(Basis.IDENTITY * sc, t_pos))
+		_trail_mm.set_instance_color(trail_write, t_col)
+		trail_write += 1
+	return trail_write
 
 
 func update_return_telegraphs(sim: GameSim, time_elapsed: float) -> void:
@@ -446,6 +475,10 @@ void fragment() {
 	_ball_core_inst.custom_aabb = big_aabb
 	parent_arena.add_child(_ball_core_inst)
 
+	_build_ball_outline_shadow_and_trail(parent_arena, big_aabb)
+
+
+func _build_ball_outline_shadow_and_trail(parent_arena: Node3D, big_aabb: AABB) -> void:
 	# 2. BallOutlineMM (50 instanced inverted hulls behind the cutouts; obsidian default, dark acid for Poison)
 	var outline_sphere := SphereMesh.new()
 	outline_sphere.radius = VoxelTypes.BALL_RADIUS * 0.81

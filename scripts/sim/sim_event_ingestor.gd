@@ -11,6 +11,7 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 
 const STAGE_CLEAR_BONUS: int = 2500
 const CRUMBLE_VOXEL_BONUS: int = 15
@@ -99,6 +100,10 @@ func ingest_worker_events(
 			we["scrap_add"] = sim._award_voxel_scrap(float(exp_cnt) * 0.45, 1.25, "crew")
 			out_events.append(we)
 		else:
+			if (wet == "worker_hit" or wet == "cannon_fire") and we.has("ball_id"):
+				var wb: VoxelTypes.BallState = sim._get_ball_by_id(int(we["ball_id"]))
+				if wb != null and sim.economy != null:
+					wb.evolution_id = sim.economy.get_active_evolution_id(wb.element)
 			out_events.append(we)
 
 
@@ -222,6 +227,7 @@ func handle_special_brick_impact(
 			if striking_ball != null and striking_ball.active:
 				striking_ball.element = inf_elem
 				striking_ball.elem_charges = mini(8, 6 if broken else 5)
+				striking_ball.evolution_id = sim.economy.get_active_evolution_id(inf_elem)
 			out_events.append({
 				"type": "element_imbue",
 				"element": inf_elem,
@@ -238,6 +244,12 @@ func handle_special_brick_impact(
 
 	if not broken and kind == VoxelTypes.BrickKind.REGEN:
 		sim.elemental.register_regen_damaged(sim.grid, cell)
+
+	var evo_id: String = str(ev.get("evolution_id", ""))
+	if evo_id.is_empty() and striking_ball != null:
+		evo_id = striking_ball.evolution_id
+	if not evo_id.is_empty():
+		_apply_evolution_impact_special(sim, evo_id, cell, pos, out_events)
 
 	var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
 	if hit_elem != VoxelTypes.Element.NONE:
@@ -271,6 +283,232 @@ func handle_special_brick_impact(
 				striking_ball.elem_charges -= 1
 				if striking_ball.elem_charges <= 0:
 					striking_ball.element = VoxelTypes.Element.NONE
+					striking_ball.evolution_id = sim.economy.get_active_evolution_id(VoxelTypes.Element.NONE)
+
+
+func _apply_evolution_impact_special(
+	sim: Variant,
+	evo_id: String,
+	cell: Vector3i,
+	pos: Vector3,
+	out_events: Array[Dictionary]
+) -> void:
+	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	if spec.is_empty():
+		return
+	var tier: int = clampi(int(spec.get("tier", 1)), 1, 3)
+	var elem: int = int(spec.get("element", 0))
+	var special: String = str(spec.get("special", ""))
+	var c_mult: float = maxf(1.0, float(spec.get("crater_mult", 1.0))) * sim._get_effective_crater_mult()
+	var d_mult: float = maxf(1.0, float(spec.get("dmg_mult", 1.0)))
+	var grid: VoxelGrid = sim.grid
+	var vs: float = grid.voxel_size
+
+	out_events.append({
+		"type": "evolution_impact",
+		"evo_id": evo_id,
+		"pos": pos,
+		"tier": tier,
+		"element": elem,
+		"special": special,
+	})
+
+	match special:
+		"napalm_pool", "wildfire_spread", "solar_inferno_flare":
+			var spread_r: int = 2 if tier == 1 else (3 if tier == 2 else 4)
+			for dz: int in range(-spread_r, spread_r + 1):
+				for dy: int in range(-1, 2):
+					for dx: int in range(-spread_r, spread_r + 1):
+						var nx: int = cell.x + dx
+						var ny: int = cell.y + dy
+						var nz: int = cell.z + dz
+						if grid.in_bounds(nx, ny, nz) and grid.is_solid(nx, ny, nz) and not grid.is_terrain_cell(nx, ny, nz):
+							grid.set_elem_status(nx, ny, nz, VoxelTypes.ElemStatus.BURNING, 4.5 + float(tier))
+			if special == "solar_inferno_flare":
+				_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs * 1.5), minf(6.5, 4.0 * c_mult), 36.0 * d_mult, VoxelTypes.Element.FIRE, out_events)
+		"blast_concussion":
+			_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs), minf(5.0, 2.6 * c_mult), 24.0 * d_mult, VoxelTypes.Element.FIRE, out_events)
+		"cluster_bomblets", "supernova_shockwave":
+			var sub_r: float = minf(6.0, (2.6 if tier == 2 else 3.8) * c_mult)
+			var sub_pow: float = (26.0 if tier == 2 else 42.0) * d_mult
+			var offset_d: float = (2.2 if tier == 2 else 3.0) * vs
+			for k: int in range(3):
+				var ang: float = float(k) * (TAU / 3.0)
+				var sub_pos: Vector3 = pos + Vector3(cos(ang) * offset_d, sin(ang) * offset_d * 0.65, -vs * 1.2)
+				_carve_evo_crater(sim, sub_pos, sub_r, sub_pow, VoxelTypes.Element.FIRE, out_events)
+		"icicle_pierce", "glacial_lance", "absolute_zero_shatter":
+			_apply_frost_evo_special(sim, special, cell, pos, d_mult, out_events)
+		"chain_arc", "tesla_storm_pulse", "thunder_god_smite":
+			_apply_volt_evo_special(sim, special, cell, pos, c_mult, d_mult, out_events)
+		"acid_armor_melt", "plague_contagion", "biohazard_cloud":
+			var p_rad: float = 2.6 if tier == 1 else (3.6 if tier == 2 else 4.8)
+			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * sim.economy.get_poison_dps_mult() * (1.5 if tier == 1 else (2.2 if tier == 2 else 3.2))
+			grid.apply_poison_splash(cell.x, cell.y, cell.z, p_rad, p_dps, BalanceConfigScript.POISON_BASE_DURATION + float(tier) * 1.5)
+			if special == "biohazard_cloud":
+				_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs), minf(6.0, 3.6 * c_mult), 32.0 * d_mult, BalanceConfigScript.ELEM_POISON, out_events)
+		"heavy_momentum", "wrecking_cleave", "planet_crusher_quake":
+			_apply_standard_evo_special(sim, special, cell, pos, c_mult, d_mult, out_events)
+
+
+func _apply_frost_evo_special(
+	sim: Variant,
+	special: String,
+	cell: Vector3i,
+	pos: Vector3,
+	d_mult: float,
+	out_events: Array[Dictionary]
+) -> void:
+	var grid: VoxelGrid = sim.grid
+	if special == "icicle_pierce" or special == "glacial_lance":
+		var depth_n: int = 2 if special == "icicle_pierce" else 5
+		var pierce_dmg: int = maxi(2, int(roundf(4.0 * d_mult)))
+		for step_z: int in range(1, depth_n + 1):
+			var nz: int = cell.z - step_z
+			if grid.in_bounds(cell.x, cell.y, nz) and grid.is_solid(cell.x, cell.y, nz):
+				grid.set_elem_status(cell.x, cell.y, nz, VoxelTypes.ElemStatus.FROZEN, 5.0)
+				var dres: Dictionary = grid.damage_cell(Vector3i(cell.x, cell.y, nz), pierce_dmg, false)
+				if bool(dres.get("broken", false)):
+					sim.stage_voxels_destroyed += 1
+					sim._award_voxel_scrap(base_voxel_scrap_for_event(dres), 1.0, "elemental")
+		return
+	# absolute_zero_shatter: freeze 4-cell dome and shatter every frozen non-terrain voxel inside it
+	var r: int = 4
+	var shattered: int = 0
+	for dz: int in range(-r, r + 1):
+		for dy: int in range(-r, r + 1):
+			for dx: int in range(-r, r + 1):
+				if dx * dx + dy * dy + dz * dz > r * r:
+					continue
+				var nx: int = cell.x + dx
+				var ny: int = cell.y + dy
+				var nz: int = cell.z + dz
+				if not grid.in_bounds(nx, ny, nz) or not grid.is_solid(nx, ny, nz) or grid.is_terrain_cell(nx, ny, nz):
+					continue
+				var fi: int = grid.idx(nx, ny, nz)
+				if grid.elem_status[fi] == VoxelTypes.ElemStatus.FROZEN:
+					var sres: Dictionary = grid.damage_cell(Vector3i(nx, ny, nz), 999, false)
+					if bool(sres.get("broken", false)):
+						shattered += 1
+				else:
+					grid.set_elem_status(nx, ny, nz, VoxelTypes.ElemStatus.FROZEN, 6.0)
+	if shattered > 0:
+		sim.stage_voxels_destroyed += shattered
+		sim._award_voxel_scrap(float(shattered) * 0.65, 1.25, "elemental")
+		out_events.append({
+			"type": "explosion",
+			"pos": pos,
+			"radius": float(r) * grid.voxel_size,
+			"chain_depth": 0,
+			"destroyed_count": shattered,
+			"score_add": shattered * 25,
+		})
+
+
+func _apply_volt_evo_special(
+	sim: Variant,
+	special: String,
+	cell: Vector3i,
+	pos: Vector3,
+	c_mult: float,
+	d_mult: float,
+	out_events: Array[Dictionary]
+) -> void:
+	var arc_evs: Array[Dictionary] = sim.elemental.apply_element_hit(sim.grid, cell, pos, VoxelTypes.Element.LIGHTNING, true)
+	ingest_secondary_events(sim, arc_evs, out_events, true)
+	if special == "tesla_storm_pulse":
+		var grid: VoxelGrid = sim.grid
+		var zapped: int = 0
+		for dz: int in range(-3, 4):
+			for dx: int in range(-3, 4):
+				if zapped >= 4:
+					return
+				var nx: int = cell.x + dx
+				var nz: int = cell.z + dz
+				if (dx != 0 or dz != 0) and grid.in_bounds(nx, cell.y, nz) and grid.is_solid(nx, cell.y, nz) and not grid.is_terrain_cell(nx, cell.y, nz):
+					var zres: Dictionary = grid.damage_cell(Vector3i(nx, cell.y, nz), maxi(3, int(roundf(5.0 * d_mult))), false)
+					if bool(zres.get("broken", false)):
+						sim.stage_voxels_destroyed += 1
+					zapped += 1
+	elif special == "thunder_god_smite":
+		_carve_evo_crater(sim, pos + Vector3(0.0, 1.2, 0.0), minf(7.5, 4.6 * c_mult), 48.0 * d_mult, VoxelTypes.Element.LIGHTNING, out_events)
+
+
+func _apply_standard_evo_special(
+	sim: Variant,
+	special: String,
+	cell: Vector3i,
+	pos: Vector3,
+	c_mult: float,
+	d_mult: float,
+	out_events: Array[Dictionary]
+) -> void:
+	var grid: VoxelGrid = sim.grid
+	var vs: float = grid.voxel_size
+	if special == "heavy_momentum":
+		var nz: int = cell.z - 1
+		if grid.in_bounds(cell.x, cell.y, nz) and grid.is_solid(cell.x, cell.y, nz):
+			var hres: Dictionary = grid.damage_cell(Vector3i(cell.x, cell.y, nz), maxi(4, int(roundf(6.0 * d_mult))), false)
+			if bool(hres.get("broken", false)):
+				sim.stage_voxels_destroyed += 1
+	elif special == "wrecking_cleave":
+		_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs * 1.5), minf(6.5, 3.4 * c_mult), 36.0 * d_mult, VoxelTypes.Element.NONE, out_events)
+	elif special == "planet_crusher_quake":
+		_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs * 2.5), minf(9.5, 5.8 * c_mult), 64.0 * d_mult, VoxelTypes.Element.NONE, out_events)
+		step_collapse(sim, 0.10, out_events, true)
+
+
+func _carve_evo_crater(
+	sim: Variant,
+	center_world: Vector3,
+	radius_voxels: float,
+	power: float,
+	elem: int,
+	out_events: Array[Dictionary]
+) -> void:
+	var grid: VoxelGrid = sim.grid
+	var eff_r: float = clampf(radius_voxels, 1.0, BalanceConfigScript.CRATER_MAX_RADIUS)
+	var seed_i32: int = int(sim._rng.randi() & 0x7FFFFFFF)
+	var cres: Dictionary = grid.carve_crater(center_world, eff_r, power, elem, seed_i32 if seed_i32 != 0 else 1)
+	var cnt: int = int(cres.get("destroyed_count", 0))
+	var sc: int = int(cres.get("score_add", 0))
+	if cnt > 0 or sc > 0:
+		sim.stage_voxels_destroyed += maxi(0, cnt)
+		sim.score += sc
+		sim.high_score = maxi(sim.high_score, sim.score)
+		var scrap_g: float = sim._award_voxel_scrap(float(maxi(2, cnt)) * 0.45, 1.0, "manual" if elem == VoxelTypes.Element.NONE else "elemental")
+		out_events.append({
+			"type": "explosion",
+			"pos": center_world,
+			"radius": eff_r * grid.voxel_size,
+			"chain_depth": 1,
+			"destroyed_count": cnt,
+			"score_add": sc,
+			"scrap_add": scrap_g,
+			"rubble_positions": cres.get("rubble_positions", PackedVector3Array()),
+			"rubble_colors": cres.get("rubble_colors", PackedColorArray()),
+		})
+	var core_breaks: Variant = cres.get("core_breaks", [])
+	if core_breaks is Array:
+		for cb: Variant in core_breaks:
+			if cb is Dictionary:
+				var cbd: Dictionary = cb as Dictionary
+				var cb_ev: Dictionary = {
+					"type": "brick_break",
+					"pos": cbd.get("pos", center_world),
+					"mat_id": int(cbd.get("mat_id", 0)),
+					"color": cbd.get("color", Color.MAGENTA),
+					"kind": VoxelTypes.BrickKind.CORE,
+					"combo": sim.combo,
+					"score_add": sim._register_brick_break_score(1000, true),
+					"scrap_add": sim._award_voxel_scrap(25.0, 1.0, "manual"),
+				}
+				award_special_break_currencies(sim, cb_ev, out_events)
+				out_events.append(cb_ev)
+	var unlocks: Variant = cres.get("group_unlocks", [])
+	if unlocks is Array:
+		for ul: Variant in unlocks:
+			if ul is Dictionary:
+				out_events.append(ul as Dictionary)
 
 
 func spawn_prism_ball(
@@ -305,9 +543,11 @@ func spawn_prism_ball(
 			if source_ball != null:
 				b.element = source_ball.element
 				b.elem_charges = source_ball.elem_charges
+				b.evolution_id = source_ball.evolution_id
 			else:
 				b.element = VoxelTypes.Element.NONE
 				b.elem_charges = 0
+				b.evolution_id = sim.economy.get_active_evolution_id(VoxelTypes.Element.NONE)
 			sim.active_ball_count = sim._count_active_balls()
 			out_events.append({
 				"type": "prism_split",

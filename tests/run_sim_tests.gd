@@ -40,6 +40,7 @@ const VoxelChunkViewScript := preload("res://scripts/view/voxel_chunk_view.gd")
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
 const ProceduralStageBuilderScript := preload("res://scripts/levels/procedural_stage_builder.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -72,6 +73,7 @@ func _init() -> void:
 	_test_milestone4_core_analytics_preview_records_and_tiers()
 	_test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray()
 	_test_p1_5_rust_vs_gdscript_parity()
+	_test_milestone5_projectile_evolution_trees()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -2434,3 +2436,159 @@ func _test_p1_5_rust_vs_gdscript_parity() -> void:
 		"P1-5 Parity (Crater Carve): Rust destroyed=%d (soot=%d) vs GDScript destroyed=%d (soot=%d), delta=%.2f%%"
 		% [d_r, s_r, d_g, s_g, diff_pct * 100.0]
 	)
+
+
+# ==============================================================================
+# 23. Milestone 5: Projectile Evolution Trees (18 Nodes, 5 Trees, Signature Impacts)
+# ==============================================================================
+func _test_milestone5_projectile_evolution_trees() -> void:
+	print("--- Milestone 5: Projectile Evolution Trees ---")
+
+	# 1) 18-node JSON schema load & 5 element trees
+	var all_nodes: Array[Dictionary] = ProjectileEvolutionScript.get_all_nodes()
+	var n_std: int = ProjectileEvolutionScript.get_tree_nodes(0).size()
+	var n_fire: int = ProjectileEvolutionScript.get_tree_nodes(1).size()
+	var n_frost: int = ProjectileEvolutionScript.get_tree_nodes(2).size()
+	var n_volt: int = ProjectileEvolutionScript.get_tree_nodes(3).size()
+	var n_poison: int = ProjectileEvolutionScript.get_tree_nodes(4).size()
+	_assert(
+		all_nodes.size() == 18
+		and n_std == 3 and n_fire == 6 and n_frost == 3 and n_volt == 3 and n_poison == 3
+		and ProjectileEvolutionScript.is_valid_id("fire_supernova")
+		and ProjectileEvolutionScript.is_valid_id("std_planet_crusher")
+		and not ProjectileEvolutionScript.is_valid_id("nonexistent_evo"),
+		"M5 Evolution JSON: Loaded all 18 nodes across 5 trees (Std=%d Fire=%d Frost=%d Volt=%d Poison=%d)"
+		% [n_std, n_fire, n_frost, n_volt, n_poison]
+	)
+
+	# 2) Fire dual-branch prereq gating, atomic unlock, auto-equip without downgrade & switching
+	var sim := GameSim.new()
+	sim.load_incremental_stage(0, 0, 1, false)
+	sim.economy.scrap = 1e12
+	sim.economy.run_scrap = 1e12
+	sim.economy.lifetime_scrap = 1e12
+	sim.economy.add_core_shards(500)
+	sim.economy.record_stage_clear(2, 0)
+	sim.economy.ledger.grant_raw("essence", 1e6, "test")
+
+	var blocked_t2: bool = not sim.economy.can_unlock_evolution("fire_wildfire") and not sim.try_unlock_evolution("fire_wildfire")
+	var blocked_b2: bool = not sim.economy.can_unlock_evolution("fire_cluster_bomb")
+	var u_a1: bool = sim.try_unlock_evolution("fire_napalm")
+	var u_a2: bool = sim.try_unlock_evolution("fire_wildfire")
+	var u_a3: bool = sim.try_unlock_evolution("fire_solar_inferno")
+	var active_after_a3: String = sim.economy.get_active_evolution_id(1)
+	# Unlocking lower-tier Branch B T1 must NOT downgrade already-equipped Branch A T3
+	var u_b1: bool = sim.try_unlock_evolution("fire_explosive")
+	var kept_a3: bool = (sim.economy.get_active_evolution_id(1) == "fire_solar_inferno")
+	var u_b2: bool = sim.try_unlock_evolution("fire_cluster_bomb")
+	var u_b3: bool = sim.try_unlock_evolution("fire_supernova")
+	var switched_a: bool = sim.select_evolution("fire_solar_inferno") and sim.economy.get_active_evolution_id(1) == "fire_solar_inferno"
+	var switched_b: bool = sim.select_evolution("fire_supernova") and sim.economy.get_active_evolution_id(1) == "fire_supernova"
+	var saw_unlock_ev: bool = false
+	for ev: Dictionary in sim.step(DT):
+		if str(ev.get("type", "")) == "evolution_unlocked":
+			saw_unlock_ev = true
+	_assert(
+		blocked_t2 and blocked_b2
+		and u_a1 and u_a2 and u_a3 and active_after_a3 == "fire_solar_inferno"
+		and u_b1 and kept_a3 and u_b2 and u_b3
+		and switched_a and switched_b and saw_unlock_ev,
+		"M5 Dual-Branch Fire: Prereq gating, non-downgrading auto-equip, A<->B switching & evolution_unlocked event"
+	)
+
+	# 3) Serve stamping & signature impact helpers across all 5 trees
+	var baseline_vox: int = _run_m5_impact_probe(0, "")
+	var planet_res: Dictionary = _run_m5_impact_probe_detail(0, "std_planet_crusher", ["std_steel_ball", "std_wrecking_ball", "std_planet_crusher"])
+	var cluster_res: Dictionary = _run_m5_impact_probe_detail(1, "fire_cluster_bomb", ["fire_explosive", "fire_cluster_bomb"])
+	var supernova_res: Dictionary = _run_m5_impact_probe_detail(1, "fire_supernova", ["fire_explosive", "fire_cluster_bomb", "fire_supernova"])
+	var abszero_res: Dictionary = _run_m5_impact_probe_detail(2, "frost_absolute_zero", ["frost_icicle", "frost_glacial_spear", "frost_absolute_zero"])
+	var thunder_res: Dictionary = _run_m5_impact_probe_detail(3, "volt_thunder_god", ["volt_chain", "volt_tesla_storm", "volt_thunder_god"])
+	var bio_res: Dictionary = _run_m5_impact_probe_detail(4, "poison_biohazard", ["poison_corrosive_acid", "poison_plague", "poison_biohazard"])
+
+	_assert(
+		int(planet_res["broken"]) > baseline_vox * 2
+		and bool(planet_res["saw_evo_event"])
+		and str(planet_res["stamped_id"]) == "std_planet_crusher",
+		"M5 Standard Planet Crusher: Serve-stamped & carves massively deeper (%d vs base %d vox) + emits evolution_impact"
+		% [int(planet_res["broken"]), baseline_vox]
+	)
+	_assert(
+		int(cluster_res["broken"]) > baseline_vox
+		and int(supernova_res["broken"]) > int(cluster_res["broken"])
+		and bool(cluster_res["saw_evo_event"])
+		and bool(supernova_res["saw_evo_event"]),
+		"M5 Fire B Cluster Bomb (%d vox) & Supernova (%d vox): Radial sub-craters & evolution_impact verified"
+		% [int(cluster_res["broken"]), int(supernova_res["broken"])]
+	)
+	_assert(
+		int(abszero_res["broken"]) > baseline_vox
+		and bool(abszero_res["saw_evo_event"])
+		and int(thunder_res["broken"]) > baseline_vox
+		and bool(thunder_res["saw_evo_event"])
+		and int(bio_res["broken"]) > baseline_vox
+		and bool(bio_res["saw_evo_event"]),
+		"M5 Frost Absolute Zero (%d), Lightning Thunder God (%d) & Poison Biohazard (%d): Signature impacts & events verified"
+		% [int(abszero_res["broken"]), int(thunder_res["broken"]), int(bio_res["broken"])]
+	)
+
+
+func _run_m5_impact_probe(elem_id: int, evo_id: String) -> int:
+	var res: Dictionary = _run_m5_impact_probe_detail(elem_id, evo_id, [])
+	return int(res.get("broken", 0))
+
+
+func _run_m5_impact_probe_detail(elem_id: int, evo_id: String, unlock_chain: Array[String]) -> Dictionary:
+	var sim := GameSim.new()
+	sim.load_incremental_stage(0, 0, 1, false)
+	sim.economy.scrap = 1e14
+	sim.economy.run_scrap = 1e14
+	sim.economy.lifetime_scrap = 1e14
+	sim.economy.add_core_shards(1000)
+	sim.economy.record_stage_clear(2, 0)
+	sim.economy.ledger.grant_raw("essence", 1e7, "test")
+	if elem_id == BalanceConfigScript.ELEM_POISON:
+		sim.try_buy_upgrade("elem_poison_unlock", 1)
+	for uid: String in unlock_chain:
+		sim.try_unlock_evolution(uid)
+	if not evo_id.is_empty():
+		sim.select_evolution(evo_id)
+	if elem_id > 0:
+		sim.request_select_element(elem_id)
+
+	sim.grid.clear()
+	sim.grid.fill_box(0, 0, 0, sim.grid.width - 1, 0, sim.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim.grid.fill_box(18, 1, 24, 46, 18, 42, VoxelPalettes.MAT_BRICK_RED)
+	sim.grid.set_voxel(4, 1, 10, VoxelPalettes.MAT_CORE_MAGENTA)
+	if elem_id == VoxelTypes.Element.FROST:
+		for z: int in range(34, 43):
+			for y: int in range(4, 12):
+				for x: int in range(28, 37):
+					sim.grid.set_elem_status(x, y, z, VoxelTypes.ElemStatus.FROZEN, 6.0)
+
+	var before_rem: int = sim.grid.remaining_destructible
+	var target_w: Vector3 = sim.grid.cell_to_world_center(Vector3i(32, 8, 42))
+	sim.set_aim(0.0, 0.0, target_w)
+	sim.launch_serve()
+	var stamped: String = sim.balls[0].evolution_id
+	# Place ball cleanly in front of the target wall heading straight in
+	var b: VoxelTypes.BallState = sim.balls[0]
+	b.active = true
+	b.element = elem_id
+	b.elem_charges = 5 if elem_id > 0 else 0
+	b.evolution_id = evo_id
+	b.pos = target_w + Vector3(0.0, 0.0, 2.2)
+	b.prev_pos = b.pos
+	b.speed = 26.0
+	b.vel = Vector3(0.0, 0.0, -26.0)
+
+	var saw_evo_ev: bool = false
+	for _t: int in range(30):
+		for ev: Dictionary in sim.step(DT):
+			if str(ev.get("type", "")) == "evolution_impact" and str(ev.get("evo_id", "")) == evo_id:
+				saw_evo_ev = true
+	var broken: int = maxi(0, before_rem - sim.grid.remaining_destructible)
+	return {
+		"broken": broken,
+		"saw_evo_event": saw_evo_ev,
+		"stamped_id": stamped,
+	}

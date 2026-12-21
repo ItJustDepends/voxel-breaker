@@ -11,6 +11,7 @@ extends Node3D
 
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 
 const MAX_BLAST_LIGHTS: int = 6
 const MAX_ARC_SEGMENTS: int = 256
@@ -230,6 +231,10 @@ func _setup_gpu_particles() -> void:
 	_shard_gpu.draw_pass_1 = shard_mesh
 	add_child(_shard_gpu)
 
+	_setup_ember_and_fire_particles(arena_aabb)
+
+
+func _setup_ember_and_fire_particles(arena_aabb: AABB) -> void:
 	# 3. Bright Flying HDR Voxel Embers & Sparks
 	_ember_gpu = GPUParticles3D.new()
 	_ember_gpu.name = "VoxelEmberParticles"
@@ -1045,6 +1050,120 @@ func spawn_tier_evolution_burst(pos: Vector3, tier: int) -> void:
 	spawn_blast_light(pos + Vector3(0.0, 1.2, 0.0), accent, 12.0, 6.2, 0.26)
 	_spawn_shockwave(pos + Vector3(0.0, 0.25, 0.0), Vector3.UP, 4.2 + float(tier) * 0.45, 0.44, accent)
 	_emit_embers(pos + Vector3(0.0, 1.0, 0.0), bright, _scaled_count(22), 4.5, 13.5)
+
+
+func spawn_evolution_impact(evo_id: String, pos: Vector3, tier: int = 1) -> void:
+	_ensure_initialized()
+	if evo_id.is_empty():
+		return
+	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	var t: int = clampi(tier if tier > 0 else int(spec.get("tier", 1)), 1, 3)
+	var core_col: Color = spec.get("core_color", Color(1.0, 0.72, 0.24))
+	var trail_col: Color = spec.get("trail_color", core_col)
+	if evo_id.begins_with("fire_"):
+		_spawn_evo_fire_impact(evo_id, pos, t, core_col, trail_col)
+	elif evo_id.begins_with("frost_"):
+		_spawn_evo_frost_impact(evo_id, pos, t, core_col, trail_col)
+	elif evo_id.begins_with("volt_"):
+		_spawn_evo_volt_impact(evo_id, pos, t, core_col, trail_col)
+	elif evo_id.begins_with("poison_"):
+		_spawn_evo_poison_impact(evo_id, pos, t, core_col, trail_col)
+	else:
+		_spawn_evo_std_impact(evo_id, pos, t, core_col, trail_col)
+
+
+func _spawn_evo_fire_impact(evo_id: String, pos: Vector3, tier: int, core_col: Color, trail_col: Color) -> void:
+	var rad: float = 2.0 + float(tier) * 1.1
+	spawn_blast_light(pos, core_col, 9.0 + float(tier) * 4.5, 5.5 + float(tier) * 2.0, 0.18 + float(tier) * 0.04)
+	_spawn_flash_core(pos, 1.4 + float(tier) * 0.85, 0.13 + float(tier) * 0.02, Color(core_col.r * 2.4, core_col.g * 2.0, core_col.b * 1.6))
+	_emit_fire_cubes(pos, core_col, _scaled_count(8 + tier * 6), 3.0, 8.5 + float(tier) * 2.2, 0.95 + float(tier) * 0.22)
+	_emit_embers(pos, trail_col, _scaled_count(12 + tier * 8), 6.5, 16.5 + float(tier) * 3.0)
+	if evo_id == "fire_cluster_bomb" or evo_id == "fire_supernova":
+		var subs: int = 4 if evo_id == "fire_supernova" else 3
+		var sub_r: float = 2.2 if evo_id == "fire_supernova" else 1.65
+		for k: int in range(subs):
+			var ang: float = float(k) * (TAU / float(subs)) + _rng.randf_range(-0.25, 0.25)
+			var sub_p: Vector3 = pos + Vector3(cos(ang) * sub_r, _rng.randf_range(-0.35, 0.65), sin(ang) * sub_r)
+			_emit_fire_cubes(sub_p, trail_col, _scaled_count(6), 2.5, 7.5, 1.1)
+			_emit_embers(sub_p, core_col, _scaled_count(8), 5.5, 14.0)
+	if evo_id == "fire_supernova" or evo_id == "fire_solar_inferno":
+		_spawn_shockwave(pos, Vector3.BACK, rad * 1.55, 0.36, core_col)
+		_spawn_shockwave(pos, Vector3.UP, rad * 1.35, 0.32, trail_col)
+		if _can_spawn_smoke(pos):
+			_emit_smoke_cubes(pos, Color(0.20, 0.16, 0.14), _scaled_count(16), 2.8, 7.2, 1.35)
+		if _rubble_sim != null:
+			_rubble_sim.wake_rubble_in_sphere(pos, rad * 1.6, 15.0)
+	elif tier >= 2:
+		_spawn_shockwave(pos, Vector3.UP, rad * 1.15, 0.26, trail_col)
+
+
+func _spawn_evo_frost_impact(evo_id: String, pos: Vector3, tier: int, core_col: Color, trail_col: Color) -> void:
+	spawn_blast_light(pos, core_col, 8.5 + float(tier) * 4.5, 5.2 + float(tier) * 1.8, 0.18 + float(tier) * 0.04)
+	_spawn_flash_core(pos, 1.2 + float(tier) * 0.75, 0.13, Color(core_col.r * 1.8, core_col.g * 2.2, core_col.b * 2.6))
+	_emit_shards(pos, core_col, _scaled_count(10 + tier * 8), 6.5, 15.0 + float(tier) * 3.5)
+	_emit_embers(pos, trail_col, _scaled_count(8 + tier * 6), 5.0, 13.5 + float(tier) * 2.5)
+	if evo_id == "frost_absolute_zero":
+		_spawn_shockwave(pos, Vector3.BACK, 6.2, 0.36, Color(0.84, 0.98, 1.0, 0.96))
+		_spawn_shockwave(pos, Vector3.UP, 5.4, 0.32, trail_col)
+		if _can_spawn_smoke(pos):
+			_emit_smoke_cubes(pos, Color(0.78, 0.94, 1.0), _scaled_count(14), 2.2, 5.8, 1.20)
+	elif tier >= 2:
+		_spawn_shockwave(pos, Vector3.BACK, 3.8, 0.25, core_col)
+
+
+func _spawn_evo_volt_impact(evo_id: String, pos: Vector3, tier: int, core_col: Color, trail_col: Color) -> void:
+	spawn_blast_light(pos, core_col, 9.5 + float(tier) * 5.0, 5.8 + float(tier) * 2.2, 0.18 + float(tier) * 0.04)
+	_spawn_flash_core(pos, 1.2 + float(tier) * 0.75, 0.12, Color(core_col.r * 2.0, core_col.g * 2.0, core_col.b * 2.8))
+	_emit_embers(pos, trail_col, _scaled_count(12 + tier * 7), 7.0, 18.0 + float(tier) * 3.0)
+	var arc_n: int = 2 if tier == 1 else (4 if tier == 2 else 5)
+	var arc_r: float = 2.0 + float(tier) * 0.95
+	for k: int in range(arc_n):
+		var ang: float = float(k) * (TAU / float(arc_n)) + _rng.randf_range(-0.3, 0.3)
+		var dst: Vector3 = pos + Vector3(cos(ang) * arc_r, _rng.randf_range(-0.5, 1.3), sin(ang) * arc_r)
+		spawn_lightning_arc(pos, dst, core_col)
+	if evo_id == "volt_thunder_god":
+		# Sky-splitting thunderbolt pillar crashing down into the struck bastion!
+		var sky_top: Vector3 = pos + Vector3(0.0, 22.0, 0.0)
+		for b: int in range(3):
+			var off := Vector3(_rng.randf_range(-0.45, 0.45), 0.0, _rng.randf_range(-0.45, 0.45))
+			spawn_lightning_arc(sky_top + off * 2.2, pos + off * 0.4, Color(0.95, 0.92, 1.0))
+		_spawn_shockwave(pos, Vector3.UP, 6.4, 0.36, core_col)
+		_spawn_shockwave(pos, Vector3.BACK, 4.8, 0.30, trail_col)
+	elif tier >= 2:
+		_spawn_shockwave(pos, Vector3.UP, 4.0, 0.26, trail_col)
+
+
+func _spawn_evo_poison_impact(evo_id: String, pos: Vector3, tier: int, core_col: Color, trail_col: Color) -> void:
+	spawn_blast_light(pos, core_col, 8.0 + float(tier) * 4.2, 4.8 + float(tier) * 1.8, 0.18 + float(tier) * 0.04)
+	_emit_shards(pos, core_col.darkened(0.25), _scaled_count(8 + tier * 6), 4.5, 11.5 + float(tier) * 2.2)
+	_emit_embers(pos, trail_col, _scaled_count(10 + tier * 7), 4.0, 12.0 + float(tier) * 2.0)
+	if evo_id == "poison_biohazard":
+		_spawn_flash_core(pos, 2.8, 0.15, Color(1.4, 2.5, 0.45))
+		_spawn_shockwave(pos, Vector3.UP, 6.2, 0.38, core_col)
+		_spawn_shockwave(pos, Vector3.BACK, 4.6, 0.30, trail_col)
+		if _can_spawn_smoke(pos):
+			_emit_smoke_cubes(pos, Color(0.26, 0.56, 0.18), _scaled_count(18), 2.0, 6.2, 1.32)
+	else:
+		_spawn_shockwave(pos, Vector3.UP, 2.4 + float(tier) * 1.1, 0.25, core_col)
+		if tier >= 2 and _can_spawn_smoke(pos):
+			_emit_smoke_cubes(pos, Color(0.24, 0.50, 0.22), _scaled_count(8), 1.6, 4.4, 0.95)
+
+
+func _spawn_evo_std_impact(evo_id: String, pos: Vector3, tier: int, core_col: Color, trail_col: Color) -> void:
+	spawn_blast_light(pos, trail_col, 8.5 + float(tier) * 4.5, 5.2 + float(tier) * 2.0, 0.18 + float(tier) * 0.05)
+	_spawn_flash_core(pos, 1.3 + float(tier) * 0.80, 0.13, Color(core_col.r * 2.2, core_col.g * 2.1, core_col.b * 1.8))
+	_emit_shards(pos, core_col, _scaled_count(10 + tier * 7), 6.5, 16.0 + float(tier) * 3.0)
+	_emit_embers(pos, trail_col, _scaled_count(10 + tier * 6), 6.5, 16.5 + float(tier) * 3.0)
+	if evo_id == "std_planet_crusher":
+		_spawn_shockwave(pos + Vector3(0.0, 0.2, 0.0), Vector3.UP, 7.6, 0.44, core_col)
+		_spawn_shockwave(pos + Vector3(0.0, 0.25, 0.0), Vector3.UP, 5.2, 0.34, trail_col)
+		spawn_collapse_dust_vents(pos, 5.5, 180)
+		if _rubble_sim != null:
+			_rubble_sim.wake_rubble_in_sphere(pos, 7.5, 16.5)
+	elif tier >= 2:
+		_spawn_shockwave(pos + Vector3(0.0, 0.15, 0.0), Vector3.UP, 4.4, 0.30, trail_col)
+		if _rubble_sim != null:
+			_rubble_sim.wake_rubble_in_sphere(pos, 4.2, 11.5)
 
 
 func spawn_split_gate_flash(pos: Vector3, mult: int) -> void:

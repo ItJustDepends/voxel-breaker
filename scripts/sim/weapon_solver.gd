@@ -226,7 +226,8 @@ func step_3d(
 	meteor_active: bool,
 	golden_pinata: VoxelTypes.GoldenPinataState = null,
 	player_power_mult: float = 1.0,
-	slugger_fever: bool = false
+	slugger_fever: bool = false,
+	active_evolutions: Dictionary = {}
 ) -> Array[Dictionary]:
 	var out_events: Array[Dictionary] = []
 
@@ -326,7 +327,8 @@ func step_3d(
 				core_positions,
 				meteor_active,
 				player_power_mult,
-				slugger_fever
+				slugger_fever,
+				active_evolutions
 			)
 			if not hit_ev.is_empty():
 				connected_ball = true
@@ -364,7 +366,7 @@ func step_3d(
 		for ball: VoxelTypes.BallState in balls:
 			if not ball.active or ball.vel.z <= 0.0:
 				continue
-			var bunt_ev: Dictionary = _try_resolve_bunt_hit_3d(ball, player, strike_center, bunt_extents)
+			var bunt_ev: Dictionary = _try_resolve_bunt_hit_3d(ball, player, strike_center, bunt_extents, active_evolutions)
 			if not bunt_ev.is_empty():
 				bunted = true
 				out_events.append(bunt_ev)
@@ -552,6 +554,85 @@ func _crosshair_dir_from(player: PlayerController, origin_pos: Vector3) -> Vecto
 	return raw
 
 
+func _grade_swing_hit_3d(
+	eval_pos: Vector3,
+	strike_center: Vector3,
+	extents: Vector3,
+	approach_vz: float
+) -> Dictionary:
+	var t_err: float = (eval_pos.z - strike_center.z) / maxf(1.0, approach_vz)
+	var rel_x: float = clampf((eval_pos.x - strike_center.x) / maxf(0.1, extents.x), -1.0, 1.0)
+	var rel_y: float = clampf((eval_pos.y - strike_center.y) / maxf(0.1, extents.y), -1.0, 1.0)
+	var radial_sq: float = rel_x * rel_x + rel_y * rel_y
+	var sweet_win: float = tempo.sweet_spot_window if tempo != null else config.sweet_spot_window
+	var good_win: float = tempo.good_window if tempo != null else config.good_window
+	var grade: int = VoxelTypes.HitGrade.GOOD
+	if absf(t_err) <= sweet_win:
+		grade = VoxelTypes.HitGrade.SWEET_SPOT if radial_sq <= 0.7225 else VoxelTypes.HitGrade.GOOD
+	elif absf(t_err) <= good_win:
+		grade = VoxelTypes.HitGrade.GOOD
+	elif t_err < -good_win:
+		grade = VoxelTypes.HitGrade.EARLY
+	else:
+		grade = VoxelTypes.HitGrade.LATE
+	return {"grade": grade, "rel_x": rel_x, "rel_y": rel_y}
+
+
+func _apply_swing_charge_and_tier(
+	ball: VoxelTypes.BallState,
+	grade: int,
+	is_meteor_in: bool,
+	slugger_fever: bool
+) -> Dictionary:
+	var charge_t: int = 3 if slugger_fever else _released_charge_tier
+	var charge_dmg_mult: float = 5.0
+	var charge_spd_mult: float = 1.0
+	var charge_pierce: int = 0
+	match charge_t:
+		1:
+			charge_dmg_mult = 8.0
+			charge_spd_mult = 1.15
+			charge_pierce = 1
+		2:
+			charge_dmg_mult = 15.0
+			charge_spd_mult = 1.28
+			charge_pierce = 2
+		3:
+			charge_dmg_mult = 25.0
+			charge_spd_mult = 1.38
+			charge_pierce = 4
+
+	var is_meteor_hit: bool = is_meteor_in
+	if slugger_fever:
+		charge_dmg_mult = 50.0
+		is_meteor_hit = true
+		ball.meteor = true
+		ball.pierce_charges = maxi(ball.pierce_charges, 6)
+	elif charge_t >= 3 and grade == VoxelTypes.HitGrade.SWEET_SPOT:
+		is_meteor_hit = true
+		ball.meteor = true
+		ball.pierce_charges = maxi(ball.pierce_charges, 4)
+	else:
+		ball.pierce_charges += charge_pierce
+
+	var resolved_tier: int = 0
+	if charge_t >= 3 or slugger_fever:
+		resolved_tier = 4
+	elif is_meteor_hit:
+		resolved_tier = 3
+	elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
+		resolved_tier = 2
+	elif charge_t >= 1:
+		resolved_tier = 1
+	return {
+		"charge_t": charge_t,
+		"dmg_mult": charge_dmg_mult,
+		"spd_mult": charge_spd_mult,
+		"meteor": is_meteor_hit,
+		"tier": resolved_tier,
+	}
+
+
 func _try_resolve_swing_hit_3d(
 	ball: VoxelTypes.BallState,
 	player: PlayerController,
@@ -560,7 +641,8 @@ func _try_resolve_swing_hit_3d(
 	core_positions: Array[Vector3],
 	meteor_active: bool,
 	player_power_mult: float = 1.0,
-	slugger_fever: bool = false
+	slugger_fever: bool = false,
+	active_evolutions: Dictionary = {}
 ) -> Dictionary:
 	if not _segment_in_box(ball.prev_pos, ball.pos, ball.radius, strike_center, extents):
 		return {}
@@ -570,29 +652,12 @@ func _try_resolve_swing_hit_3d(
 	if ball.prev_pos.z < strike_z and ball.pos.z > strike_z:
 		var seg_dz: float = ball.pos.z - ball.prev_pos.z
 		if seg_dz > 1e-6:
-			var cross_t: float = (strike_z - ball.prev_pos.z) / seg_dz
-			eval_pos = ball.prev_pos.lerp(ball.pos, cross_t)
+			eval_pos = ball.prev_pos.lerp(ball.pos, (strike_z - ball.prev_pos.z) / seg_dz)
 
-	var approach_vz: float = maxf(1.0, ball.vel.z)
-	var t_err: float = (eval_pos.z - strike_z) / approach_vz
-	var rel_x: float = clampf((eval_pos.x - strike_center.x) / maxf(0.1, extents.x), -1.0, 1.0)
-	var rel_y: float = clampf((eval_pos.y - strike_center.y) / maxf(0.1, extents.y), -1.0, 1.0)
-	var radial_sq: float = rel_x * rel_x + rel_y * rel_y
-
-	var sweet_win: float = tempo.sweet_spot_window if tempo != null else config.sweet_spot_window
-	var good_win: float = tempo.good_window if tempo != null else config.good_window
-	var grade: int = VoxelTypes.HitGrade.GOOD
-	if absf(t_err) <= sweet_win:
-		if radial_sq <= 0.7225: # 0.85^2
-			grade = VoxelTypes.HitGrade.SWEET_SPOT
-		else:
-			grade = VoxelTypes.HitGrade.GOOD
-	elif absf(t_err) <= good_win:
-		grade = VoxelTypes.HitGrade.GOOD
-	elif t_err < -good_win:
-		grade = VoxelTypes.HitGrade.EARLY
-	else:
-		grade = VoxelTypes.HitGrade.LATE
+	var graded: Dictionary = _grade_swing_hit_3d(eval_pos, strike_center, extents, ball.vel.z)
+	var grade: int = int(graded["grade"])
+	var rel_x: float = float(graded["rel_x"])
+	var rel_y: float = float(graded["rel_y"])
 
 	# Crosshair-driven aim direction with subtle timing English on Early/Late
 	var dir: Vector3 = _crosshair_dir_from(player, eval_pos)
@@ -641,37 +706,12 @@ func _try_resolve_swing_hit_3d(
 			ball.meteor = false
 			ball.pierce_charges = 0
 
-	var charge_t: int = 3 if slugger_fever else _released_charge_tier
-	var charge_dmg_mult: float = 5.0
-	var charge_spd_mult: float = 1.0
-	var charge_pierce: int = 0
-	match charge_t:
-		1:
-			charge_dmg_mult = 8.0
-			charge_spd_mult = 1.15
-			charge_pierce = 1
-		2:
-			charge_dmg_mult = 15.0
-			charge_spd_mult = 1.28
-			charge_pierce = 2
-		3:
-			charge_dmg_mult = 25.0
-			charge_spd_mult = 1.38
-			charge_pierce = 4
-
-	if slugger_fever:
-		charge_dmg_mult = 50.0
-		is_meteor_hit = true
-		ball.meteor = true
-		ball.pierce_charges = maxi(ball.pierce_charges, 6)
-	elif charge_t >= 3 and grade == VoxelTypes.HitGrade.SWEET_SPOT:
-		is_meteor_hit = true
-		ball.meteor = true
-		ball.pierce_charges = maxi(ball.pierce_charges, 4)
-	else:
-		ball.pierce_charges += charge_pierce
-
-	out_speed *= charge_spd_mult
+	var chg_res: Dictionary = _apply_swing_charge_and_tier(ball, grade, is_meteor_hit, slugger_fever)
+	var charge_t: int = int(chg_res["charge_t"])
+	var charge_dmg_mult: float = float(chg_res["dmg_mult"])
+	is_meteor_hit = bool(chg_res["meteor"])
+	var resolved_tier: int = int(chg_res["tier"])
+	out_speed *= float(chg_res["spd_mult"])
 
 	if is_air_slam:
 		out_speed *= config.air_slam_speed_mult
@@ -691,16 +731,6 @@ func _try_resolve_swing_hit_3d(
 	else:
 		ball.overcharged = false
 
-	var resolved_tier: int = 0
-	if charge_t >= 3 or slugger_fever:
-		resolved_tier = 4
-	elif is_meteor_hit:
-		resolved_tier = 3
-	elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
-		resolved_tier = 2
-	elif charge_t >= 1:
-		resolved_tier = 1
-
 	var speed_cap: float = minf(max_out_spd * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
 	ball.forecourt_bounces = 0
 	ball.worker_shot = false
@@ -708,6 +738,7 @@ func _try_resolve_swing_hit_3d(
 	ball.missed_by_player = false
 	ball.flyby_cooldown = 0.0
 	ball.impact_tier = resolved_tier
+	ball.evolution_id = str(active_evolutions.get(str(ball.element), ""))
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
@@ -732,6 +763,7 @@ func _try_resolve_swing_hit_3d(
 		"overcharged": ball.overcharged,
 		"charge_tier": charge_t,
 		"impact_tier": resolved_tier,
+		"evolution_id": ball.evolution_id,
 		"cataclysm": charge_t >= 3,
 		"dmg_mult": ball.dmg_mult,
 	}
@@ -741,7 +773,8 @@ func _try_resolve_bunt_hit_3d(
 	ball: VoxelTypes.BallState,
 	player: PlayerController,
 	strike_center: Vector3,
-	extents: Vector3
+	extents: Vector3,
+	active_evolutions: Dictionary = {}
 ) -> Dictionary:
 	if not _segment_in_box(ball.prev_pos, ball.pos, ball.radius, strike_center, extents):
 		return {}
@@ -759,6 +792,7 @@ func _try_resolve_bunt_hit_3d(
 	ball.missed_by_player = false
 	ball.flyby_cooldown = 0.0
 	ball.impact_tier = 0
+	ball.evolution_id = str(active_evolutions.get(str(ball.element), ""))
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = 2.0
@@ -782,6 +816,7 @@ func _try_resolve_bunt_hit_3d(
 		"element": ball.element,
 		"overcharged": false,
 		"impact_tier": 0,
+		"evolution_id": ball.evolution_id,
 	}
 
 

@@ -11,6 +11,7 @@ const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -119,6 +120,9 @@ var avg_clear_sec: float = 0.0
 var total_clears_timed: int = 0
 var cosmetic_trail_id: String = "default"
 var unlocked_trails: Array[String] = ["default"]
+# Milestone 5: Projectile Evolution Trees (permanent across Ascensions)
+var evolutions_unlocked: Array[String] = []
+var active_evolutions: Dictionary = {} # str(elem_id) -> evo_id
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
 var colorblind_mode: bool = false
@@ -264,6 +268,8 @@ func reset_all() -> void:
 	total_clears_timed = 0
 	cosmetic_trail_id = "default"
 	unlocked_trails = ["default"]
+	evolutions_unlocked.clear()
+	active_evolutions.clear()
 	damage_number_density = 2
 	camera_shake_scale = 1.0
 	colorblind_mode = false
@@ -954,6 +960,77 @@ func has_any_affordable_upgrade() -> bool:
 	return false
 
 
+func _evolution_cost_map(node: Dictionary) -> Dictionary:
+	var cost_map: Dictionary = {}
+	var c_scrap: float = float(node.get("cost_scrap", 0.0))
+	var c_essence: float = float(node.get("cost_essence", 0.0))
+	var c_shards: int = int(node.get("cost_shards", 0))
+	if c_scrap > 0.0:
+		cost_map["scrap"] = c_scrap
+	if c_essence > 0.0:
+		cost_map["essence"] = c_essence
+	if c_shards > 0:
+		cost_map["shards"] = float(c_shards)
+	return cost_map
+
+
+func is_evolution_unlocked(evo_id: String) -> bool:
+	if evo_id.is_empty():
+		return false
+	return evolutions_unlocked.has(evo_id)
+
+
+func can_unlock_evolution(evo_id: String) -> bool:
+	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	if node.is_empty() or is_evolution_unlocked(evo_id):
+		return false
+	var parent_id: String = str(node.get("parent_id", ""))
+	if not parent_id.is_empty() and not is_evolution_unlocked(parent_id):
+		return false
+	var cost_map: Dictionary = _evolution_cost_map(node)
+	return ledger.can_afford(cost_map)
+
+
+func try_unlock_evolution(evo_id: String) -> bool:
+	if not can_unlock_evolution(evo_id):
+		return false
+	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	var cost_map: Dictionary = _evolution_cost_map(node)
+	if not cost_map.is_empty() and not ledger.spend(cost_map):
+		return false
+	evolutions_unlocked.append(evo_id)
+	var elem_key: String = str(int(node.get("element", 0)))
+	var cur_id: String = str(active_evolutions.get(elem_key, ""))
+	var cur_tier: int = int(ProjectileEvolutionScript.get_node(cur_id).get("tier", 0)) if not cur_id.is_empty() else 0
+	var new_tier: int = int(node.get("tier", 1))
+	if cur_id.is_empty() or new_tier >= cur_tier:
+		active_evolutions[elem_key] = evo_id
+	recompute_stats()
+	return true
+
+
+func select_evolution(evo_id: String) -> bool:
+	if not ProjectileEvolutionScript.is_valid_id(evo_id) or not is_evolution_unlocked(evo_id):
+		return false
+	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	active_evolutions[str(int(node.get("element", 0)))] = evo_id
+	return true
+
+
+func get_active_evolution_id(elem_id: int) -> String:
+	var evo_id: String = str(active_evolutions.get(str(elem_id), ""))
+	if evo_id.is_empty() or not is_evolution_unlocked(evo_id):
+		return ""
+	return evo_id
+
+
+func get_active_evolution_spec(elem_id: int) -> Dictionary:
+	var evo_id: String = get_active_evolution_id(elem_id)
+	if evo_id.is_empty():
+		return {}
+	return ProjectileEvolutionScript.get_node(evo_id)
+
+
 func calc_pending_permits() -> int:
 	var div_lv: int = get_level("asc_permit_dividends")
 	var div_mult: float = 1.0 + 0.25 * float(div_lv)
@@ -1230,6 +1307,8 @@ func to_dict() -> Dictionary:
 		"best_scrap_per_sec": ledger.best_scrap_per_sec if ledger != null else 0.0,
 		"cosmetic_trail_id": cosmetic_trail_id,
 		"unlocked_trails": unlocked_trails.duplicate(),
+		"evolutions_unlocked": evolutions_unlocked.duplicate(),
+		"active_evolutions": active_evolutions.duplicate(true),
 		"settings": {
 			"damage_number_density": damage_number_density,
 			"camera_shake_scale": camera_shake_scale,
@@ -1318,6 +1397,22 @@ func from_dict(d: Dictionary) -> void:
 				unlocked_trails.append(tid)
 	var saved_tid: String = str(d.get("cosmetic_trail_id", "default")).strip_edges()
 	cosmetic_trail_id = saved_tid if (_is_valid_trail_id(saved_tid) and unlocked_trails.has(saved_tid)) else "default"
+
+	evolutions_unlocked.clear()
+	active_evolutions.clear()
+	var ev_u_v: Variant = d.get("evolutions_unlocked", [])
+	if ev_u_v is Array:
+		for item: Variant in (ev_u_v as Array):
+			var eid: String = str(item).strip_edges()
+			if ProjectileEvolutionScript.is_valid_id(eid) and not evolutions_unlocked.has(eid):
+				evolutions_unlocked.append(eid)
+	var ev_a_v: Variant = d.get("active_evolutions", {})
+	if ev_a_v is Dictionary:
+		for k: Variant in (ev_a_v as Dictionary).keys():
+			var eid: String = str((ev_a_v as Dictionary)[k]).strip_edges()
+			if ProjectileEvolutionScript.is_valid_id(eid) and evolutions_unlocked.has(eid):
+				var node: Dictionary = ProjectileEvolutionScript.get_node(eid)
+				active_evolutions[str(int(node.get("element", 0)))] = eid
 
 	var m4_cfg_v: Variant = d.get("settings", {})
 	var m4_cfg: Dictionary = (m4_cfg_v as Dictionary) if m4_cfg_v is Dictionary else {}

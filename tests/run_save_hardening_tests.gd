@@ -19,7 +19,9 @@ extends SceneTree
 ##      and corrupted/wrong-type contract field sanitization)
 ##  (j) Milestone 4 SHA-256 Save Export/Import ("VS1:<base64>"), non-mutating validation,
 ##      atomic import with .bak1 backup rotation, tampered export rejection, pre-M4 v2
-##      backward compatibility, and M4 field/settings sanitization.
+##      backward compatibility, and M4 field/settings sanitization
+##  (k) Milestone 5 Projectile Evolution Tree persistence, pre-M5 v2 backward compatibility,
+##      and toxic/locked/cross-element evolution sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -81,6 +83,7 @@ func _run_all() -> void:
 	_test_h_cloud_conflict_resolution_and_offline_guards()
 	_test_i_milestone3_contracts_save_compatibility()
 	_test_j_milestone4_export_import_and_sanitization()
+	_test_k_milestone5_evolutions_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -1428,6 +1431,179 @@ func _test_j_milestone4_export_import_and_sanitization() -> void:
 
 	sb.call("clear_test_cloud_store")
 	sb.free()
+
+
+# ==============================================================================
+# (k) Milestone 5 Projectile Evolution Trees Persistence & Sanitization
+# ==============================================================================
+func _test_k_milestone5_evolutions_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (k1) Full M5 evolution save -> export/import -> disk round-trip across all 5 trees ---
+	var sim_m5 := MockSim.new()
+	sim_m5.stage_number = 6
+	sim_m5.economy.scrap = 88000.0
+	sim_m5.economy.lifetime_scrap = 500000.0
+	var econ_m5: Dictionary = sim_m5.economy.to_dict()
+	econ_m5["evolutions_unlocked"] = [
+		"std_steel_ball",
+		"std_wrecking_ball",
+		"fire_napalm",
+		"fire_explosive",
+		"fire_supernova",
+		"frost_icicle",
+		"volt_chain",
+		"poison_corrosive_acid",
+	]
+	econ_m5["active_evolutions"] = {
+		"0": "std_wrecking_ball",
+		"1": "fire_supernova",
+		"2": "frost_icicle",
+		"3": "volt_chain",
+		"4": "poison_corrosive_acid",
+	}
+	var payload_m5: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 6,
+		"material_tier": 2,
+		"high_score": 55000,
+		"economy": econ_m5,
+	}
+
+	var exp_m5: String = SaveManagerScript.export_save_string(payload_m5)
+	var imp_m5: Dictionary = SaveManagerScript.import_save_string(exp_m5, null)
+	_assert(
+		bool(imp_m5.get("ok", false)) and FileAccess.file_exists(TEST_SAVE_PATH),
+		"(k1) Milestone 5 evolution payload exports & imports atomically"
+	)
+
+	var verified_m5: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var vp_m5: Dictionary = verified_m5.get("payload", {}) as Dictionary
+	var ve_m5: Dictionary = vp_m5.get("economy", {}) as Dictionary
+	var ul_m5: Array = ve_m5.get("evolutions_unlocked", []) as Array
+	var act_m5: Dictionary = ve_m5.get("active_evolutions", {}) as Dictionary
+	_assert(
+		bool(verified_m5.get("valid", false))
+		and ul_m5.size() == 8
+		and ul_m5.has("std_wrecking_ball")
+		and ul_m5.has("fire_supernova")
+		and ul_m5.has("poison_corrosive_acid")
+		and str(act_m5.get("0", "")) == "std_wrecking_ball"
+		and str(act_m5.get("1", "")) == "fire_supernova"
+		and str(act_m5.get("2", "")) == "frost_icicle"
+		and str(act_m5.get("3", "")) == "volt_chain"
+		and str(act_m5.get("4", "")) == "poison_corrosive_acid",
+		"(k1) All 5 evolution trees & dual-branch fire unlocks survive SHA-256 disk round-trip"
+	)
+
+	var sim_m5_load := MockSim.new()
+	var load_m5: Dictionary = SaveManagerScript.load_game(sim_m5_load, null)
+	_assert(
+		bool(load_m5.get("loaded", false)) and is_equal_approx(sim_m5_load.economy.scrap, 88000.0),
+		"(k1) load_game restores M5 save cleanly into EconomyState"
+	)
+	if "evolutions_unlocked" in sim_m5_load.economy and "active_evolutions" in sim_m5_load.economy:
+		var live_ul: Array = sim_m5_load.economy.get("evolutions_unlocked") as Array
+		var live_act: Dictionary = sim_m5_load.economy.get("active_evolutions") as Dictionary
+		_assert(
+			live_ul.size() == 8
+			and str(live_act.get("1", "")) == "fire_supernova"
+			and str(live_act.get("4", "")) == "poison_corrosive_acid",
+			"(k1) Live EconomyState preserves M5 evolutions_unlocked & active_evolutions across load"
+		)
+
+	# --- (k2) Pre-M5 v2 backward compatibility (missing evolutions_unlocked & active_evolutions) ---
+	_reset_isolated()
+	var pre_m5_econ: Dictionary = sim_m5.economy.to_dict()
+	pre_m5_econ.erase("evolutions_unlocked")
+	pre_m5_econ.erase("active_evolutions")
+	var pre_m5_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 4,
+		"material_tier": 1,
+		"high_score": 12000,
+		"economy": pre_m5_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m5_payload, now_i), "", true))
+
+	var pre_m5_v: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var pre_m5_p: Dictionary = pre_m5_v.get("payload", {}) as Dictionary
+	var pre_m5_e: Dictionary = pre_m5_p.get("economy", {}) as Dictionary
+	var sim_pre_m5 := MockSim.new()
+	var res_pre_m5: Dictionary = SaveManagerScript.load_game(sim_pre_m5, null)
+	_assert(
+		bool(pre_m5_v.get("valid", false))
+		and bool(res_pre_m5.get("loaded", false))
+		and (pre_m5_e.get("evolutions_unlocked", ["bad"]) as Array).is_empty()
+		and (pre_m5_e.get("active_evolutions", {"bad": 1}) as Dictionary).is_empty(),
+		"(k2) Pre-M5 v2 save (omitting evolution keys) loads cleanly with safe empty defaults"
+	)
+
+	# --- (k3) Toxic / wrong-type / locked / cross-element evolution sanitization ---
+	_reset_isolated()
+	var wrong_type_econ: Dictionary = pre_m5_econ.duplicate(true)
+	wrong_type_econ["evolutions_unlocked"] = "CORRUPT_STRING_NOT_ARRAY"
+	wrong_type_econ["active_evolutions"] = ["CORRUPT_ARRAY_NOT_DICT"]
+	var wrong_type_p: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"economy": wrong_type_econ,
+	}
+	var wt_val: Dictionary = SaveManagerScript.validate_import_string(SaveManagerScript.export_save_string(wrong_type_p))
+	var wt_e: Dictionary = (wt_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_val.get("valid", false))
+		and (wt_e.get("evolutions_unlocked", ["bad"]) as Array).is_empty()
+		and (wt_e.get("active_evolutions", {"bad": 1}) as Dictionary).is_empty(),
+		"(k3a) Wrong-type evolutions_unlocked (String) & active_evolutions (Array) sanitize to empty safely"
+	)
+
+	var toxic_evo_econ: Dictionary = pre_m5_econ.duplicate(true)
+	toxic_evo_econ["evolutions_unlocked"] = [
+		" FIRE_NAPALM ",
+		"fire_napalm",
+		"frost_icicle",
+		"hacked_nuke_9000",
+		"",
+		null,
+		12345,
+	]
+	toxic_evo_econ["active_evolutions"] = {
+		"1": "fire_napalm",       # valid & unlocked & matching element 1
+		"2": " FROST_ICICLE ",    # valid & unlocked & matching element 2 (whitespace/case normalized)
+		"3": "volt_thunder_god",  # valid ID & element 3, but NOT unlocked -> MUST be rejected!
+		"0": "fire_napalm",       # cross-element mismatch (fire in standard slot) -> MUST be rejected!
+		"4": "hacked_acid",       # unknown ID -> MUST be rejected!
+		"99": "fire_napalm",      # invalid element slot -> MUST be rejected!
+		"-1": "std_steel_ball",   # negative element slot -> MUST be rejected!
+		"abc": "fire_napalm",     # non-numeric slot -> MUST be rejected!
+	}
+	var toxic_evo_p: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"economy": toxic_evo_econ,
+	}
+	var toxic_evo_val: Dictionary = SaveManagerScript.validate_import_string(SaveManagerScript.export_save_string(toxic_evo_p))
+	var te_e: Dictionary = (toxic_evo_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var te_ul: Array = te_e.get("evolutions_unlocked", []) as Array
+	var te_act: Dictionary = te_e.get("active_evolutions", {}) as Dictionary
+	_assert(
+		bool(toxic_evo_val.get("valid", false))
+		and te_ul == ["fire_napalm", "frost_icicle"]
+		and te_act.size() == 2
+		and str(te_act.get("1", "")) == "fire_napalm"
+		and str(te_act.get("2", "")) == "frost_icicle"
+		and not te_act.has("3")
+		and not te_act.has("0")
+		and not te_act.has("4")
+		and not te_act.has("99")
+		and not te_act.has("-1")
+		and not te_act.has("abc"),
+		"(k3b) Toxic evolutions deduplicated & allowlisted; locked/cross-element/bad-slot active evolutions rejected"
+	)
 
 
 # ==============================================================================

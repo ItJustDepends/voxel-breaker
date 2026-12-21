@@ -44,6 +44,26 @@ const LEDGER_BUCKET_KEYS: PackedStringArray = [
 	"production_buckets",
 	"bucket_totals",
 ]
+const EVOLUTION_ID_ELEMENTS: Dictionary = {
+	"std_steel_ball": 0,
+	"std_wrecking_ball": 0,
+	"std_planet_crusher": 0,
+	"fire_napalm": 1,
+	"fire_wildfire": 1,
+	"fire_solar_inferno": 1,
+	"fire_explosive": 1,
+	"fire_cluster_bomb": 1,
+	"fire_supernova": 1,
+	"frost_icicle": 2,
+	"frost_glacial_spear": 2,
+	"frost_absolute_zero": 2,
+	"volt_chain": 3,
+	"volt_tesla_storm": 3,
+	"volt_thunder_god": 3,
+	"poison_corrosive_acid": 4,
+	"poison_plague": 4,
+	"poison_biohazard": 4,
+}
 
 static var _save_path_override: String = ""
 
@@ -143,6 +163,10 @@ static func _build_raw_payload_from_sim(
 		raw_payload["cosmetic_trail_id"] = econ_dict["cosmetic_trail_id"]
 	if econ_dict.has("unlocked_trails"):
 		raw_payload["unlocked_trails"] = econ_dict["unlocked_trails"]
+	if econ_dict.has("evolutions_unlocked"):
+		raw_payload["evolutions_unlocked"] = econ_dict["evolutions_unlocked"]
+	if econ_dict.has("active_evolutions"):
+		raw_payload["active_evolutions"] = econ_dict["active_evolutions"]
 
 	if not settings_override.is_empty():
 		raw_payload["settings"] = settings_override
@@ -975,6 +999,14 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 	var clean_m4_settings: Dictionary = _sanitize_m4_settings(
 		src.get("settings", raw_econ.get("settings", {}))
 	)
+	# Sanitize Milestone 5 projectile evolutions (100% backward-compatible with pre-M5 saves)
+	var clean_evolutions_unlocked: Array[String] = _sanitize_evolutions_unlocked(
+		raw_econ.get("evolutions_unlocked", src.get("evolutions_unlocked", []))
+	)
+	var clean_active_evolutions: Dictionary = _sanitize_active_evolutions(
+		raw_econ.get("active_evolutions", src.get("active_evolutions", {})),
+		clean_evolutions_unlocked
+	)
 
 	var clean_econ: Dictionary = {
 		"version": 3,
@@ -1004,6 +1036,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"best_scrap_per_sec": clean_best_scrap_per_sec,
 		"cosmetic_trail_id": clean_cosmetic_trail_id,
 		"unlocked_trails": clean_unlocked_trails,
+		"evolutions_unlocked": clean_evolutions_unlocked,
+		"active_evolutions": clean_active_evolutions,
 		"levels": clean_levels,
 	}
 
@@ -1024,6 +1058,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"best_scrap_per_sec": clean_best_scrap_per_sec,
 		"cosmetic_trail_id": clean_cosmetic_trail_id,
 		"unlocked_trails": clean_unlocked_trails.duplicate(),
+		"evolutions_unlocked": clean_evolutions_unlocked.duplicate(),
+		"active_evolutions": clean_active_evolutions.duplicate(true),
 		"settings": clean_m4_settings,
 		"economy": clean_econ,
 	}
@@ -1116,6 +1152,53 @@ static func _sanitize_unlocked_trails(val: Variant, active_trail: String) -> Arr
 				out.append(tid)
 	if VALID_COSMETIC_TRAILS.has(active_trail) and not seen.has(active_trail):
 		out.append(active_trail)
+	return out
+
+
+static func _sanitize_evolutions_unlocked(val: Variant) -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	if val is Array:
+		for item: Variant in (val as Array):
+			if item == null:
+				continue
+			var eid: String = str(item).strip_edges().to_lower()
+			if EVOLUTION_ID_ELEMENTS.has(eid) and not seen.has(eid):
+				seen[eid] = true
+				out.append(eid)
+	elif val is Dictionary:
+		for k: Variant in (val as Dictionary).keys():
+			if not bool((val as Dictionary)[k]):
+				continue
+			var eid: String = str(k).strip_edges().to_lower()
+			if EVOLUTION_ID_ELEMENTS.has(eid) and not seen.has(eid):
+				seen[eid] = true
+				out.append(eid)
+	return out
+
+
+static func _sanitize_active_evolutions(val: Variant, unlocked: Array[String]) -> Dictionary:
+	var out: Dictionary = {}
+	if not (val is Dictionary):
+		return out
+	var unlocked_set: Dictionary = {}
+	for eid: String in unlocked:
+		unlocked_set[eid] = true
+	for k: Variant in (val as Dictionary).keys():
+		var elem_id: int = _sanitize_int(k, 0, 4, -1)
+		if elem_id < 0 or elem_id > 4:
+			continue
+		var raw_id: Variant = (val as Dictionary)[k]
+		if raw_id == null:
+			continue
+		var eid: String = str(raw_id).strip_edges().to_lower()
+		if not EVOLUTION_ID_ELEMENTS.has(eid):
+			continue
+		if int(EVOLUTION_ID_ELEMENTS[eid]) != elem_id:
+			continue
+		if not unlocked_set.has(eid):
+			continue
+		out[str(elem_id)] = eid
 	return out
 
 

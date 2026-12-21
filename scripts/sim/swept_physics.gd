@@ -6,6 +6,7 @@ extends RefCounted
 ## staged GDScript fallback sharing identical return-corridor and 1-hop semantics.
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 
 const MAX_SUB_BOUNCES: int = 4
 const MIN_VZ_ANGLE_DEG: float = 15.0
@@ -540,6 +541,21 @@ static func _unpack_rust_hits(
 					)
 
 
+static func _get_evolution_impact_mods(ball: VoxelTypes.BallState, grid: VoxelGrid, cell: Vector3i) -> Vector3:
+	if ball.evolution_id.is_empty():
+		return Vector3(1.0, 1.0, 0.0)
+	var spec: Dictionary = ProjectileEvolutionScript.get_node(ball.evolution_id)
+	if spec.is_empty():
+		return Vector3(1.0, 1.0, 0.0)
+	var d_mult: float = maxf(1.0, float(spec.get("dmg_mult", 1.0)))
+	var c_mult: float = maxf(1.0, float(spec.get("crater_mult", 1.0)))
+	var force_flag: float = 1.0 if ball.evolution_id == "std_planet_crusher" else 0.0
+	if int(spec.get("element", -1)) == VoxelTypes.Element.FROST and grid.in_bounds(cell.x, cell.y, cell.z):
+		if grid.elem_status[grid.idx(cell.x, cell.y, cell.z)] == VoxelTypes.ElemStatus.FROZEN:
+			d_mult *= 1.5
+	return Vector3(d_mult, c_mult, force_flag)
+
+
 static func _apply_voxel_hit_events(
 	ball: VoxelTypes.BallState,
 	grid: VoxelGrid,
@@ -554,29 +570,21 @@ static func _apply_voxel_hit_events(
 	var tier: int = clampi(ball.impact_tier, 0, 4)
 	if ball.meteor and tier < 3:
 		tier = 3
-	var eff_mult: float = ball.dmg_mult
+	var evo_mods: Vector3 = _get_evolution_impact_mods(ball, grid, best_cell)
+	var eff_mult: float = ball.dmg_mult * evo_mods.x
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
-	var dmg: int = 99 if (ball.meteor or tier >= 3) else maxi(1, int(roundf(eff_mult)))
+	var dmg: int = 99 if (ball.meteor or tier >= 3 or evo_mods.z > 0.5) else maxi(1, int(roundf(eff_mult)))
 	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
-	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier)
-	var eff_crater_mult: float = maxf(1.0, crater_radius_mult)
+	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x
+	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
 	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
 	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
-	var force_brk: bool = (ball.meteor or tier >= 3)
+	var force_brk: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5)
 	var pen_vel: Vector3 = _impact_inward_vel(impact_vel, ball.vel, hit_normal)
 	var dmg_res: Dictionary = grid.apply_ball_impact(
-		best_cell,
-		hit_pos,
-		dmg,
-		force_brk,
-		ball.element,
-		ball.overcharged,
-		hit_normal,
-		pen_vel,
-		base_radius,
-		crater_power,
-		crater_bonus
+		best_cell, hit_pos, dmg, force_brk, ball.element, ball.overcharged,
+		hit_normal, pen_vel, base_radius, crater_power, crater_bonus
 	)
 
 	var broken: bool = bool(dmg_res.get("broken", false))
@@ -612,6 +620,7 @@ static func _apply_voxel_hit_events(
 			"element": ball.element,
 			"overcharged": ball.overcharged,
 			"impact_tier": tier,
+			"evolution_id": ball.evolution_id,
 			"dmg_mult": ball.dmg_mult,
 			"worker_shot": ball.worker_shot,
 			"extra_broken": extra_broken,
@@ -636,6 +645,7 @@ static func _apply_voxel_hit_events(
 			"element": ball.element,
 			"overcharged": ball.overcharged,
 			"impact_tier": tier,
+			"evolution_id": ball.evolution_id,
 			"extra_broken": extra_broken,
 			"dmg_mult": ball.dmg_mult,
 		}
@@ -742,6 +752,7 @@ static func _handle_split_gate_crossing(
 		slot.pierce_charges = mini(1, ball.pierce_charges)
 		slot.meteor = false
 		slot.impact_tier = mini(2, ball.impact_tier)
+		slot.evolution_id = ball.evolution_id
 		slot.forecourt_bounces = 0
 
 	# Excess clones past pool cap convert into Overcharge damage multiplier
@@ -861,9 +872,14 @@ static func _apply_lightning_flyby_shock(
 ) -> void:
 	if not grid.in_bounds(cell.x, cell.y, cell.z) or not grid.is_solid(cell.x, cell.y, cell.z):
 		return
+	var evo_flyby_mult: float = 1.0
+	if not ball.evolution_id.is_empty():
+		var espec: Dictionary = ProjectileEvolutionScript.get_node(ball.evolution_id)
+		if not espec.is_empty():
+			evo_flyby_mult = maxf(1.0, float(espec.get("dmg_mult", 1.0)))
 	var chip_dmg: int = maxi(
 		1,
-		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult)))
+		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult) * evo_flyby_mult))
 	)
 	var dmg_res: Dictionary = grid.damage_cell(cell, chip_dmg, false)
 	var target_pos: Vector3 = dmg_res.get("pos", hit_pos)

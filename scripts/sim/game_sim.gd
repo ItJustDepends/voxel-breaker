@@ -15,6 +15,7 @@ const EchoCloneSystemScript := preload("res://scripts/sim/echo_clone_system.gd")
 const SimEventIngestorScript := preload("res://scripts/sim/sim_event_ingestor.gd")
 const DailyChallengeStateScript := preload("res://scripts/sim/daily_challenge_state.gd")
 const ReplayRecorderScript := preload("res://scripts/sim/replay_recorder.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 
 const STARTING_LIVES: int = 3
@@ -538,6 +539,7 @@ func launch_serve() -> void:
 		b.missed_by_player = false
 		b.flyby_cooldown = 0.0
 		b.impact_tier = 0
+		b.evolution_id = ""
 		b.reserved_for_player = false
 		b.split_gen = 0
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.cached_player_swing_mult)
@@ -558,6 +560,7 @@ func launch_serve() -> void:
 		player.state.bat_elem_swings -= 1
 		if player.state.bat_elem_swings <= 0:
 			player.state.bat_element = VoxelTypes.Element.NONE
+	primary.evolution_id = economy.get_active_evolution_id(primary.element)
 
 	active_ball_count = 1
 	_intercept.clear_projection(self)
@@ -609,7 +612,7 @@ func step(dt: float) -> Array[Dictionary]:
 	var crew_dps_bonus: float = economy.ema_scrap_per_sec * economy.cached_crew_dps_share * 0.002
 	var player_power_mult: float = economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.cached_frenzy_swing_mult + crew_dps_bonus
 	var weapon_evs: Array[Dictionary] = weapon_solver.step_3d(
-		dt, player, balls, hazards, core_positions, meteor_active, golden_pinata, player_power_mult, slugger_f
+		dt, player, balls, hazards, core_positions, meteor_active, golden_pinata, player_power_mult, slugger_f, economy.active_evolutions
 	)
 	_sync_weapon_fields()
 	_ingestor.ingest_weapon_events(self, weapon_evs, events)
@@ -759,6 +762,7 @@ func _step_ball_recycling(
 				b.missed_by_player = false
 				b.flyby_cooldown = 0.0
 				b.impact_tier = 0
+				b.evolution_id = economy.get_active_evolution_id(b.element)
 				b.pos = sp
 				b.prev_pos = sp
 				b.speed = weapon.base_speed
@@ -805,6 +809,7 @@ func _launch_initial_cannon_volley() -> void:
 		b.missed_by_player = false
 		b.flyby_cooldown = 0.0
 		b.impact_tier = 0
+		b.evolution_id = economy.get_active_evolution_id(b.element)
 		b.pos = lp
 		b.prev_pos = lp
 		b.speed = tempo.outbound_base_speed
@@ -885,6 +890,24 @@ func stop_replay_playback() -> void:
 
 func is_replay_playing() -> bool:
 	return replay != null and replay.is_playing()
+
+
+func try_unlock_evolution(evo_id: String) -> bool:
+	if economy == null or not economy.try_unlock_evolution(evo_id):
+		return false
+	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	_pending_events.append({
+		"type": "evolution_unlocked",
+		"evo_id": evo_id,
+		"name": str(spec.get("name", evo_id)),
+		"element": int(spec.get("element", 0)),
+		"tier": int(spec.get("tier", 1)),
+	})
+	return true
+
+
+func select_evolution(evo_id: String) -> bool:
+	return economy != null and economy.select_evolution(evo_id)
 
 
 func request_echo_clone() -> bool:
@@ -993,6 +1016,7 @@ func _reset_ball_for_serve() -> void:
 		b.missed_by_player = false
 		b.flyby_cooldown = 0.0
 		b.impact_tier = 0
+		b.evolution_id = ""
 		b.reserved_for_player = false
 		b.split_gen = 0
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg)

@@ -63,7 +63,9 @@ const CD_TIER_EVO: int = 17
 const CD_RECORD: int = 18
 const CD_SHOCKWAVE: int = 19
 const CD_VOID: int = 20
-const CD_COUNT: int = 21
+const CD_EVO_IMPACT: int = 21
+const CD_EVO_UNLOCK: int = 22
+const CD_COUNT: int = 23
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
 const GRAVITY_REF: float = 28.0
@@ -733,6 +735,28 @@ func play_shockwave_ripple(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) 
 		return
 	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.0)
 	_play_world(&"shockwave_ripple", _world_pos(pos), -3.2 + gain_db, _rng.randf_range(0.92, 1.12))
+
+
+func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZERO) -> void:
+	var duck_db: float = _try_ball_impact_slot(CD_EVO_IMPACT, 55)
+	if duck_db < -100.0:
+		return
+	var t: int = clampi(tier, 1, 3)
+	var wpos: Vector3 = _world_pos(pos)
+	var key: StringName = AudioSynthBankScript.resolve_evo_stream_key(evo_id)
+	var vol_db: float = -2.8 + float(t - 1) * 1.1 + duck_db
+	var pitch: float = lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rng.randf_range(0.96, 1.04)
+	_play_world(key, wpos, vol_db, pitch)
+	if t >= 3:
+		if evo_id == "fire_supernova" or evo_id == "fire_cluster_bomb":
+			_play_world(&"exp_crack", wpos, -3.5 + duck_db, 0.92)
+		elif evo_id == "std_planet_crusher":
+			_trigger_collapse_rumble(wpos, 0.55)
+
+
+func play_evolution_unlock() -> void:
+	if _try_cooldown_slot(CD_EVO_UNLOCK, 180):
+		_play_impact(&"evo_unlock", -1.0, 1.0)
 
 
 func play_dash() -> void:

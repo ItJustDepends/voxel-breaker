@@ -107,7 +107,27 @@ static func build_all_streams() -> Dictionary:
 	streams[&"tier_evolution"] = _synth_tier_evolution()
 	streams[&"record_fanfare"] = _synth_record_fanfare()
 	streams[&"shockwave_ripple"] = _synth_shockwave_ripple()
+
+	# Milestone 5: Projectile Evolution Trees
+	streams[&"evo_fire_impact"] = _synth_evo_fire_impact()
+	streams[&"evo_frost_impact"] = _synth_evo_frost_impact()
+	streams[&"evo_volt_impact"] = _synth_evo_volt_impact()
+	streams[&"evo_poison_impact"] = _synth_evo_poison_impact()
+	streams[&"evo_std_impact"] = _synth_evo_std_impact()
+	streams[&"evo_unlock"] = _synth_evo_unlock()
 	return streams
+
+
+static func resolve_evo_stream_key(evo_id: String) -> StringName:
+	if evo_id.begins_with("fire_"):
+		return &"evo_fire_impact"
+	if evo_id.begins_with("frost_"):
+		return &"evo_frost_impact"
+	if evo_id.begins_with("volt_"):
+		return &"evo_volt_impact"
+	if evo_id.begins_with("poison_"):
+		return &"evo_poison_impact"
+	return &"evo_std_impact"
 
 
 static func _make_wav_from_pcm(bytes: PackedByteArray) -> AudioStreamWAV:
@@ -2664,4 +2684,261 @@ static func _synth_shockwave_ripple() -> AudioStreamWAV:
 		var s: float = tanh((sin(p_sub) * e_sub + (lp2 - hp) * 1.85 * wave_env) * 1.18)
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 		e_sub *= d_sub
+	return _make_wav_from_pcm(bytes)
+
+
+# --- MILESTONE 5 VOICES: PROJECTILE EVOLUTION IMPACTS & UNLOCK ---
+
+# Fire Evolution (Napalm / Wildfire / Cluster / Supernova): combustion sub-boom + fiery crackle
+static func _synth_evo_fire_impact() -> AudioStreamWAV:
+	var n: int = int(0.30 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_sub: float = 128.0
+	var df_sub: float = (30.0 - 128.0) * inv_n
+	var p_sub: float = 0.0
+	var e_sub: float = 0.88
+	var d_sub: float = exp(-10.5 * inv_sr)
+	var e_fire: float = 0.92
+	var d_fire: float = exp(-12.0 * inv_sr)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var hp: float = 0.0
+	var s_seed: int = 341101
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		var cut: float = lerpf(0.42, 0.10, u)
+		lp1 += (w - lp1) * cut
+		lp2 += (lp1 - lp2) * cut
+		hp += (lp2 - hp) * 0.04
+		var pop: float = w * 0.45 if ((s_seed & 255) == 0) else 0.0
+		var sub: float = (sin(p_sub) + 0.24 * sin(p_sub * 2.0)) * e_sub
+		var s: float = tanh((sub + (lp2 - hp) * 1.95 * e_fire + pop * e_fire) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_fire *= d_fire
+	return _make_wav_from_pcm(bytes)
+
+
+# Frost Evolution (Icicle / Glacial Spear / Absolute Zero): sub-zero thump + glacial crystal burst
+static func _synth_evo_frost_impact() -> AudioStreamWAV:
+	var n: int = int(0.28 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_sub: float = 96.0
+	var df_sub: float = (42.0 - 96.0) * inv_n
+	var p_sub: float = 0.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 1920.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 3640.0
+	var p3: float = 0.0
+	var dp3: float = tau_inv * 6240.0
+	var e_sub: float = 0.62
+	var d_sub: float = exp(-16.0 * inv_sr)
+	var e_ice: float = 0.56
+	var d_ice: float = exp(-15.0 * inv_sr)
+	var e_cr: float = 0.85
+	var d_cr: float = exp(-48.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 352217
+	var sh2: int = int(0.030 * SAMPLE_RATE)
+	for i: int in range(n):
+		if i == sh2:
+			e_ice = minf(0.60, e_ice + 0.24)
+		f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		p1 += dp1
+		p2 += dp2
+		p3 += dp3
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.30
+		var chime: float = (sin(p1) * 0.44 + sin(p2) * 0.34 + sin(p3) * 0.22) * e_ice
+		var s: float = tanh((sin(p_sub) * e_sub + chime + (w - lp) * e_cr * 0.82) * 1.18)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_ice *= d_ice
+		e_cr *= d_cr
+	return _make_wav_from_pcm(bytes)
+
+
+# Lightning Evolution (Chain / Tesla Storm / Thunder God): sky-bolt crack + 90 Hz Tesla rumble
+static func _synth_evo_volt_impact() -> AudioStreamWAV:
+	var n: int = int(0.26 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var p_th: float = 0.0
+	var dp_th: float = tau_inv * 90.0
+	var p_fm: float = 0.0
+	var dp_fm: float = tau_inv * 540.0
+	var e_whip: float = 1.25
+	var d_whip: float = exp(-125.0 * inv_sr)
+	var e_th: float = 0.72
+	var d_th: float = exp(-14.0 * inv_sr)
+	var e_arc: float = 0.68
+	var d_arc: float = exp(-26.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 363307
+	var arc2: int = int(0.044 * SAMPLE_RATE)
+	for i: int in range(n):
+		if i == arc2:
+			e_arc = minf(0.75, e_arc + 0.36)
+		p_th += dp_th
+		p_fm += dp_fm
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.34
+		var tesla: float = sin(p_th + sin(p_fm) * 2.6) * e_th
+		var s: float = tanh((w * e_whip * 0.85 + tesla + (w - lp) * e_arc) * 1.22)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_whip *= d_whip
+		e_th *= d_th
+		e_arc *= d_arc
+	return _make_wav_from_pcm(bytes)
+
+
+# Poison Evolution (Corrosive Acid / Plague / Biohazard): pressurized acid blast + toxic gurgle
+static func _synth_evo_poison_impact() -> AudioStreamWAV:
+	var n: int = int(0.28 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_g: float = 210.0
+	var p_g: float = 0.0
+	var p_wob: float = 0.0
+	var dp_wob: float = tau_inv * 28.0
+	var e_g: float = 0.62
+	var d_g: float = exp(-14.0 * inv_sr)
+	var e_hiss: float = 0.78
+	var d_hiss: float = exp(-11.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 374413
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		p_wob += dp_wob
+		p_g += tau_inv * (f_g + 120.0 * sin(p_wob))
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.44
+		var fizz: float = (w - lp) * e_hiss * 0.90
+		var env_end: float = 1.0 - maxf(0.0, (u - 0.85) / 0.15)
+		var s: float = tanh((sin(p_g) * e_g + fizz) * env_end * 1.20)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_g *= d_g
+		e_hiss *= d_hiss
+	return _make_wav_from_pcm(bytes)
+
+
+# Standard Evolution (Steel / Wrecking Ball / Planet Crusher): seismic tungsten anvil slam
+static func _synth_evo_std_impact() -> AudioStreamWAV:
+	var n: int = int(0.30 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_sub: float = 108.0
+	var df_sub: float = (26.0 - 108.0) * inv_n
+	var p_sub: float = 0.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 390.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 915.0
+	var e_sub: float = 0.94
+	var d_sub: float = exp(-10.0 * inv_sr)
+	var e_ring: float = 0.48
+	var d_ring: float = exp(-20.0 * inv_sr)
+	var e_cr: float = 0.72
+	var d_cr: float = exp(-72.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 385529
+	for i: int in range(n):
+		f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		p1 += dp1
+		p2 += dp2
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.46
+		var sub: float = (sin(p_sub) + 0.26 * sin(p_sub * 2.0)) * e_sub
+		var anvil: float = (sin(p1) * 0.62 + sin(p2) * 0.38) * e_ring
+		var s: float = tanh((sub + anvil + lp * e_cr) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_ring *= d_ring
+		e_cr *= d_cr
+	return _make_wav_from_pcm(bytes)
+
+
+# Heroic Projectile Evolution Unlock Fanfare: rising power chord + crystalline bloom
+static func _synth_evo_unlock() -> AudioStreamWAV:
+	var n: int = int(0.68 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var d_b: float = exp(-4.0 * inv_sr)
+	var d_n: float = exp(-5.6 * inv_sr)
+	var s1: int = int(0.055 * SAMPLE_RATE)
+	var s2: int = int(0.115 * SAMPLE_RATE)
+	var s3: int = int(0.180 * SAMPLE_RATE)
+	var s4: int = int(0.245 * SAMPLE_RATE)
+	var dp_b: float = tau_inv * 146.83  # D3
+	var dp0: float = tau_inv * 440.00   # A4
+	var dp1: float = tau_inv * 587.33   # D5
+	var dp2: float = tau_inv * 739.99   # F#5
+	var dp3: float = tau_inv * 1174.66  # D6
+	var dp4: float = tau_inv * 1760.00  # A6
+	var pb: float = 0.0
+	var p0: float = 0.0
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var p4: float = 0.0
+	var eb: float = 0.38
+	var e0: float = 0.28
+	var e1: float = 0.30
+	var e2: float = 0.30
+	var e3: float = 0.34
+	var e4: float = 0.32
+	for i: int in range(n):
+		var acc: float = (sin(pb) + 0.20 * sin(pb * 2.0)) * eb
+		pb += dp_b
+		eb *= d_b
+		acc += (sin(p0) + 0.24 * sin(p0 * 2.0)) * e0
+		p0 += dp0
+		e0 *= d_n
+		if i >= s1:
+			acc += (sin(p1) + 0.24 * sin(p1 * 2.0)) * e1
+			p1 += dp1
+			e1 *= d_n
+		if i >= s2:
+			acc += (sin(p2) + 0.24 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_n
+		if i >= s3:
+			acc += (sin(p3) + 0.26 * sin(p3 * 2.0)) * e3
+			p3 += dp3
+			e3 *= d_n
+		if i >= s4:
+			acc += (sin(p4) + 0.22 * sin(p4 * 2.0)) * e4
+			p4 += dp4
+			e4 *= d_n
+		var s: float = tanh(acc * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 	return _make_wav_from_pcm(bytes)
