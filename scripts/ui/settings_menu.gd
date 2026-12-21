@@ -576,7 +576,7 @@ func _build_guide(parent: Control) -> void:
 		["Pause / restart", "Esc / R", "Start / Back"],
 		["Menu select / close", "Enter / Esc", "A / B"],
 		["Gameplay tempo", "F1 / F2 / F3", "Settings > Gameplay tempo"],
-		["Report/X-Ray/Replay/Evolve/Prestige/Photo", "F4/F5/F6/F7/F8/P", "HUD / Menu"],
+		["Report/X-Ray/Replay/Evo/Tree/Museum/Photo", "F4-F9 / P", "HUD / Menu"],
 		["Echo clone / element", "Q or F / 1-5", "LB"],
 		["Contract pick / skip / cycle", "C / V / X", "D-pad up / down / left or right"]
 	]:

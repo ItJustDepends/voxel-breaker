@@ -10,6 +10,8 @@ const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
 const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
+const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
+const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
@@ -34,6 +36,7 @@ var shop_drawer: ShopDrawerScript
 var foreman_report: ForemanReportScript
 var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
+var museum_panel: MuseumPanelScript
 var settings_menu: SettingsMenu
 
 var _paused: bool = false
@@ -160,6 +163,12 @@ func _ready() -> void:
 		prestige_panel.name = "PrestigeTreePanel"
 		add_child(prestige_panel)
 
+	museum_panel = get_node_or_null("MuseumPanel") as MuseumPanelScript
+	if museum_panel == null:
+		museum_panel = MuseumPanelScript.new()
+		museum_panel.name = "MuseumPanel"
+		add_child(museum_panel)
+
 	_connect_signals()
 	_apply_m4_economy_settings()
 	if foreman_report != null and not sim.last_away_report.is_empty():
@@ -228,6 +237,7 @@ func _connect_signals() -> void:
 		shop_drawer.farm_tier_toggled.connect(_on_farm_tier_toggled)
 		shop_drawer.evolution_panel_requested.connect(_toggle_evolution_panel)
 		shop_drawer.prestige_panel_requested.connect(_toggle_prestige_panel)
+		shop_drawer.museum_panel_requested.connect(_toggle_museum_panel)
 		shop_drawer.closed.connect(_on_shop_closed)
 
 	if foreman_report != null:
@@ -243,6 +253,13 @@ func _connect_signals() -> void:
 		prestige_panel.prestige_respec_requested.connect(_on_prestige_respec_requested)
 		prestige_panel.foreman_config_changed.connect(_on_foreman_config_changed)
 		prestige_panel.closed.connect(_on_prestige_closed)
+
+	if museum_panel != null:
+		museum_panel.equip_item_requested.connect(_on_equip_item_requested)
+		museum_panel.unequip_slot_requested.connect(_on_unequip_slot_requested)
+		museum_panel.play_sample_vox_requested.connect(_on_play_sample_vox_requested)
+		museum_panel.play_custom_vox_path_requested.connect(_on_play_custom_vox_path_requested)
+		museum_panel.closed.connect(_on_museum_closed)
 
 	if settings_menu != null:
 		settings_menu.resume_requested.connect(_on_resume_requested)
@@ -292,8 +309,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		return
-	if (_paused or _is_prestige_open() or _is_evolution_open() or _is_foreman_open() or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
-		if _is_prestige_open():
+	if (_paused or _is_any_panel_open()) and event.is_action_pressed("ui_cancel"):
+		if _is_museum_open():
+			museum_panel.close_panel()
+		elif _is_prestige_open():
 			prestige_panel.close_panel()
 		elif _is_evolution_open():
 			evolution_panel.close_panel()
@@ -306,7 +325,9 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _is_action_just_pressed_event(event, "pause"):
-		if _is_prestige_open():
+		if _is_museum_open():
+			museum_panel.close_panel()
+		elif _is_prestige_open():
 			prestige_panel.close_panel()
 		elif _is_evolution_open():
 			evolution_panel.close_panel()
@@ -394,12 +415,17 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_prestige_panel()
 					get_viewport().set_input_as_handled()
 					return
+			elif ke.keycode == KEY_F9:
+				if sim.phase != VoxelTypes.GamePhase.TITLE:
+					_toggle_museum_panel()
+					get_viewport().set_input_as_handled()
+					return
 			elif ke.keycode == KEY_P:
 				if _is_live_play_phase(sim.phase) and not _is_any_panel_open():
 					_set_photo_mode(not _photo_mode)
 					get_viewport().set_input_as_handled()
 					return
-			elif _is_live_play_phase(sim.phase) and _handle_contract_key(ke.keycode):
+			elif _is_live_play_phase(sim.phase) and not _is_any_panel_open() and _handle_contract_key(ke.keycode):
 				get_viewport().set_input_as_handled()
 				return
 			elif _is_live_play_phase(sim.phase) and not _is_any_panel_open():
@@ -739,6 +765,7 @@ func _toggle_shop() -> void:
 		shop_drawer.close_drawer()
 	else:
 		_cancel_charge_input()
+		_close_all_panels_silent()
 		_refresh_shop_drawer()
 		shop_drawer.open_drawer()
 		_update_mouse_capture()
@@ -752,7 +779,7 @@ func _on_shop_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.set_shop_open_state(false)
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 	if arena != null:
 		arena.set_shop_open(false)
 
@@ -778,7 +805,7 @@ func _close_foreman_silent() -> void:
 func _on_foreman_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
 
 func _is_evolution_open() -> bool:
@@ -793,7 +820,7 @@ func _close_evolution_silent() -> void:
 func _on_evolution_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
 
 func _is_prestige_open() -> bool:
@@ -808,11 +835,30 @@ func _close_prestige_silent() -> void:
 func _on_prestige_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
+
+
+func _is_museum_open() -> bool:
+	return museum_panel != null and museum_panel.is_open()
+
+
+func _close_museum_silent() -> void:
+	if museum_panel != null and museum_panel.is_open():
+		museum_panel.close_panel()
+
+
+func _on_museum_closed() -> void:
+	_update_mouse_capture()
+	if hud != null:
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
+
+
+func _is_modal_panel_open() -> bool:
+	return _is_foreman_open() or _is_evolution_open() or _is_prestige_open() or _is_museum_open()
 
 
 func _is_any_panel_open() -> bool:
-	return _is_shop_open() or _is_foreman_open() or _is_evolution_open() or _is_prestige_open()
+	return _is_shop_open() or _is_modal_panel_open()
 
 
 func _close_all_panels_silent() -> void:
@@ -820,6 +866,7 @@ func _close_all_panels_silent() -> void:
 	_close_foreman_silent()
 	_close_evolution_silent()
 	_close_prestige_silent()
+	_close_museum_silent()
 
 
 func _refresh_shop_drawer() -> void:
@@ -1022,6 +1069,10 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 			"earthquake_tremor":
 				_steam_blast_rumble(0.65)
 
+			"equipment_dropped":
+				_steam_blast_rumble(0.90)
+				_save_incremental_state()
+
 			"tier_evolved":
 				_steam_rumble(0.45, 0.72, 0.16, 3)
 
@@ -1110,7 +1161,7 @@ func _set_paused(paused: bool) -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.visible = not _paused
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 	if settings_menu != null:
 		if _paused:
 			if sim != null and "economy" in sim and sim.get("economy") != null:
@@ -1198,6 +1249,7 @@ func _toggle_foreman_report() -> void:
 		foreman_report.close_report()
 	else:
 		_cancel_charge_input()
+		_close_all_panels_silent()
 		foreman_report.open_report(sim.economy, sim.last_away_report)
 		_update_mouse_capture()
 		if hud != null:
@@ -1211,8 +1263,7 @@ func _toggle_evolution_panel() -> void:
 		evolution_panel.close_panel()
 	else:
 		_cancel_charge_input()
-		_close_shop_silent()
-		_close_foreman_silent()
+		_close_all_panels_silent()
 		evolution_panel.open_panel(sim.economy)
 		_update_mouse_capture()
 		if hud != null:
@@ -1253,9 +1304,7 @@ func _toggle_prestige_panel() -> void:
 		prestige_panel.close_panel()
 	else:
 		_cancel_charge_input()
-		_close_shop_silent()
-		_close_foreman_silent()
-		_close_evolution_silent()
+		_close_all_panels_silent()
 		prestige_panel.open_panel(sim.economy)
 		_update_mouse_capture()
 		if hud != null:
@@ -1295,6 +1344,80 @@ func _on_foreman_config_changed(cfg: Dictionary) -> void:
 	if prestige_panel != null:
 		prestige_panel.refresh(sim.economy)
 	_save_incremental_state()
+
+
+func _toggle_museum_panel() -> void:
+	if museum_panel == null or sim == null:
+		return
+	if museum_panel.is_open():
+		museum_panel.close_panel()
+	else:
+		_cancel_charge_input()
+		_close_all_panels_silent()
+		var s_node := _get_steam_bridge()
+		var ws_list: Array[Dictionary] = s_node.list_workshop_stages() if s_node != null else CustomStageLoaderScript.list_local_custom_stages()
+		museum_panel.open_panel(sim.economy, -1, ws_list)
+		_update_mouse_capture()
+		if hud != null:
+			hud.set_focus_blocked(true)
+
+
+func _on_equip_item_requested(item_id: String) -> void:
+	if sim == null or sim.economy == null:
+		return
+	if not sim.economy.equip_item(item_id):
+		return
+	if museum_panel != null:
+		museum_panel.refresh(sim.economy)
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_unequip_slot_requested(slot: String) -> void:
+	if sim == null or sim.economy == null:
+		return
+	if not sim.economy.unequip_slot(slot):
+		return
+	if museum_panel != null:
+		museum_panel.refresh(sim.economy)
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_play_sample_vox_requested() -> void:
+	if sim == null:
+		return
+	var bytes: PackedByteArray = CustomStageLoaderScript.create_sample_custom_vox_bytes()
+	var res: Dictionary = sim.load_custom_vox_stage_bytes(bytes, "Workshop Sample Fortress")
+	_apply_custom_vox_load_result(res)
+
+
+func _on_play_custom_vox_path_requested(path: String) -> void:
+	if sim == null:
+		return
+	var res: Dictionary = sim.load_custom_vox_stage_path(path)
+	_apply_custom_vox_load_result(res)
+
+
+func _apply_custom_vox_load_result(res: Dictionary) -> void:
+	if not bool(res.get("ok", false)):
+		if museum_panel != null:
+			museum_panel.set_workshop_status(false, "Load failed: %s" % str(res.get("error", "invalid .vox")))
+		return
+	_close_all_panels_silent()
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.update_from_sim(sim, [])
+		hud.trigger_callout("CUSTOM .VOX STAGE LOADED!", Color(1.0, 0.82, 0.24), 6, 2.0)
+	_refresh_shop_drawer()
 
 
 func _start_daily_challenge() -> void:

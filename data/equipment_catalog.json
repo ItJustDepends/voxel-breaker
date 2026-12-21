@@ -1,0 +1,106 @@
+{
+	"version": 1,
+	"slots": ["bat", "gloves", "helmet", "boots", "backpack"],
+	"items": [
+		{
+			"id": "eq_bat_demo_order",
+			"name": "The Demolition Order",
+			"slot": "bat",
+			"rarity": "legendary",
+			"source_boss": "iron_cathedral",
+			"effect": "explode_every_5th",
+			"stat_bonus": {"bat_dmg_mult": 1.25},
+			"desc": "Boss Legendary (Iron Cathedral): Every 5th bat hit detonates a bonus crater blast (+25% bat power)."
+		},
+		{
+			"id": "eq_gloves_thunderclap",
+			"name": "Thunderclap",
+			"slot": "gloves",
+			"rarity": "legendary",
+			"source_boss": "clockwork_colossus",
+			"effect": "perfect_chain_lightning",
+			"stat_bonus": {"sweet_spot_mult": 1.20},
+			"desc": "Boss Legendary (Clockwork Colossus): Sweet-Spot strikes arc chaining lightning (+20% Sweet-Spot power)."
+		},
+		{
+			"id": "eq_helmet_foremans_crown",
+			"name": "Foreman's Crown",
+			"slot": "helmet",
+			"rarity": "legendary",
+			"source_boss": "walking_foundry",
+			"effect": "crew_scrap_35",
+			"stat_bonus": {"crew_scrap_mult": 1.35},
+			"desc": "Boss Legendary (Walking Foundry): Grants +35% Hired Crew & Cannon Scrap output across all shifts."
+		},
+		{
+			"id": "eq_boots_aftershock",
+			"name": "Aftershock",
+			"slot": "boots",
+			"rarity": "legendary",
+			"source_boss": "frozen_leviathan",
+			"effect": "landing_shockwave",
+			"stat_bonus": {"move_speed_mult": 1.15},
+			"desc": "Boss Legendary (Frozen Leviathan): Heavy footwork releases seismic shockwaves (+15% move speed)."
+		},
+		{
+			"id": "eq_pack_pocket_reactor",
+			"name": "Pocket Reactor",
+			"slot": "backpack",
+			"rarity": "legendary",
+			"source_boss": "worldbreaker",
+			"effect": "regen_elem_charges",
+			"stat_bonus": {"elem_charge_bonus": 3},
+			"desc": "Boss Legendary (Worldbreaker): Passively regenerates Elemental Bat Charges (+3 max charges)."
+		},
+		{
+			"id": "eq_bat_rebar_club",
+			"name": "Rebar Slugger",
+			"slot": "bat",
+			"rarity": "rare",
+			"source_boss": "",
+			"effect": "bat_dmg_15",
+			"stat_bonus": {"bat_dmg_mult": 1.15},
+			"desc": "Rare Demolition Bat: Welded steel-rebar core adds +15% bat swing damage."
+		},
+		{
+			"id": "eq_gloves_chalk_grip",
+			"name": "Chalk-Grip Mitts",
+			"slot": "gloves",
+			"rarity": "rare",
+			"source_boss": "",
+			"effect": "sweet_spot_12",
+			"stat_bonus": {"sweet_spot_mult": 1.12},
+			"desc": "Rare Batting Gloves: High-grip resin palms boost Sweet-Spot power by +12%."
+		},
+		{
+			"id": "eq_helmet_hard_hat",
+			"name": "Foreman's Hard Hat",
+			"slot": "helmet",
+			"rarity": "rare",
+			"source_boss": "",
+			"effect": "crew_scrap_12",
+			"stat_bonus": {"crew_scrap_mult": 1.12},
+			"desc": "Rare Site Helmet: Inspires demolition crew for +12% Crew Scrap output."
+		},
+		{
+			"id": "eq_boots_steel_toe",
+			"name": "Steel-Toe Cleats",
+			"slot": "boots",
+			"rarity": "rare",
+			"source_boss": "",
+			"effect": "move_speed_10",
+			"stat_bonus": {"move_speed_mult": 1.10},
+			"desc": "Rare Work Boots: Reinforced tread grants +10% infield movement speed."
+		},
+		{
+			"id": "eq_pack_capacitor_satchel",
+			"name": "Capacitor Satchel",
+			"slot": "backpack",
+			"rarity": "rare",
+			"source_boss": "",
+			"effect": "elem_charges_2",
+			"stat_bonus": {"elem_charge_bonus": 2},
+			"desc": "Rare Field Pack: Insulated cells add +2 max Elemental Bat Charges."
+		}
+	]
+}

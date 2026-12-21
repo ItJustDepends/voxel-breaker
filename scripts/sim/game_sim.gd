@@ -329,6 +329,8 @@ func _apply_tempo_to_subsystems() -> void:
 		weapon.good_window = tempo.good_window
 	if player != null:
 		player.apply_tempo(tempo)
+		if economy != null:
+			player.set_move_speed_mult(economy.cached_move_speed_mult)
 	if weapon_solver != null:
 		weapon_solver.set_tempo(tempo)
 
@@ -343,26 +345,7 @@ func try_buy_refinery(id: String) -> Dictionary:
 
 
 func _emit_refinery_events(id: String, res: Dictionary, before_u: Dictionary = {}) -> void:
-	var grants: Dictionary = res.get("grants", {})
-	_pending_events.append({
-		"type": "refinery_transmute",
-		"id": id,
-		"costs": res.get("costs", {}),
-		"grants": grants,
-		"total_transmutes": int(res.get("total_transmutes", economy.total_refinery_transmutes)),
-	})
-	var pop_pos: Vector3 = player.state.pos + Vector3(0.0, 2.2, -2.5)
-	for k: Variant in grants.keys():
-		var amt: float = float(grants[k])
-		if amt > 0.0:
-			_pending_events.append({
-				"type": "currency_gain",
-				"currency": str(k),
-				"amount": amt,
-				"pos": pop_pos,
-				"source": "refinery",
-			})
-	_ingestor.append_unlock_events(self, before_u, res.get("unlocked_events", []), _pending_events)
+	_ingestor.emit_refinery_events(self, id, res, before_u)
 
 
 func try_buy_upgrade(id: String, mode: int = 1) -> Dictionary:
@@ -619,7 +602,7 @@ func step(dt: float) -> Array[Dictionary]:
 	var player_evs: Array[Dictionary] = player.step(grid, dt)
 	_clamp_player_to_plot()
 	if not player_evs.is_empty():
-		events.append_array(player_evs)
+		_ingestor.ingest_player_events(self, player_evs, events)
 
 	var core_positions: Array[Vector3] = grid.get_core_world_positions()
 	var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER)
@@ -646,6 +629,7 @@ func step(dt: float) -> Array[Dictionary]:
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
 	_ingestor.step_auto_foreman(self, dt, events)
+	_ingestor.step_legendary_equipment(self, dt, events)
 	_step_world_destruction_and_hazards(dt, events)
 	active_ball_count = _count_active_balls()
 
@@ -672,9 +656,10 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 		var p_evs: Array[Dictionary] = player.step(grid, dt)
 		_clamp_player_to_plot()
 		if not p_evs.is_empty():
-			events.append_array(p_evs)
+			_ingestor.ingest_player_events(self, p_evs, events)
 		workers.step_idle_income(self, dt, events)
 		_ingestor.step_auto_foreman(self, dt, events)
+		_ingestor.step_legendary_equipment(self, dt, events)
 		_sync_weapon_fields()
 		_serve_bob_time += dt
 		var sp: Vector3 = player.get_serve_ball_pos()
@@ -883,6 +868,30 @@ func respec_prestige_tree() -> int:
 	return _ingestor.respec_prestige_tree(self)
 
 
+func equip_item(item_id: String) -> bool:
+	if economy == null or not economy.equip_item(item_id):
+		return false
+	player.set_move_speed_mult(economy.cached_move_speed_mult)
+	workers.sync_from_economy(economy, _court_min(), _court_max())
+	return true
+
+
+func unequip_slot(slot: String) -> bool:
+	if economy == null or not economy.unequip_slot(slot):
+		return false
+	player.set_move_speed_mult(economy.cached_move_speed_mult)
+	workers.sync_from_economy(economy, _court_min(), _court_max())
+	return true
+
+
+func load_custom_vox_stage_bytes(bytes: PackedByteArray, custom_name: String = "Custom Stage") -> Dictionary:
+	return _ingestor.load_custom_vox_stage_bytes(self, bytes, custom_name)
+
+
+func load_custom_vox_stage_path(path: String) -> Dictionary:
+	return _ingestor.load_custom_vox_stage_path(self, path)
+
+
 func set_foreman_config(cfg: Dictionary) -> void:
 	var clean: Dictionary = AutoForemanScript.sanitize_config(cfg)
 	if auto_foreman != null:
@@ -1040,6 +1049,7 @@ func _register_brick_break_score(base_score: int, is_player_source: bool = true)
 		combo += 1
 		max_combo = maxi(max_combo, combo)
 		stage_best_combo = maxi(stage_best_combo, combo)
+		_ingestor.record_collection_combo(self, combo)
 	var eff_combo: int = maxi(1, combo) if is_player_source else 1
 	var mult: float = 1.0 + minf(float(eff_combo - 1), 20.0) * 0.15
 	var awarded: int = int(roundf(float(base_score) * mult))
@@ -1093,47 +1103,11 @@ func _check_player_ball_misses(out_events: Array[Dictionary]) -> void:
 
 
 func _begin_stage_contracts(target_events: Variant = null) -> void:
-	if contracts == null or economy == null:
-		return
-	contracts.configure_flags(economy.contracts_enabled, economy.hide_contract_offers)
-	var s_seed: int = stage_meta.seed if stage_meta != null else (1001 + stage_number)
-	var ctx: Dictionary = {
-		"has_live_turret": grid.get_turret_cells().size() > 0,
-		"turret_fired_seen": _turret_sys.turret_fired_seen,
-		"has_parry": true,
-		"fire_unlocked": true,
-		"frost_unlocked": true,
-		"called_shot_target": grid.get_called_shot_target(),
-	}
-	contracts.begin_stage_attempt(stage_number - 1, s_seed, ctx)
-	if contracts.status == ContractStateScript.STATUS_OFFERED:
-		var ev: Dictionary = {
-			"type": "contract_offered",
-			"offers": contracts.offers.duplicate(true),
-		}
-		if target_events is Array:
-			(target_events as Array).append(ev)
-		else:
-			_pending_events.append(ev)
+	_ingestor.begin_stage_contracts(self, target_events)
 
 
 func _observe_tick_contracts(events: Array[Dictionary]) -> void:
-	if contracts == null or contracts.status != ContractStateScript.STATUS_ACCEPTED:
-		return
-	var n_ev: int = events.size()
-	for i: int in range(n_ev):
-		var res: Dictionary = contracts.observe_event(events[i])
-		if bool(res.get("changed", false)):
-			var done_now: bool = bool(res.get("completed", false))
-			events.append({
-				"type": "contract_completed" if done_now else "contract_progress",
-				"contract_id": str(res.get("contract_id", "")),
-				"progress": int(res.get("progress", 0)),
-				"goal": int(res.get("goal", 1)),
-				"completed": done_now,
-			})
-			if done_now:
-				break
+	_ingestor.observe_tick_contracts(self, events)
 
 
 func _apply_plot_tier_to_grid(tier_idx: int) -> void:

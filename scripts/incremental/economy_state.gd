@@ -14,6 +14,8 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -138,6 +140,10 @@ var boss_records: Dictionary = {} # boss_id -> {"best_sec": float, "defeats": in
 # Milestone 7: 3-Branch Prestige Skill Tree & Programmable Foreman (permanent across Ascensions)
 var prestige_ranks: Dictionary = {} # node_id -> rank (int)
 var foreman_config: Dictionary = AutoForemanScript.default_config()
+# Milestone 8: 5-Slot Equipment & Lifetime Collection Museum (permanent across Ascensions)
+var equipment_owned: Array[String] = []
+var equipped_gear: Dictionary = {} # slot -> item_id
+var collection: CollectionTrackerScript
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
 var colorblind_mode: bool = false
@@ -205,6 +211,7 @@ var cached_prestige_elem_dmg_mult: float = 1.0
 var cached_prestige_starting_charge: int = 0
 var cached_prestige_refinery_mult: float = 1.0
 var cached_prestige_evo_discount: float = 1.0
+var cached_move_speed_mult: float = 1.0
 
 # O(1) affordability thresholds updated in recompute_stats()
 var _min_scrap_upgrade_cost: float = INF
@@ -217,6 +224,7 @@ var _frenzy_dirty: bool = false
 
 func _init() -> void:
 	ledger = CurrencyLedgerScript.new()
+	collection = CollectionTrackerScript.new()
 	unit_counts.resize(VoxelTypes.CREW_UNIT_COUNT)
 	unit_counts.fill(0)
 	recompute_stats()
@@ -295,6 +303,10 @@ func reset_all() -> void:
 	boss_records.clear()
 	prestige_ranks.clear()
 	foreman_config = AutoForemanScript.default_config()
+	equipment_owned.clear()
+	equipped_gear.clear()
+	if collection != null:
+		collection.reset()
 	damage_number_density = 2
 	camera_shake_scale = 1.0
 	colorblind_mode = false
@@ -1195,6 +1207,104 @@ func get_prestige_bonuses() -> Dictionary:
 	}
 
 
+# --- Milestone 8: 5-Slot Equipment & Boss Legendaries ---
+
+func grant_equipment(item_id: String) -> bool:
+	var iid: String = item_id.strip_edges()
+	if not EquipmentSystemScript.is_valid_id(iid) or equipment_owned.has(iid):
+		return false
+	equipment_owned.append(iid)
+	var item: Dictionary = EquipmentSystemScript.get_item(iid)
+	var slot: String = str(item.get("slot", ""))
+	if not slot.is_empty():
+		var cur_id: String = get_equipped_item(slot)
+		if cur_id.is_empty():
+			equipped_gear[slot] = iid
+		elif str(item.get("rarity", "")) == "legendary":
+			var cur_item: Dictionary = EquipmentSystemScript.get_item(cur_id)
+			if str(cur_item.get("rarity", "")) != "legendary":
+				equipped_gear[slot] = iid
+	recompute_stats()
+	return true
+
+
+func equip_item(item_id: String) -> bool:
+	var iid: String = item_id.strip_edges()
+	if not EquipmentSystemScript.is_valid_id(iid) or not equipment_owned.has(iid):
+		return false
+	var item: Dictionary = EquipmentSystemScript.get_item(iid)
+	var slot: String = str(item.get("slot", ""))
+	if slot.is_empty():
+		return false
+	equipped_gear[slot] = iid
+	recompute_stats()
+	return true
+
+
+func unequip_slot(slot: String) -> bool:
+	var key: String = slot.strip_edges().to_lower()
+	if not EquipmentSystemScript.SLOTS.has(key) or not equipped_gear.has(key):
+		return false
+	equipped_gear.erase(key)
+	recompute_stats()
+	return true
+
+
+func get_equipped_item(slot: String) -> String:
+	var key: String = slot.strip_edges().to_lower()
+	var iid: String = str(equipped_gear.get(key, ""))
+	if iid.is_empty() or not equipment_owned.has(iid) or not EquipmentSystemScript.is_valid_id(iid):
+		return ""
+	return iid
+
+
+func has_legendary_effect(effect_key: String) -> bool:
+	if effect_key.is_empty():
+		return false
+	for slot: String in EquipmentSystemScript.SLOTS:
+		var iid: String = get_equipped_item(slot)
+		if iid.is_empty():
+			continue
+		var item: Dictionary = EquipmentSystemScript.get_item(iid)
+		if str(item.get("effect", "")) == effect_key:
+			return true
+	return false
+
+
+func get_equipment_bonuses() -> Dictionary:
+	var bat_dmg_mult: float = 1.0
+	var sweet_spot_mult: float = 1.0
+	var crew_scrap_mult: float = 1.0
+	var move_speed_mult: float = 1.0
+	var elem_charge_bonus: int = 0
+	var eq_count: int = 0
+	for slot: String in EquipmentSystemScript.SLOTS:
+		var iid: String = get_equipped_item(slot)
+		if iid.is_empty():
+			continue
+		eq_count += 1
+		var sb: Dictionary = EquipmentSystemScript.get_item(iid).get("stat_bonus", {})
+		if sb.has("bat_dmg_mult"):
+			bat_dmg_mult *= float(sb["bat_dmg_mult"])
+		if sb.has("sweet_spot_mult"):
+			sweet_spot_mult *= float(sb["sweet_spot_mult"])
+		if sb.has("crew_scrap_mult"):
+			crew_scrap_mult *= float(sb["crew_scrap_mult"])
+		if sb.has("move_speed_mult"):
+			move_speed_mult *= float(sb["move_speed_mult"])
+		if sb.has("elem_charge_bonus"):
+			elem_charge_bonus += int(sb["elem_charge_bonus"])
+	return {
+		"bat_dmg_mult": bat_dmg_mult,
+		"sweet_spot_mult": sweet_spot_mult,
+		"crew_scrap_mult": crew_scrap_mult,
+		"move_speed_mult": move_speed_mult,
+		"elem_charge_bonus": elem_charge_bonus,
+		"equipped_count": eq_count,
+		"owned_count": equipment_owned.size(),
+	}
+
+
 func calc_pending_permits() -> int:
 	var div_lv: int = get_level("asc_permit_dividends")
 	var div_mult: float = 1.0 + 0.25 * float(div_lv)
@@ -1294,13 +1404,15 @@ func recompute_stats() -> void:
 
 	var boss_bonuses: Dictionary = get_boss_unlock_bonuses()
 	var pt_bonuses: Dictionary = get_prestige_bonuses()
+	var eq_bonuses: Dictionary = get_equipment_bonuses()
 	cached_prestige_crit_chance = float(pt_bonuses["crit_chance"])
 	cached_prestige_crit_mult = float(pt_bonuses["crit_mult"])
 	cached_prestige_elem_dmg_mult = float(pt_bonuses["elem_dmg_mult"])
 	cached_prestige_starting_charge = int(pt_bonuses["starting_elem_charge"])
 	cached_prestige_refinery_mult = float(pt_bonuses["refinery_yield_mult"])
 	cached_prestige_evo_discount = float(pt_bonuses["evo_cost_mult"])
-	cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"])
+	cached_move_speed_mult = float(eq_bonuses["move_speed_mult"])
+	cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"]) + int(eq_bonuses["elem_charge_bonus"])
 
 	var elem_surge_lv: int = get_level("elem_reaction_surge")
 	var react_meta_mult: float = float(boss_bonuses["reaction_mult"]) * float(pt_bonuses["reaction_mult"])
@@ -1323,7 +1435,14 @@ func recompute_stats() -> void:
 	var bat_lv: int = get_level("upg_charge_swing")
 	var bat_ms: float = float(milestone_info(bat_lv)["mult"])
 	var asc_bat: int = get_level("asc_cataclysm_bat")
-	cached_player_swing_mult = pow(1.40, float(bat_lv)) * bat_ms * (1.0 + 0.40 * float(asc_bat)) * float(boss_bonuses["sweet_spot_mult"])
+	cached_player_swing_mult = (
+		pow(1.40, float(bat_lv))
+		* bat_ms
+		* (1.0 + 0.40 * float(asc_bat))
+		* float(boss_bonuses["sweet_spot_mult"])
+		* float(eq_bonuses["bat_dmg_mult"])
+		* float(eq_bonuses["sweet_spot_mult"])
+	)
 
 	var crater_lv: int = get_level("upg_crater_radius")
 	cached_crater_mult = (1.0 + 0.12 * float(crater_lv)) * (1.0 + 0.08 * float(asc_bat)) * float(pt_bonuses["crater_mult"])
@@ -1362,7 +1481,7 @@ func recompute_stats() -> void:
 	ledger.set_multiplier_breakdown("permits", {"base": 1.0, "total": 1.0})
 	ledger.set_multiplier_breakdown("relics", {"base": 1.0, "total": 1.0})
 
-	_recompute_secondary_stats(boss_bonuses, pt_bonuses, lab_lv, elem_surge_lv)
+	_recompute_secondary_stats(boss_bonuses, pt_bonuses, eq_bonuses, lab_lv, elem_surge_lv)
 	_recompute_frenzy_bonuses()
 	_recompute_min_upgrade_costs()
 
@@ -1370,6 +1489,7 @@ func recompute_stats() -> void:
 func _recompute_secondary_stats(
 	boss_bonuses: Dictionary,
 	pt_bonuses: Dictionary,
+	eq_bonuses: Dictionary,
 	lab_lv: int,
 	elem_surge_lv: int
 ) -> void:
@@ -1385,6 +1505,7 @@ func _recompute_secondary_stats(
 		* rookie_bonus
 		* float(boss_bonuses["crew_output_mult"])
 		* float(pt_bonuses["crew_efficiency_mult"])
+		* float(eq_bonuses["crew_scrap_mult"])
 	)
 
 	var off_lv: int = get_level("exp_offline_foreman")
@@ -1506,6 +1627,9 @@ func to_dict() -> Dictionary:
 		"boss_records": boss_records.duplicate(true),
 		"prestige_ranks": prestige_ranks.duplicate(true),
 		"foreman_config": AutoForemanScript.sanitize_config(foreman_config),
+		"equipment_owned": equipment_owned.duplicate(),
+		"equipped_gear": equipped_gear.duplicate(true),
+		"collection": collection.to_dict() if collection != null else {},
 		"settings": {
 			"damage_number_density": damage_number_density,
 			"camera_shake_scale": camera_shake_scale,
@@ -1692,3 +1816,29 @@ func _load_m5_m6_collections(d: Dictionary) -> void:
 				prestige_ranks[nid] = rk
 	var fc_v: Variant = d.get("foreman_config", {})
 	foreman_config = AutoForemanScript.sanitize_config(fc_v as Dictionary if fc_v is Dictionary else {})
+	_load_m8_collections(d)
+
+
+func _load_m8_collections(d: Dictionary) -> void:
+	equipment_owned.clear()
+	equipped_gear.clear()
+	var eo_v: Variant = d.get("equipment_owned", [])
+	if eo_v is Array:
+		for item: Variant in (eo_v as Array):
+			var iid: String = str(item).strip_edges()
+			if EquipmentSystemScript.is_valid_id(iid) and not equipment_owned.has(iid):
+				equipment_owned.append(iid)
+	var eg_v: Variant = d.get("equipped_gear", {})
+	if eg_v is Dictionary:
+		for k: Variant in (eg_v as Dictionary).keys():
+			var slot: String = str(k).strip_edges().to_lower()
+			var iid: String = str((eg_v as Dictionary)[k]).strip_edges()
+			if not EquipmentSystemScript.SLOTS.has(slot) or not equipment_owned.has(iid):
+				continue
+			var spec: Dictionary = EquipmentSystemScript.get_item(iid)
+			if str(spec.get("slot", "")) == slot:
+				equipped_gear[slot] = iid
+	if collection == null:
+		collection = CollectionTrackerScript.new()
+	var col_v: Variant = d.get("collection", {})
+	collection.from_dict(col_v as Dictionary if col_v is Dictionary else {})

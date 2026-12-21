@@ -25,7 +25,9 @@ extends SceneTree
 ##  (l) Milestone 6 Boss Megastructure persistence (bosses_defeated & boss_records),
 ##      pre-M6 v2 backward compatibility, and toxic/unknown-boss sanitization
 ##  (m) Milestone 7 Prestige Skill Tree (prestige_ranks) & Programmable Foreman
-##      (foreman_config) persistence, pre-M7 backward compatibility, and sanitization.
+##      (foreman_config) persistence, pre-M7 backward compatibility, and sanitization
+##  (n) Milestone 8 Boss Equipment (equipment_owned & equipped_gear) & Collection Museum
+##      persistence, pre-M8 backward compatibility, and unowned/cross-slot sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -90,6 +92,7 @@ func _run_all() -> void:
 	_test_k_milestone5_evolutions_save_hardening()
 	_test_l_milestone6_bosses_save_hardening()
 	_test_m_milestone7_prestige_and_foreman_save_hardening()
+	_test_n_milestone8_equipment_and_collection_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -1967,6 +1970,205 @@ func _test_m_milestone7_prestige_and_foreman_save_hardening() -> void:
 		and is_equal_approx(float(nan_fc.get("min_reserve_pct", -1.0)), 0.20)
 		and is_equal_approx(float(nan_fc.get("refinery_scrap_threshold", 0.0)), 500000.0),
 		"(m3c) NaN/Inf foreman_config numeric fields fall back cleanly to safe defaults (0.20, 500000)"
+	)
+
+
+# ==============================================================================
+# (n) Milestone 8 Boss Equipment & Collection Museum Save Hardening
+# ==============================================================================
+func _test_n_milestone8_equipment_and_collection_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (n1) Full M8 equipment & collection save -> export/import -> SHA-256 disk round-trip ---
+	var sim_m8 := MockSim.new()
+	sim_m8.stage_number = 50
+	sim_m8.economy.scrap = 1500000.0
+	sim_m8.economy.lifetime_scrap = 400000000.0
+	var econ_m8: Dictionary = sim_m8.economy.to_dict()
+	econ_m8["equipment_owned"] = [
+		"eq_bat_demo_order",
+		"eq_bat_rebar_club",
+		"eq_gloves_thunderclap",
+		"eq_helmet_foremans_crown",
+		"eq_boots_aftershock",
+		"eq_pack_pocket_reactor",
+	]
+	econ_m8["equipped_gear"] = {
+		"bat": "eq_bat_demo_order",
+		"gloves": "eq_gloves_thunderclap",
+		"helmet": "eq_helmet_foremans_crown",
+		"boots": "eq_boots_aftershock",
+		"backpack": "eq_pack_pocket_reactor",
+	}
+	econ_m8["collection"] = {
+		"reactions_discovered": ["THERMAL_SHOCK", "OVERLOAD", "TOXIC_IGNITION"],
+		"materials_discovered": [1, 3, 5, 8],
+		"lifetime_voxels_destroyed": 1250000,
+		"largest_collapse_voxels": 4032,
+		"highest_combo": 147,
+	}
+	var payload_m8: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 50,
+		"material_tier": 4,
+		"high_score": 880000,
+		"economy": econ_m8,
+	}
+
+	var exp_m8: String = SaveManagerScript.export_save_string(payload_m8)
+	var imp_m8: Dictionary = SaveManagerScript.import_save_string(exp_m8, null)
+	_assert(
+		bool(imp_m8.get("ok", false)) and FileAccess.file_exists(TEST_SAVE_PATH),
+		"(n1) Milestone 8 equipment & collection payload exports & imports atomically"
+	)
+
+	var v_m8: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var ve_m8: Dictionary = (v_m8.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var eq_own: Array = ve_m8.get("equipment_owned", []) as Array
+	var eq_gear: Dictionary = ve_m8.get("equipped_gear", {}) as Dictionary
+	var col_m8: Dictionary = ve_m8.get("collection", {}) as Dictionary
+	var col_r: Array = col_m8.get("reactions_discovered", []) as Array
+	var col_m: Array = col_m8.get("materials_discovered", []) as Array
+	_assert(
+		bool(v_m8.get("valid", false))
+		and eq_own.size() == 6
+		and eq_own.has("eq_bat_demo_order")
+		and eq_own.has("eq_pack_pocket_reactor")
+		and str(eq_gear.get("bat", "")) == "eq_bat_demo_order"
+		and str(eq_gear.get("gloves", "")) == "eq_gloves_thunderclap"
+		and str(eq_gear.get("helmet", "")) == "eq_helmet_foremans_crown"
+		and str(eq_gear.get("boots", "")) == "eq_boots_aftershock"
+		and str(eq_gear.get("backpack", "")) == "eq_pack_pocket_reactor"
+		and col_r.size() == 3
+		and col_r.has("THERMAL_SHOCK")
+		and col_m.size() == 4
+		and int(col_m8.get("lifetime_voxels_destroyed", 0)) == 1250000
+		and int(col_m8.get("largest_collapse_voxels", 0)) == 4032
+		and int(col_m8.get("highest_combo", 0)) == 147,
+		"(n1) All 5 gear slots, Boss Legendaries & Collection records survive SHA-256 disk round-trip"
+	)
+
+	var sim_m8_load := MockSim.new()
+	var load_m8: Dictionary = SaveManagerScript.load_game(sim_m8_load, null)
+	_assert(
+		bool(load_m8.get("loaded", false)) and is_equal_approx(sim_m8_load.economy.scrap, 1500000.0),
+		"(n1) load_game restores M8 save cleanly into EconomyState"
+	)
+	if "equipment_owned" in sim_m8_load.economy and "equipped_gear" in sim_m8_load.economy:
+		var live_own: Array = sim_m8_load.economy.get("equipment_owned") as Array
+		var live_gear: Dictionary = sim_m8_load.economy.get("equipped_gear") as Dictionary
+		_assert(
+			live_own.size() == 6
+			and str(live_gear.get("bat", "")) == "eq_bat_demo_order"
+			and str(live_gear.get("backpack", "")) == "eq_pack_pocket_reactor",
+			"(n1) Live EconomyState preserves M8 equipment_owned & equipped_gear across load"
+		)
+
+	# --- (n2) Pre-M8 v2 backward compatibility (missing equipment & collection keys) ---
+	_reset_isolated()
+	var pre_m8_econ: Dictionary = sim_m8.economy.to_dict()
+	pre_m8_econ.erase("equipment_owned")
+	pre_m8_econ.erase("equipped_gear")
+	pre_m8_econ.erase("collection")
+	var pre_m8_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 12,
+		"material_tier": 2,
+		"high_score": 30000,
+		"economy": pre_m8_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m8_payload, now_i), "", true))
+
+	var pre_m8_v: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var pre_m8_e: Dictionary = (pre_m8_v.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var pre_col: Dictionary = pre_m8_e.get("collection", {}) as Dictionary
+	var sim_pre_m8 := MockSim.new()
+	var res_pre_m8: Dictionary = SaveManagerScript.load_game(sim_pre_m8, null)
+	_assert(
+		bool(pre_m8_v.get("valid", false))
+		and bool(res_pre_m8.get("loaded", false))
+		and (pre_m8_e.get("equipment_owned", ["bad"]) as Array).is_empty()
+		and (pre_m8_e.get("equipped_gear", {"bad": 1}) as Dictionary).is_empty()
+		and (pre_col.get("reactions_discovered", ["bad"]) as Array).is_empty()
+		and (pre_col.get("materials_discovered", ["bad"]) as Array).is_empty()
+		and int(pre_col.get("lifetime_voxels_destroyed", -1)) == 0
+		and int(pre_col.get("largest_collapse_voxels", -1)) == 0
+		and int(pre_col.get("highest_combo", -1)) == 0,
+		"(n2) Pre-M8 v2 save (omitting equipment/collection keys) loads cleanly with safe empty/zero defaults"
+	)
+
+	# --- (n3) Toxic / wrong-type / unowned / cross-slot / NaN sanitization ---
+	_reset_isolated()
+	var wt_m8_econ: Dictionary = pre_m8_econ.duplicate(true)
+	wt_m8_econ["equipment_owned"] = "CORRUPT_STRING"
+	wt_m8_econ["equipped_gear"] = ["CORRUPT_ARRAY"]
+	wt_m8_econ["collection"] = "CORRUPT_COLLECTION"
+	var wt_m8_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": wt_m8_econ})
+	)
+	var wt_m8_e: Dictionary = (wt_m8_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_m8_val.get("valid", false))
+		and (wt_m8_e.get("equipment_owned", ["bad"]) as Array).is_empty()
+		and (wt_m8_e.get("equipped_gear", {"bad": 1}) as Dictionary).is_empty()
+		and int((wt_m8_e.get("collection", {}) as Dictionary).get("highest_combo", -1)) == 0,
+		"(n3a) Wrong-type equipment_owned, equipped_gear & collection sanitize cleanly to safe defaults"
+	)
+
+	var toxic_m8_econ: Dictionary = pre_m8_econ.duplicate(true)
+	toxic_m8_econ["equipment_owned"] = [
+		" EQ_BAT_DEMO_ORDER ",
+		"eq_bat_demo_order",
+		"eq_gloves_chalk_grip",
+		"eq_hacked_godsword",
+		"",
+		null,
+		999,
+	]
+	toxic_m8_econ["equipped_gear"] = {
+		"bat": "eq_bat_demo_order",          # valid, owned, matching bat slot
+		"gloves": " EQ_GLOVES_CHALK_GRIP ",  # valid, owned, matching gloves slot (case/space normalized)
+		"backpack": "eq_pack_pocket_reactor",# valid ID & slot, but NOT owned -> MUST be rejected!
+		"helmet": "eq_bat_demo_order",       # cross-slot mismatch (bat in helmet slot) -> MUST be rejected!
+		"boots": "eq_hacked_boots",          # unknown ID -> MUST be rejected!
+		"ring": "eq_bat_demo_order",         # invalid slot -> MUST be rejected!
+	}
+	toxic_m8_econ["collection"] = {
+		"reactions_discovered": ["THERMAL_SHOCK", "THERMAL_SHOCK", "", null, "r".repeat(120)],
+		"materials_discovered": [-1, 3, 3, 7, 999, "NaN", "Inf", null],
+		"lifetime_voxels_destroyed": -500,
+		"largest_collapse_voxels": "NaN",
+		"highest_combo": "-Inf",
+	}
+	var tox_m8_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": toxic_m8_econ})
+	)
+	var tm8_e: Dictionary = (tox_m8_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var tm8_own: Array = tm8_e.get("equipment_owned", []) as Array
+	var tm8_gear: Dictionary = tm8_e.get("equipped_gear", {}) as Dictionary
+	var tm8_col: Dictionary = tm8_e.get("collection", {}) as Dictionary
+	var tm8_r: Array = tm8_col.get("reactions_discovered", []) as Array
+	var tm8_m: Array = tm8_col.get("materials_discovered", []) as Array
+	_assert(
+		bool(tox_m8_val.get("valid", false))
+		and tm8_own == ["eq_bat_demo_order", "eq_gloves_chalk_grip"]
+		and tm8_gear.size() == 2
+		and str(tm8_gear.get("bat", "")) == "eq_bat_demo_order"
+		and str(tm8_gear.get("gloves", "")) == "eq_gloves_chalk_grip"
+		and not tm8_gear.has("backpack")
+		and not tm8_gear.has("helmet")
+		and not tm8_gear.has("boots")
+		and not tm8_gear.has("ring")
+		and tm8_r.size() == 2
+		and str(tm8_r[1]).length() == 64
+		and tm8_m == [3, 7]
+		and int(tm8_col.get("lifetime_voxels_destroyed", -1)) == 0
+		and int(tm8_col.get("largest_collapse_voxels", -1)) == 0
+		and int(tm8_col.get("highest_combo", -1)) == 0,
+		"(n3b) Toxic gear/collection allowlisted & deduplicated; unowned/cross-slot gear & NaN/negative counts sanitized"
 	)
 
 

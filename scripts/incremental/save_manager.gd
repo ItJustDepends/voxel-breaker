@@ -99,6 +99,25 @@ const VALID_FOREMAN_CREW: PackedStringArray = [
 	"drones",
 	"specialists",
 ]
+const EQUIPMENT_ITEM_SLOTS: Dictionary = {
+	"eq_bat_demo_order": "bat",
+	"eq_bat_rebar_club": "bat",
+	"eq_gloves_thunderclap": "gloves",
+	"eq_gloves_chalk_grip": "gloves",
+	"eq_helmet_foremans_crown": "helmet",
+	"eq_helmet_hard_hat": "helmet",
+	"eq_boots_aftershock": "boots",
+	"eq_boots_steel_toe": "boots",
+	"eq_pack_pocket_reactor": "backpack",
+	"eq_pack_capacitor_satchel": "backpack",
+}
+const VALID_EQUIPMENT_SLOTS: PackedStringArray = [
+	"bat",
+	"gloves",
+	"helmet",
+	"boots",
+	"backpack",
+]
 
 static var _save_path_override: String = ""
 
@@ -210,6 +229,12 @@ static func _build_raw_payload_from_sim(
 		raw_payload["prestige_ranks"] = econ_dict["prestige_ranks"]
 	if econ_dict.has("foreman_config"):
 		raw_payload["foreman_config"] = econ_dict["foreman_config"]
+	if econ_dict.has("equipment_owned"):
+		raw_payload["equipment_owned"] = econ_dict["equipment_owned"]
+	if econ_dict.has("equipped_gear"):
+		raw_payload["equipped_gear"] = econ_dict["equipped_gear"]
+	if econ_dict.has("collection"):
+		raw_payload["collection"] = econ_dict["collection"]
 
 	if not settings_override.is_empty():
 		raw_payload["settings"] = settings_override
@@ -1064,6 +1089,17 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 	var clean_foreman_config: Dictionary = _sanitize_foreman_config(
 		raw_econ.get("foreman_config", src.get("foreman_config", {}))
 	)
+	# Sanitize Milestone 8 Equipment & Collection Museum (100% backward-compatible)
+	var clean_equipment_owned: Array[String] = _sanitize_equipment_owned(
+		raw_econ.get("equipment_owned", src.get("equipment_owned", []))
+	)
+	var clean_equipped_gear: Dictionary = _sanitize_equipped_gear(
+		raw_econ.get("equipped_gear", src.get("equipped_gear", {})),
+		clean_equipment_owned
+	)
+	var clean_collection: Dictionary = _sanitize_collection_dict(
+		raw_econ.get("collection", src.get("collection", {}))
+	)
 
 	var clean_econ: Dictionary = {
 		"version": 3,
@@ -1099,6 +1135,9 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"boss_records": clean_boss_records,
 		"prestige_ranks": clean_prestige_ranks,
 		"foreman_config": clean_foreman_config,
+		"equipment_owned": clean_equipment_owned,
+		"equipped_gear": clean_equipped_gear,
+		"collection": clean_collection,
 		"levels": clean_levels,
 	}
 
@@ -1125,6 +1164,9 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"boss_records": clean_boss_records.duplicate(true),
 		"prestige_ranks": clean_prestige_ranks.duplicate(true),
 		"foreman_config": clean_foreman_config.duplicate(true),
+		"equipment_owned": clean_equipment_owned.duplicate(),
+		"equipped_gear": clean_equipped_gear.duplicate(true),
+		"collection": clean_collection.duplicate(true),
 		"settings": clean_m4_settings,
 		"economy": clean_econ,
 	}
@@ -1370,6 +1412,121 @@ static func _sanitize_foreman_config(val: Variant) -> Dictionary:
 		"auto_stage_advance": bool(src.get("auto_stage_advance", true)),
 		"auto_refinery_enabled": bool(src.get("auto_refinery_enabled", false)),
 		"refinery_scrap_threshold": thresh,
+	}
+
+
+static func _sanitize_equipment_owned(val: Variant) -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	if val is Array:
+		for item: Variant in (val as Array):
+			if item == null:
+				continue
+			var iid: String = str(item).strip_edges().to_lower()
+			if EQUIPMENT_ITEM_SLOTS.has(iid) and not seen.has(iid):
+				seen[iid] = true
+				out.append(iid)
+	elif val is Dictionary:
+		for k: Variant in (val as Dictionary).keys():
+			if not bool((val as Dictionary)[k]):
+				continue
+			var iid: String = str(k).strip_edges().to_lower()
+			if EQUIPMENT_ITEM_SLOTS.has(iid) and not seen.has(iid):
+				seen[iid] = true
+				out.append(iid)
+	return out
+
+
+static func _sanitize_equipped_gear(val: Variant, owned: Array[String]) -> Dictionary:
+	var out: Dictionary = {}
+	if not (val is Dictionary):
+		return out
+	var owned_set: Dictionary = {}
+	for iid: String in owned:
+		owned_set[iid] = true
+	for k: Variant in (val as Dictionary).keys():
+		if k == null:
+			continue
+		var slot: String = str(k).strip_edges().to_lower()
+		if not VALID_EQUIPMENT_SLOTS.has(slot):
+			continue
+		var raw_item: Variant = (val as Dictionary)[k]
+		if raw_item == null:
+			continue
+		var iid: String = str(raw_item).strip_edges().to_lower()
+		if not EQUIPMENT_ITEM_SLOTS.has(iid):
+			continue
+		if str(EQUIPMENT_ITEM_SLOTS[iid]) != slot:
+			continue
+		if not owned_set.has(iid):
+			continue
+		out[slot] = iid
+	return out
+
+
+static func _sanitize_collection_dict(val: Variant) -> Dictionary:
+	var src: Dictionary = (val as Dictionary) if val is Dictionary else {}
+	var clean_reactions: Array[String] = []
+	var seen_r: Dictionary = {}
+	var raw_r: Variant = src.get("reactions_discovered", [])
+	if raw_r is Array:
+		for item: Variant in (raw_r as Array):
+			if clean_reactions.size() >= 64 or item == null:
+				continue
+			var rs: String = str(item).strip_edges().left(64)
+			if not rs.is_empty() and not seen_r.has(rs):
+				seen_r[rs] = true
+				clean_reactions.append(rs)
+	elif raw_r is Dictionary:
+		for k: Variant in (raw_r as Dictionary).keys():
+			if clean_reactions.size() >= 64 or not bool((raw_r as Dictionary)[k]):
+				continue
+			var rs: String = str(k).strip_edges().left(64)
+			if not rs.is_empty() and not seen_r.has(rs):
+				seen_r[rs] = true
+				clean_reactions.append(rs)
+
+	var clean_mats: Array = []
+	var seen_m: Dictionary = {}
+	var raw_m: Variant = src.get("materials_discovered", [])
+	if raw_m is Array:
+		for item: Variant in (raw_m as Array):
+			if clean_mats.size() >= 64 or item == null:
+				continue
+			if item is int or item is float:
+				var mf: float = float(item)
+				if is_nan(mf) or is_inf(mf) or mf < 0.0 or mf > 255.0:
+					continue
+				var mi: int = int(floor(mf))
+				var mk: String = "i:%d" % mi
+				if not seen_m.has(mk):
+					seen_m[mk] = true
+					clean_mats.append(mi)
+			elif item is String:
+				var ms: String = (item as String).strip_edges().left(64)
+				var mlow: String = ms.to_lower()
+				if ms.is_empty() or mlow == "nan" or mlow == "inf" or mlow == "-inf":
+					continue
+				if ms.is_valid_int():
+					var msi: int = ms.to_int()
+					if msi < 0 or msi > 255:
+						continue
+					var mk2: String = "i:%d" % msi
+					if not seen_m.has(mk2):
+						seen_m[mk2] = true
+						clean_mats.append(msi)
+				else:
+					var mk3: String = "s:%s" % ms
+					if not seen_m.has(mk3):
+						seen_m[mk3] = true
+						clean_mats.append(ms)
+
+	return {
+		"reactions_discovered": clean_reactions,
+		"materials_discovered": clean_mats,
+		"lifetime_voxels_destroyed": _sanitize_int(src.get("lifetime_voxels_destroyed", 0), 0, 9007199254740991, 0),
+		"largest_collapse_voxels": _sanitize_int(src.get("largest_collapse_voxels", 0), 0, 1000000000, 0),
+		"highest_combo": _sanitize_int(src.get("highest_combo", 0), 0, 1000000000, 0),
 	}
 
 

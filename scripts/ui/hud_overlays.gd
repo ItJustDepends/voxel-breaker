@@ -978,6 +978,20 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: Object) -> Color:
 			if popups != null and ev.has("pos"):
 				popups.call("spawn_tagged", ev["pos"], "2.5x CRIT!", COL_GOLD, 24, 1.1, 3)
 			return COL_GOLD
+		"equipment_dropped":
+			var is_leg: bool = (str(ev.get("rarity", "rare")) == "legendary")
+			var col: Color = COL_GOLD if is_leg else COL_CYAN
+			trigger_callout("%s GEAR: %s!" % ["★ LEGENDARY" if is_leg else "RARE", str(ev.get("name", "ITEM")).to_upper()], col, 7, 2.8)
+			return col
+		"legendary_demo_order":
+			trigger_callout("DEMOLITION ORDER BLAST!", Color(1.0, 0.48, 0.14), 5, 1.1)
+			return Color(1.0, 0.48, 0.14)
+		"legendary_thunderclap":
+			trigger_callout("THUNDERCLAP CHAIN!", Color(0.84, 0.56, 1.0), 5, 1.0)
+			return Color(0.84, 0.56, 1.0)
+		"legendary_aftershock":
+			trigger_callout("AFTERSHOCK SLAM!", COL_CYAN, 5, 1.0)
+			return COL_CYAN
 		"daily_challenge_complete":
 			trigger_callout("DAILY COMPLETE! SCORE %d (%.1fs)" % [int(ev.get("score", 0)), float(ev.get("clear_sec", 0.0))], COL_GOLD, 6, 3.0)
 			return COL_GOLD

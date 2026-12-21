@@ -1,0 +1,479 @@
+class_name MuseumPanel
+extends CanvasLayer
+
+## Non-pausing Milestone 8 & F6 Equipment, Trophy Museum, and Custom .vox Workshop overlay (F9).
+## Sub-tab 0: 5-Slot Equipment loadout (Bat/Gloves/Helmet/Boots/Backpack) with 1-click Equip/Unequip.
+## Sub-tab 1: Trophy Clubhouse Museum (Completion %, Projectiles, Reactions, Bosses, Materials, Gear, Trails, Records).
+## Sub-tab 2: Custom .vox Stage Workshop (Play Sample .vox, local/Steam Workshop list, Material-Tag Legend).
+## Crisp at 1280x800; every function <= 150 lines; zero first-party has_method().
+
+const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const Club := preload("res://scripts/ui/clubhouse.gd")
+
+signal equip_item_requested(item_id: String)
+signal unequip_slot_requested(slot: String)
+signal play_sample_vox_requested
+signal play_custom_vox_path_requested(path: String)
+signal closed
+
+const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
+const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
+const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
+const COL_MUTED := Color(0.65, 0.75, 0.88, 1.0)
+const COL_LOCKED := Color(0.45, 0.52, 0.64, 0.9)
+
+const SLOT_TITLES: Dictionary = {
+	"bat": "BAT",
+	"gloves": "GLOVES",
+	"helmet": "HELMET",
+	"boots": "BOOTS",
+	"backpack": "BACKPACK",
+}
+
+var _open: bool = false
+var _active_subtab: int = 0
+var _last_econ: EconomyStateScript = null
+var _workshop_entries: Array[Dictionary] = []
+
+var _root: Control
+var _panel: PanelContainer
+var _pct_lbl: Label
+var _subtab_btns: Array[Button] = []
+var _pages: Array[Control] = []
+
+# Sub-tab 0: Equipment refs
+var _slot_rows: Dictionary = {} # slot -> {"active_lbl": Label, "desc_lbl": Label, "unequip_btn": Button, "item_btns": Dictionary}
+
+# Sub-tab 1: Museum refs
+var _museum_pct_lbl: Label
+var _museum_bar_fill: ColorRect
+var _museum_cards: Dictionary = {} # key -> {"val": Label, "sub": Label}
+var _records_lbl: Label
+
+# Sub-tab 2: Workshop refs
+var _ws_list_box: VBoxContainer
+var _ws_empty_lbl: Label
+var _ws_status_lbl: Label
+
+var _sb_tab_on: StyleBoxFlat
+var _sb_tab_off: StyleBoxFlat
+var _sb_btn_equip: StyleBoxFlat
+var _sb_btn_active: StyleBoxFlat
+var _sb_btn_locked: StyleBoxFlat
+
+
+func _ready() -> void:
+	layer = 19
+	_build_styles()
+	_build_ui()
+	_root.visible = false
+
+
+func is_open() -> bool:
+	return _open
+
+
+func toggle(econ: EconomyStateScript = null, workshop_entries: Array[Dictionary] = []) -> void:
+	if _open:
+		close_panel()
+	else:
+		open_panel(econ, -1, workshop_entries)
+
+
+func open_panel(econ: EconomyStateScript = null, tab_idx: int = -1, workshop_entries: Array[Dictionary] = []) -> void:
+	_open = true
+	if econ != null:
+		_last_econ = econ
+	_workshop_entries = workshop_entries
+	if tab_idx >= 0 and tab_idx <= 2:
+		select_subtab(tab_idx)
+	if _root != null:
+		_root.visible = true
+	if _last_econ != null:
+		refresh(_last_econ, _workshop_entries)
+	else:
+		_refresh_workshop_list()
+
+
+func close_panel() -> void:
+	if not _open:
+		return
+	_open = false
+	if _root != null:
+		_root.visible = false
+	closed.emit()
+
+
+func select_subtab(idx: int) -> void:
+	_active_subtab = clampi(idx, 0, 2)
+	for i: int in range(_pages.size()):
+		_pages[i].visible = (i == _active_subtab)
+	for i: int in range(_subtab_btns.size()):
+		var on: bool = (i == _active_subtab)
+		_subtab_btns[i].add_theme_stylebox_override("normal", _sb_tab_on if on else _sb_tab_off)
+		_subtab_btns[i].add_theme_color_override("font_color", Club.GOLD if on else Club.MUTED)
+	if _last_econ != null:
+		refresh(_last_econ, _workshop_entries)
+
+
+func set_workshop_status(ok: bool, msg: String) -> void:
+	if _ws_status_lbl == null:
+		return
+	_ws_status_lbl.text = msg
+	_ws_status_lbl.add_theme_color_override("font_color", COL_GREEN if ok else Color(1.0, 0.42, 0.36))
+
+
+func refresh(econ: EconomyStateScript, workshop_entries: Array[Dictionary] = []) -> void:
+	if econ == null or _panel == null:
+		return
+	_last_econ = econ
+	if not workshop_entries.is_empty():
+		_workshop_entries = workshop_entries
+	_refresh_equipment(econ)
+	_refresh_museum(econ)
+	_refresh_workshop_list()
+
+
+func _refresh_equipment(econ: EconomyStateScript) -> void:
+	for slot: String in EquipmentSystemScript.SLOTS:
+		if not _slot_rows.has(slot):
+			continue
+		var ref: Dictionary = _slot_rows[slot]
+		var eq_id: String = econ.get_equipped_item(slot)
+		var active_lbl: Label = ref["active_lbl"]
+		var desc_lbl: Label = ref["desc_lbl"]
+		var uneq_btn: Button = ref["unequip_btn"]
+		if eq_id.is_empty():
+			active_lbl.text = "EMPTY SLOT"
+			active_lbl.add_theme_color_override("font_color", COL_MUTED)
+			desc_lbl.text = "Defeat Bosses or clear milestones to unlock gear for this slot."
+			uneq_btn.disabled = true
+		else:
+			var item: Dictionary = EquipmentSystemScript.get_item(eq_id)
+			var is_leg: bool = (str(item.get("rarity", "rare")) == "legendary")
+			active_lbl.text = "%s · %s" % ["★ LEGENDARY" if is_leg else "RARE", str(item.get("name", eq_id))]
+			active_lbl.add_theme_color_override("font_color", COL_GOLD if is_leg else COL_CYAN)
+			desc_lbl.text = str(item.get("desc", ""))
+			uneq_btn.disabled = false
+
+		var item_btns: Dictionary = ref["item_btns"]
+		for item_id: String in item_btns.keys():
+			var b: Button = item_btns[item_id]
+			var owned: bool = econ.equipment_owned.has(item_id)
+			var equipped: bool = (eq_id == item_id)
+			var it: Dictionary = EquipmentSystemScript.get_item(item_id)
+			var nm: String = str(it.get("name", item_id))
+			if equipped:
+				b.text = "★ %s" % nm
+				b.disabled = true
+				b.add_theme_stylebox_override("normal", _sb_btn_active)
+				b.add_theme_stylebox_override("disabled", _sb_btn_active)
+			elif owned:
+				b.text = "Equip: %s" % nm
+				b.disabled = false
+				b.add_theme_stylebox_override("normal", _sb_btn_equip)
+			else:
+				b.text = "Locked: %s" % nm
+				b.disabled = true
+				b.add_theme_stylebox_override("normal", _sb_btn_locked)
+				b.add_theme_stylebox_override("disabled", _sb_btn_locked)
+
+
+func _refresh_museum(econ: EconomyStateScript) -> void:
+	var summary: Dictionary = econ.collection.get_museum_summary(econ)
+	var pct: float = clampf(float(summary.get("completion_pct", 0.0)), 0.0, 100.0)
+	var found_tot: int = int(summary.get("found_total", 0))
+	var cat_tot: int = maxi(1, int(summary.get("catalog_total", 65)))
+	_pct_lbl.text = "MUSEUM COMPLETION: %.1f%% (%d/%d)  ·  GEAR OWNED: %d/10" % [
+		pct, found_tot, cat_tot, econ.equipment_owned.size()
+	]
+	_museum_pct_lbl.text = "CLUBHOUSE MUSEUM COMPLETION: %.1f%%  (%d / %d DISCOVERED)" % [pct, found_tot, cat_tot]
+	_museum_bar_fill.size.x = 980.0 * (pct * 0.01)
+
+	for key: String in ["projectiles", "reactions", "boss_trophies", "rare_materials", "equipment", "cosmetic_trails"]:
+		if not _museum_cards.has(key):
+			continue
+		var d: Dictionary = summary.get(key, {}) as Dictionary
+		var ref: Dictionary = _museum_cards[key]
+		var f: int = int(d.get("found", 0))
+		var t: int = maxi(1, int(d.get("total", 1)))
+		(ref["val"] as Label).text = "%d / %d" % [f, t]
+		(ref["val"] as Label).add_theme_color_override("font_color", COL_GOLD if f >= t else COL_CYAN)
+
+	var rec: Dictionary = summary.get("records", {}) as Dictionary
+	_records_lbl.text = "LIFETIME VOXELS: %s  ·  LARGEST COLLAPSE: %d  ·  HIGHEST COMBO: x%d  ·  ASCENSIONS: %d  ·  MAX STAGE: %d" % [
+		BigNumScript.fmt(float(rec.get("lifetime_voxels_destroyed", 0))),
+		int(rec.get("largest_collapse_voxels", 0)),
+		int(rec.get("highest_combo", 0)),
+		int(rec.get("total_ascensions", 0)),
+		int(rec.get("highest_stage_cleared", 0)),
+	]
+
+
+func _refresh_workshop_list() -> void:
+	if _ws_list_box == null:
+		return
+	for ch: Node in _ws_list_box.get_children():
+		ch.queue_free()
+	var entries: Array[Dictionary] = _workshop_entries if not _workshop_entries.is_empty() else CustomStageLoaderScript.list_local_custom_stages()
+	_ws_empty_lbl.visible = entries.is_empty()
+	var shown: int = mini(entries.size(), 6)
+	for i: int in range(shown):
+		var item: Dictionary = entries[i]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		_ws_list_box.add_child(row)
+		var nm: String = str(item.get("name", item.get("title", "Custom Stage")))
+		var pth: String = str(item.get("path", ""))
+		var ok: bool = bool(item.get("ok", true))
+		var lbl := Club.label("%s  (%s)" % [nm, "READY" if ok else str(item.get("error", "INVALID"))], 12, Club.PAPER if ok else COL_MUTED)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var pb := Club.button("PLAY .VOX", Vector2(102, 26), 11, ok)
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.disabled = (not ok or pth.is_empty())
+		pb.pressed.connect(func() -> void: play_custom_vox_path_requested.emit(pth))
+		row.add_child(pb)
+
+
+func _build_styles() -> void:
+	_sb_tab_on = Club.box(Club.PANEL, Club.GOLD, 12, 6, 2)
+	_sb_tab_off = Club.box(Club.NAVY, Club.LINE, 12, 6, 1)
+	_sb_btn_equip = Club.box(Color(0.08, 0.24, 0.36, 0.98), COL_CYAN, 8, 4, 2)
+	_sb_btn_active = Club.box(Color(0.32, 0.22, 0.04, 0.98), COL_GOLD, 8, 4, 2)
+	_sb_btn_locked = Club.box(Color(0.10, 0.12, 0.18, 0.90), COL_LOCKED, 8, 4, 1)
+
+
+func _build_ui() -> void:
+	_root = Control.new()
+	_root.name = "MuseumPanelRoot"
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(center)
+
+	_panel = PanelContainer.new()
+	_panel.custom_minimum_size = Vector2(1060, 0)
+	_panel.add_theme_stylebox_override("panel", Club.box(Club.NAVY, Club.GOLD, 16, 12, 2))
+	center.add_child(_panel)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	_panel.add_child(v)
+
+	_build_header(v)
+	_pages.clear()
+	_pages.append(_build_equipment_page(v))
+	_pages.append(_build_museum_page(v))
+	_pages.append(_build_workshop_page(v))
+	select_subtab(0)
+
+
+func _build_header(parent: VBoxContainer) -> void:
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 10)
+	parent.add_child(hdr)
+	var icon := TextureRect.new()
+	icon.texture = IconFactoryScript.get_icon("relic")
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(26, 26)
+	hdr.add_child(icon)
+	var tv := VBoxContainer.new()
+	tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tv.add_theme_constant_override("separation", 1)
+	hdr.add_child(tv)
+	tv.add_child(Club.label("EQUIPMENT, TROPHY MUSEUM  &  .VOX WORKSHOP", 18, Club.GOLD))
+	_pct_lbl = Club.label("MUSEUM COMPLETION: 0.0%", 12, COL_CYAN)
+	tv.add_child(_pct_lbl)
+	var close_btn := Club.button("Close [F9]", Vector2(106, 34), 13)
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.pressed.connect(close_panel)
+	hdr.add_child(close_btn)
+
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 8)
+	parent.add_child(tab_row)
+	_subtab_btns.clear()
+	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)"]
+	for i: int in range(labels.size()):
+		var tb := Club.button(labels[i], Vector2(0, 34), 13)
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.pressed.connect(select_subtab.bind(i))
+		tab_row.add_child(tb)
+		_subtab_btns.append(tb)
+
+
+func _build_equipment_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	parent.add_child(box)
+	_slot_rows.clear()
+	for slot: String in EquipmentSystemScript.SLOTS:
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 7, 1))
+		box.add_child(card)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 4)
+		card.add_child(v)
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 10)
+		v.add_child(top)
+		var sl := Club.label(str(SLOT_TITLES.get(slot, slot.to_upper())), 13, Club.GOLD)
+		sl.custom_minimum_size = Vector2(96, 0)
+		top.add_child(sl)
+		var active_lbl := Club.label("EMPTY SLOT", 13, COL_MUTED)
+		active_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(active_lbl)
+		var uneq := Club.button("Unequip", Vector2(86, 26), 11)
+		uneq.focus_mode = Control.FOCUS_NONE
+		uneq.pressed.connect(func() -> void: unequip_slot_requested.emit(slot))
+		top.add_child(uneq)
+		var desc_lbl := Club.label("", 11, Club.MUTED)
+		v.add_child(desc_lbl)
+		var item_row := HBoxContainer.new()
+		item_row.add_theme_constant_override("separation", 8)
+		v.add_child(item_row)
+		var item_btns: Dictionary = {}
+		for it: Dictionary in EquipmentSystemScript.get_slot_items(slot):
+			var iid: String = str(it.get("id", ""))
+			var ib := Button.new()
+			ib.text = str(it.get("name", iid))
+			ib.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			ib.custom_minimum_size = Vector2(0, 28)
+			ib.focus_mode = Control.FOCUS_NONE
+			ib.add_theme_font_size_override("font_size", 11)
+			ib.add_theme_color_override("font_color", Color.WHITE)
+			ib.pressed.connect(func() -> void: equip_item_requested.emit(iid))
+			item_row.add_child(ib)
+			item_btns[iid] = ib
+		_slot_rows[slot] = {"active_lbl": active_lbl, "desc_lbl": desc_lbl, "unequip_btn": uneq, "item_btns": item_btns}
+	return box
+
+
+func _build_museum_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	box.visible = false
+	parent.add_child(box)
+
+	var prog_p := PanelContainer.new()
+	prog_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.GOLD, 12, 8, 1))
+	box.add_child(prog_p)
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 5)
+	prog_p.add_child(pv)
+	_museum_pct_lbl = Club.label("CLUBHOUSE MUSEUM COMPLETION: 0.0%", 14, COL_GOLD)
+	pv.add_child(_museum_pct_lbl)
+	var bg := ColorRect.new()
+	bg.custom_minimum_size = Vector2(980, 10)
+	bg.color = Color(0.05, 0.08, 0.14, 0.94)
+	pv.add_child(bg)
+	_museum_bar_fill = ColorRect.new()
+	_museum_bar_fill.size = Vector2(0, 10)
+	_museum_bar_fill.color = COL_GOLD
+	bg.add_child(_museum_bar_fill)
+
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	box.add_child(grid)
+	_museum_cards.clear()
+	var defs: Array = [
+		["projectiles", "PROJECTILE ENCYCLOPEDIA", "Base, Elemental, Void & 18 Evolutions"],
+		["reactions", "ELEMENTAL REACTIONS", "Thermal Shock, Meltdown, Toxic & More"],
+		["boss_trophies", "BOSS TROPHY SHELF", "5 Physical Sideline Boss Sculptures"],
+		["rare_materials", "MATERIALS CATALOGED", "Destructible Masonry, Metal & Crystals"],
+		["equipment", "BOSS & RARE GEAR", "5 Slots · 5 Boss Legendaries + 5 Rare"],
+		["cosmetic_trails", "COSMETIC BALL TRAILS", "Unlockable Milestone Trail Themes"],
+	]
+	for d: Variant in defs:
+		var cp := PanelContainer.new()
+		cp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cp.custom_minimum_size = Vector2(0, 102)
+		cp.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 10, 1))
+		grid.add_child(cp)
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 4)
+		cp.add_child(cv)
+		cv.add_child(Club.label(str(d[1]), 12, Club.GOLD))
+		var vl := Club.label("0 / 1", 24, COL_CYAN)
+		cv.add_child(vl)
+		var sl := Club.label(str(d[2]), 11, Club.MUTED)
+		sl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cv.add_child(sl)
+		_museum_cards[str(d[0])] = {"val": vl, "sub": sl}
+
+	var rec_p := PanelContainer.new()
+	rec_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 8, 1))
+	box.add_child(rec_p)
+	_records_lbl = Club.label("LIFETIME VOXELS: 0", 12, Club.PAPER)
+	_records_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rec_p.add_child(_records_lbl)
+	return box
+
+
+func _build_workshop_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.visible = false
+	parent.add_child(box)
+
+	var top_bar := HBoxContainer.new()
+	top_bar.add_theme_constant_override("separation", 10)
+	box.add_child(top_bar)
+	var sample_btn := Club.button("PLAY SAMPLE .VOX STAGE", Vector2(240, 38), 14, true)
+	sample_btn.focus_mode = Control.FOCUS_NONE
+	sample_btn.pressed.connect(func() -> void: play_sample_vox_requested.emit())
+	top_bar.add_child(sample_btn)
+	_ws_status_lbl = Club.label("Drop MagicaVoxel .vox files into user://custom_stages/ (<= 4 MiB, <= 96x64x128)", 12, Club.MUTED)
+	_ws_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_bar.add_child(_ws_status_lbl)
+
+	var list_p := PanelContainer.new()
+	list_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 8, 1))
+	box.add_child(list_p)
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 4)
+	list_p.add_child(lv)
+	lv.add_child(Club.label("LOCAL & STEAM WORKSHOP .VOX STAGES", 12, Club.GOLD))
+	_ws_empty_lbl = Club.label("No local .vox files found yet — click PLAY SAMPLE .VOX STAGE above to test!", 12, Club.MUTED)
+	lv.add_child(_ws_empty_lbl)
+	_ws_list_box = VBoxContainer.new()
+	_ws_list_box.add_theme_constant_override("separation", 4)
+	lv.add_child(_ws_list_box)
+
+	var leg_p := PanelContainer.new()
+	leg_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 8, 1))
+	box.add_child(leg_p)
+	var leg_v := VBoxContainer.new()
+	leg_v.add_theme_constant_override("separation", 4)
+	leg_p.add_child(leg_v)
+	leg_v.add_child(Club.label("MAGICA VOXEL MATERIAL-TAG PALETTE LEGEND", 12, Club.GOLD))
+	var leg_grid := GridContainer.new()
+	leg_grid.columns = 2
+	leg_grid.add_theme_constant_override("h_separation", 18)
+	leg_grid.add_theme_constant_override("v_separation", 3)
+	leg_v.add_child(leg_grid)
+	for entry: Dictionary in CustomStageLoaderScript.get_material_tag_legend():
+		var txt := "[#%d %s] %s — %s" % [
+			int(entry.get("palette_index", 0)),
+			str(entry.get("color_hex", "")),
+			str(entry.get("tag", "")),
+			str(entry.get("role", "")),
+		]
+		var ll := Club.label(txt, 11, Club.PAPER)
+		ll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		leg_grid.add_child(ll)
+	return box

@@ -640,6 +640,49 @@ func _run_all() -> void:
 		"M7 Integration: PrestigeTreePanel (12 nodes + Foreman tab) fits 1280x800, buy/config/100%% respec/close & crit_demolition verified"
 	)
 
+	# Milestone 8 + F6 Integration: TrophyShelfView, MuseumPanel [F9] (3 tabs @ 1280x800), Sample .vox Load & Legendary VFX
+	var shelf_node: Node3D = main.arena.get_trophy_shelf()
+	var all_five_bosses: Array[String] = ["iron_cathedral", "walking_foundry", "frozen_leviathan", "clockwork_colossus", "worldbreaker"]
+	if shelf_node != null:
+		shelf_node.call("sync_unlocked_bosses", all_five_bosses)
+	_check(shelf_node != null and main.museum_panel != null, "M8 Integration: TrophyShelfView & MuseumPanel initialized")
+	main.sim.economy.grant_equipment("eq_bat_demo_order")
+	main.sim.economy.grant_equipment("eq_gloves_thunderclap")
+	var prev_vp_m8: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	var ws_list: Array[Dictionary] = steam_bridge.call("list_workshop_stages")
+	main.museum_panel.open_panel(main.sim.economy, 0, ws_list)
+	await process_frame
+	var mus_open_ok: bool = main.museum_panel.is_open()
+	var mus_fits_1280: bool = true
+	for sub_m8: int in [0, 1, 2]:
+		main.museum_panel.select_subtab(sub_m8)
+		await process_frame
+		if main.museum_panel._panel != null:
+			var pr_m8: Rect2 = main.museum_panel._panel.get_global_rect()
+			if pr_m8.position.x < -1.0 or pr_m8.position.y < -1.0 or pr_m8.end.x > 1281.0 or pr_m8.end.y > 801.0:
+				mus_fits_1280 = false
+	root.size = prev_vp_m8
+	main.call("_on_equip_item_requested", "eq_bat_demo_order")
+	var eq_on: bool = main.sim.economy.get_equipped_item("bat") == "eq_bat_demo_order"
+	main.call("_on_unequip_slot_requested", "bat")
+	var eq_off: bool = main.sim.economy.get_equipped_item("bat").is_empty()
+	main.call("_on_play_sample_vox_requested")
+	var vox_loaded_ok: bool = main.sim.grid.remaining_cores >= 1 and main.sim.stage_name.contains("Sample")
+	main.museum_panel.close_panel()
+	var m8_evs: Array[Dictionary] = [
+		{"type": "equipment_dropped", "item_id": "eq_bat_demo_order", "name": "The Demolition Order", "rarity": "legendary", "pos": Vector3(0.0, 5.0, -14.0)},
+		{"type": "legendary_demo_order", "pos": Vector3(0.0, 5.0, -14.0)},
+		{"type": "legendary_thunderclap", "pos": Vector3(0.0, 2.0, 1.0), "targets": [Vector3(0.0, 5.0, -14.0), Vector3(2.0, 5.0, -14.0)]},
+		{"type": "legendary_aftershock", "pos": Vector3(0.0, 0.5, 0.5)},
+	]
+	main.arena.sync_from_sim(main.sim, m8_evs, DT)
+	main.hud.update_from_sim(main.sim, m8_evs)
+	_check(
+		mus_open_ok and mus_fits_1280 and eq_on and eq_off and vox_loaded_ok and not main.museum_panel.is_open(),
+		"M8 + F6 Integration: MuseumPanel 3 tabs fit 1280x800, equip/unequip, Sample .vox loaded (%s) & Legendary VFX routed" % main.sim.stage_name
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

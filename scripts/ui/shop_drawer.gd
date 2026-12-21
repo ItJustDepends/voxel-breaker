@@ -20,6 +20,7 @@ signal ascend_requested
 signal farm_tier_toggled(farm: bool)
 signal evolution_panel_requested
 signal prestige_panel_requested
+signal museum_panel_requested
 signal closed
 
 const DRAWER_WIDTH: float = 846.0
@@ -723,8 +724,8 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	title_v.add_child(_make_label("Live arena   •   Crew still working", 13, COL_GREEN))
 
 	var evo_btn := Button.new()
-	evo_btn.text = "EVOLVE [F7]"
-	evo_btn.custom_minimum_size = Vector2(96, 38)
+	evo_btn.text = "EVO [F7]"
+	evo_btn.custom_minimum_size = Vector2(78, 38)
 	evo_btn.focus_mode = Control.FOCUS_NONE
 	evo_btn.add_theme_font_size_override("font_size", 11)
 	evo_btn.add_theme_color_override("font_color", COL_GOLD)
@@ -734,8 +735,8 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	hdr_row.add_child(evo_btn)
 
 	var pre_btn := Button.new()
-	pre_btn.text = "PRESTIGE [F8]"
-	pre_btn.custom_minimum_size = Vector2(108, 38)
+	pre_btn.text = "TREE [F8]"
+	pre_btn.custom_minimum_size = Vector2(82, 38)
 	pre_btn.focus_mode = Control.FOCUS_NONE
 	pre_btn.add_theme_font_size_override("font_size", 11)
 	pre_btn.add_theme_color_override("font_color", COL_CYAN)
@@ -744,9 +745,20 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	pre_btn.pressed.connect(func() -> void: prestige_panel_requested.emit())
 	hdr_row.add_child(pre_btn)
 
+	var mus_btn := Button.new()
+	mus_btn.text = "MUSEUM [F9]"
+	mus_btn.custom_minimum_size = Vector2(96, 38)
+	mus_btn.focus_mode = Control.FOCUS_NONE
+	mus_btn.add_theme_font_size_override("font_size", 11)
+	mus_btn.add_theme_color_override("font_color", COL_GOLD)
+	mus_btn.add_theme_stylebox_override("normal", _sb_mode_off)
+	mus_btn.add_theme_stylebox_override("hover", _sb_mode_on)
+	mus_btn.pressed.connect(func() -> void: museum_panel_requested.emit())
+	hdr_row.add_child(mus_btn)
+
 	var close_btn := Button.new()
-	close_btn.text = "Close  Tab"
-	close_btn.custom_minimum_size = Vector2(96, 38)
+	close_btn.text = "Close"
+	close_btn.custom_minimum_size = Vector2(68, 38)
 	close_btn.focus_mode = Control.FOCUS_ALL
 	close_btn.add_theme_font_size_override("font_size", 11)
 	close_btn.add_theme_color_override("font_color", COL_TEXT)

@@ -1226,6 +1226,77 @@ func spawn_boss_defeat_burst(pos: Vector3) -> void:
 		_rubble_sim.wake_rubble_in_sphere(pos, 14.0, 18.5)
 
 
+func spawn_legendary_demo_order(pos: Vector3) -> void:
+	_ensure_initialized()
+	var crimson := Color(1.0, 0.32, 0.10, 1.0)
+	var gold := Color(1.0, 0.86, 0.24, 1.0)
+	spawn_blast_light(pos, crimson, 18.0, 9.5, 0.28)
+	_spawn_flash_core(pos, 3.6, 0.16, Color(2.8, 1.5, 0.55))
+	_spawn_shockwave(pos, Vector3.BACK, 6.8, 0.34, crimson)
+	_spawn_shockwave(pos, Vector3.UP, 5.4, 0.30, gold)
+	_emit_fire_cubes(pos, crimson, _scaled_count(18), 3.5, 11.0, 1.35)
+	_emit_embers(pos, gold, _scaled_count(30), 8.5, 22.0)
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.20, 0.18, 0.18), _scaled_count(16), 2.5, 7.2, 1.25)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 7.2, 15.0)
+
+
+func spawn_legendary_thunderclap(from_pos: Vector3, targets: Variant = null) -> void:
+	_ensure_initialized()
+	var volt := Color(0.95, 0.84, 1.0, 1.0)
+	var gold := Color(1.0, 0.90, 0.36, 1.0)
+	spawn_blast_light(from_pos, volt, 16.0, 8.2, 0.22)
+	_spawn_flash_core(from_pos, 2.2, 0.12, Color(2.2, 1.8, 2.8))
+	var drew_target: bool = false
+	if targets is PackedVector3Array and (targets as PackedVector3Array).size() >= 2:
+		var pts: PackedVector3Array = targets as PackedVector3Array
+		for k: int in range(pts.size() - 1):
+			spawn_lightning_arc(pts[k], pts[k + 1], volt)
+		drew_target = true
+	elif targets is Array and not (targets as Array).is_empty():
+		var prev: Vector3 = from_pos
+		for pt_v: Variant in (targets as Array):
+			if pt_v is Vector3:
+				spawn_lightning_arc(prev, pt_v as Vector3, volt)
+				prev = pt_v as Vector3
+				drew_target = true
+	if not drew_target:
+		for k: int in range(4):
+			var ang: float = float(k) * (TAU * 0.25) + _rng.randf_range(-0.25, 0.25)
+			var dst: Vector3 = from_pos + Vector3(cos(ang) * 4.4, _rng.randf_range(-0.4, 1.8), sin(ang) * 4.4)
+			spawn_lightning_arc(from_pos, dst, volt)
+	_emit_embers(from_pos, gold, _scaled_count(22), 7.0, 19.0)
+	_spawn_shockwave(from_pos, Vector3.BACK, 4.4, 0.26, volt)
+
+
+func spawn_legendary_aftershock(pos: Vector3) -> void:
+	_ensure_initialized()
+	var amber := Color(1.0, 0.80, 0.26, 1.0)
+	var dust := Color(0.76, 0.70, 0.58, 1.0)
+	spawn_blast_light(pos + Vector3(0.0, 0.6, 0.0), amber, 14.0, 6.8, 0.24)
+	_spawn_shockwave(pos + Vector3(0.0, 0.16, 0.0), Vector3.UP, 6.8, 0.40, amber)
+	_spawn_shockwave(pos + Vector3(0.0, 0.22, 0.0), Vector3.UP, 4.6, 0.30, dust)
+	spawn_collapse_dust_vents(pos, 6.5, 160)
+	_emit_shards(pos + Vector3(0.0, 0.2, 0.0), dust, _scaled_count(18), 5.5, 14.5)
+	_emit_embers(pos + Vector3(0.0, 0.3, 0.0), amber, _scaled_count(16), 5.0, 13.0)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 6.8, 13.5)
+
+
+func spawn_equipment_drop_burst(pos: Vector3, rarity: String = "legendary") -> void:
+	_ensure_initialized()
+	var is_leg: bool = (rarity.to_lower() == "legendary")
+	var main_col: Color = Color(1.0, 0.84, 0.18, 1.0) if is_leg else Color(0.28, 0.86, 1.0, 1.0)
+	var bright_col: Color = main_col.lightened(0.38)
+	spawn_blast_light(pos, main_col, 22.0 if is_leg else 14.0, 10.0 if is_leg else 6.8, 0.36)
+	_spawn_flash_core(pos, 3.0 if is_leg else 2.0, 0.18, Color(main_col.r * 2.6, main_col.g * 2.4, main_col.b * 2.2))
+	_spawn_shockwave(pos, Vector3.UP, 7.4 if is_leg else 4.8, 0.48, main_col)
+	_spawn_shockwave(pos, Vector3.BACK, 5.6 if is_leg else 3.6, 0.40, bright_col)
+	_emit_embers(pos, bright_col, _scaled_count(36 if is_leg else 22), 7.5, 21.0)
+	_emit_shards(pos, main_col, _scaled_count(22 if is_leg else 12), 6.0, 16.0)
+
+
 func tick(dt: float) -> void:
 	_ensure_initialized()
 	if dt <= 0.0:

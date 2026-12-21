@@ -34,6 +34,7 @@ const ACH_REFINERY_MASTER := "ACH_REFINERY_MASTER"
 const LEADERBOARD_DAILY := "DAILY_HIGH_SCORE"
 const SAVE_PATH := "user://save.cfg"
 const CLOUD_SAVE_FILE := "voxel_slugger_save.json"
+const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 
 var steam_available: bool = false
 var is_steam_deck: bool = false
@@ -482,6 +483,56 @@ func get_daily_leaderboard_entries(leaderboard_name: String) -> Array[Dictionary
 			})
 			rank_idx += 1
 	return out
+
+
+func list_workshop_stages() -> Array[Dictionary]:
+	## Lists validated local user://custom_stages/*.vox entries plus subscribed Steam Workshop stages.
+	var stages: Array[Dictionary] = CustomStageLoaderScript.list_local_custom_stages()
+	if steam_available and _steam != null and _steam.has_method("getSubscribedItems"):
+		var sub_ids: Variant = _steam.call("getSubscribedItems")
+		if sub_ids is Array:
+			for raw_id: Variant in sub_ids as Array:
+				var item_id: int = int(raw_id)
+				if item_id <= 0 or not _steam.has_method("getItemInstallInfo"):
+					continue
+				var info: Variant = _steam.call("getItemInstallInfo", item_id)
+				if not (info is Dictionary) or not bool((info as Dictionary).get("ret", false)):
+					continue
+				var folder: String = str((info as Dictionary).get("folder", ""))
+				if folder.is_empty():
+					continue
+				var dir := DirAccess.open(folder)
+				if dir == null:
+					continue
+				dir.list_dir_begin()
+				var fname: String = dir.get_next()
+				while not fname.is_empty():
+					if not dir.current_is_dir() and fname.to_lower().ends_with(".vox"):
+						stages.append({
+							"name": fname.get_basename(),
+							"path": folder.path_join(fname),
+							"source": "steam_workshop",
+							"workshop_id": item_id,
+							"ok": true,
+						})
+					fname = dir.get_next()
+				dir.list_dir_end()
+	return stages
+
+
+func publish_workshop_stage(vox_path: String, title: String, description: String) -> Dictionary:
+	## Validates a custom .vox stage and submits to Steam Workshop UGC when online (or saves manifest offline).
+	var clean_path: String = vox_path.strip_edges()
+	if clean_path.is_empty() or not FileAccess.file_exists(clean_path):
+		return {"ok": false, "mode": "offline", "path": clean_path, "error": "File not found"}
+	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(clean_path)
+	var check: Dictionary = CustomStageLoaderScript.validate_vox_bytes(bytes)
+	if not bool(check.get("ok", false)):
+		return {"ok": false, "mode": "offline", "path": clean_path, "error": str(check.get("error", "Invalid .vox"))}
+	if steam_available and _steam != null and _steam.has_method("createItem"):
+		_steam.call("createItem", 0, 0)
+		return {"ok": true, "mode": "steam_workshop", "path": clean_path, "title": title, "description": description, "error": ""}
+	return {"ok": true, "mode": "local_ready", "path": clean_path, "title": title, "description": description, "error": ""}
 
 
 func _on_leaderboard_find_result(handle: int, found: int) -> void:

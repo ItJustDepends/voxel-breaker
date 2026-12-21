@@ -44,6 +44,8 @@ const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile
 const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -79,6 +81,7 @@ func _init() -> void:
 	_test_milestone5_projectile_evolution_trees()
 	_test_milestone6_boss_megastructures_and_modifiers()
 	_test_milestone7_prestige_tree_and_auto_foreman()
+	_test_milestone8_equipment_museum_and_custom_vox()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -2984,4 +2987,163 @@ func _test_milestone7_prestige_tree_and_auto_foreman() -> void:
 		infused_start and saw_crit and armor_broken > 0,
 		"M7 Live Combat Prestige: pt_elem_infusion start charge, pt_demo_armor (%d armored vox broken) & crit_demolition=%s"
 		% [armor_broken, str(saw_crit)]
+	)
+
+
+# ==============================================================================
+# 26. Milestone 8 + F6: 5-Slot Boss Equipment, Trophy Museum & Custom .vox Loader
+# ==============================================================================
+func _test_milestone8_equipment_museum_and_custom_vox() -> void:
+	print("--- Milestone 8 + F6: 5-Slot Equipment, Collection Museum & Custom .vox ---")
+
+	# 1) All 10 Equipment items across 5 slots + Boss Legendary drop mapping + auto-upgrade
+	var all_eq: Array[Dictionary] = EquipmentSystemScript.get_all_items()
+	var slots_ok: bool = true
+	for sl: String in ["bat", "gloves", "helmet", "boots", "backpack"]:
+		if EquipmentSystemScript.get_slot_items(sl).size() != 2:
+			slots_ok = false
+	var boss_drops_ok: bool = (
+		EquipmentSystemScript.get_boss_drop_id("iron_cathedral") == "eq_bat_demo_order"
+		and EquipmentSystemScript.get_boss_drop_id("clockwork_colossus") == "eq_gloves_thunderclap"
+		and EquipmentSystemScript.get_boss_drop_id("walking_foundry") == "eq_helmet_foremans_crown"
+		and EquipmentSystemScript.get_boss_drop_id("frozen_leviathan") == "eq_boots_aftershock"
+		and EquipmentSystemScript.get_boss_drop_id("worldbreaker") == "eq_pack_pocket_reactor"
+	)
+	var sim := GameSim.new()
+	sim.load_incremental_stage(0, 0, 1, false)
+	var g_rare: bool = sim.economy.grant_equipment("eq_bat_rebar_club")
+	var eq_rare: String = sim.economy.get_equipped_item("bat")
+	var g_leg: bool = sim.economy.grant_equipment("eq_bat_demo_order")
+	var eq_leg: String = sim.economy.get_equipped_item("bat")
+	sim.economy.grant_equipment("eq_helmet_foremans_crown")
+	sim.economy.grant_equipment("eq_boots_steel_toe")
+	var bonuses: Dictionary = sim.economy.get_equipment_bonuses()
+	_assert(
+		all_eq.size() == 10 and slots_ok and boss_drops_ok
+		and g_rare and eq_rare == "eq_bat_rebar_club"
+		and g_leg and eq_leg == "eq_bat_demo_order"
+		and sim.economy.has_legendary_effect("crew_scrap_35")
+		and float(bonuses.get("crew_scrap_mult", 1.0)) >= 1.34
+		and sim.economy.cached_move_speed_mult >= 1.09,
+		"M8 Equipment Catalog & Passive Gear: 10 items / 5 slots, Boss drop map, rare->legendary auto-equip, Crown +35%% & Cleats +10%%"
+	)
+
+	# 2) All 5 Boss Legendary active effects live in GameSim
+	# 2a) Demolition Order (explode_every_5th) + 2b) Thunderclap (perfect_chain_lightning)
+	var sim_l := GameSim.new()
+	sim_l.load_incremental_stage(0, 0, 1, false)
+	for lid: String in ["eq_bat_demo_order", "eq_gloves_thunderclap", "eq_helmet_foremans_crown", "eq_boots_aftershock", "eq_pack_pocket_reactor"]:
+		sim_l.economy.grant_equipment(lid)
+		sim_l.equip_item(lid)
+	sim_l.grid.clear()
+	sim_l.grid.fill_box(0, 0, 0, sim_l.grid.width - 1, 0, sim_l.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_l.grid.fill_box(18, 1, 34, 46, 14, 44, VoxelPalettes.MAT_BRICK_RED)
+	sim_l.grid.set_voxel(4, 1, 10, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_l.phase = VoxelTypes.GamePhase.PLAYING
+
+	# Trigger 6 player ball voxel hits -> 5th hit fires legendary_demo_order
+	for bi: int in range(6):
+		var b: VoxelTypes.BallState = sim_l.balls[bi]
+		b.active = true
+		b.last_hit_source = "player"
+		b.worker_shot = false
+		var tw: Vector3 = sim_l.grid.cell_to_world_center(Vector3i(24 + bi * 3, 6, 44))
+		b.pos = tw + Vector3(0.0, 0.0, 1.8)
+		b.prev_pos = b.pos
+		b.speed = 26.0
+		b.vel = Vector3(0.0, 0.0, -26.0)
+	var saw_demo_order: bool = false
+	for _t: int in range(25):
+		sim_l.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_l.step(DT):
+			if str(ev.get("type", "")) == "legendary_demo_order":
+				saw_demo_order = true
+
+	# Trigger SWEET_SPOT bat hit -> fires legendary_thunderclap
+	sim_l.weapon_solver.reset()
+	sim_l.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	var sc_l: Vector3 = sim_l.player.get_strike_center()
+	var b0: VoxelTypes.BallState = sim_l.balls[0]
+	b0.active = true
+	b0.pos = Vector3(sc_l.x, sc_l.y, sc_l.z - 0.08)
+	b0.prev_pos = Vector3(sc_l.x, sc_l.y, sc_l.z - 0.25)
+	b0.vel = Vector3(0.0, 0.0, 17.0)
+	b0.speed = 17.0
+	sim_l.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_l.weapon_solver.phase_timer = sim_l.weapon.active_time
+	var saw_thunderclap: bool = false
+	for ev: Dictionary in sim_l.step(DT):
+		if str(ev.get("type", "")) == "legendary_thunderclap":
+			saw_thunderclap = true
+
+	# Trigger jump -> land -> fires legendary_aftershock
+	sim_l.player.state.pos = Vector3(0.0, VoxelTypes.APRON_GROUND_Y, 0.5)
+	sim_l.player.state.prev_pos = sim_l.player.state.pos
+	sim_l.player.state.grounded = true
+	sim_l.request_jump()
+	var saw_aftershock: bool = false
+	for _t: int in range(120):
+		sim_l.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_l.step(DT):
+			if str(ev.get("type", "")) == "legendary_aftershock":
+				saw_aftershock = true
+		if saw_aftershock:
+			break
+
+	# Trigger Pocket Reactor (regen_elem_charges): 8.0s restores +1 bat_elem_swings & primes FIRE
+	sim_l.player.state.bat_element = VoxelTypes.Element.NONE
+	sim_l.player.state.bat_elem_swings = 0
+	for _t: int in range(990): # 8.25s > 8.0s
+		sim_l.phase = VoxelTypes.GamePhase.PLAYING
+		sim_l.step(DT)
+		if sim_l.player.state.bat_elem_swings > 0:
+			break
+	var reactor_ok: bool = sim_l.player.state.bat_elem_swings >= 1 and sim_l.player.state.bat_element != VoxelTypes.Element.NONE
+	_assert(
+		saw_demo_order and saw_thunderclap and saw_aftershock and reactor_ok,
+		"M8 All 5 Boss Legendaries Active: DemoOrder=%s Thunderclap=%s Aftershock=%s PocketReactor=%s Crown=+35%%"
+		% [str(saw_demo_order), str(saw_thunderclap), str(saw_aftershock), str(reactor_ok)]
+	)
+
+	# 3) CollectionTracker & get_museum_summary()
+	sim_l.economy.collection.record_reaction("THERMAL_SHOCK")
+	sim_l.economy.collection.record_material(VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_l.economy.collection.record_voxels(500)
+	sim_l.economy.collection.record_collapse(120)
+	sim_l.economy.collection.record_combo(15)
+	sim_l.economy.record_boss_defeat("iron_cathedral", 35.0)
+	var mus: Dictionary = sim_l.economy.collection.get_museum_summary(sim_l.economy)
+	_assert(
+		int((mus["projectiles"] as Dictionary).get("total", 0)) == 27
+		and int((mus["reactions"] as Dictionary).get("found", 0)) >= 1
+		and int((mus["boss_trophies"] as Dictionary).get("found", 0)) >= 1
+		and int((mus["equipment"] as Dictionary).get("found", 0)) >= 5
+		and int((mus["records"] as Dictionary).get("lifetime_voxels_destroyed", 0)) >= 500
+		and float(mus.get("completion_pct", 0.0)) > 10.0,
+		"M8 CollectionTracker & Museum Summary: completion=%.1f%%, trophies=%d/5, gear=%d/10"
+		% [float(mus.get("completion_pct", 0.0)), int((mus["boss_trophies"] as Dictionary).get("found", 0)), int((mus["equipment"] as Dictionary).get("found", 0))]
+	)
+
+	# 4) F6 CustomStageLoader + GameSim.load_custom_vox_stage_bytes() valid load & invalid rejection
+	var legend: Array[Dictionary] = CustomStageLoaderScript.get_material_tag_legend()
+	var sample_vox: PackedByteArray = CustomStageLoaderScript.create_sample_custom_vox_bytes()
+	var val_ok: Dictionary = CustomStageLoaderScript.validate_vox_bytes(sample_vox)
+	var val_bad: Dictionary = CustomStageLoaderScript.validate_vox_bytes("NOT_A_VOX_FILE".to_utf8_buffer())
+	var sim_v := GameSim.new()
+	sim_v.load_incremental_stage(0, 0, 1, false)
+	var load_ok: Dictionary = sim_v.load_custom_vox_stage_bytes(sample_vox, "QA Custom Bastion")
+	var vox_cores: int = sim_v.grid.remaining_cores
+	var vox_rem: int = sim_v.grid.remaining_destructible
+	var load_bad: Dictionary = sim_v.load_custom_vox_stage_bytes(PackedByteArray(), "Bad Stage")
+	_assert(
+		legend.size() == 10
+		and bool(val_ok.get("ok", false))
+		and not bool(val_bad.get("ok", true))
+		and bool(load_ok.get("ok", false))
+		and vox_cores >= 1
+		and sim_v.grid.get_mat(0, 0, 0) == VoxelPalettes.MAT_BEDROCK
+		and not bool(load_bad.get("ok", true))
+		and sim_v.grid.remaining_destructible == vox_rem,
+		"F6 CustomStageLoader & GameSim .vox: legend=10, sample loaded (%d cores, %d vox), invalid rejected with 0 grid clobber"
+		% [vox_cores, vox_rem]
 	)

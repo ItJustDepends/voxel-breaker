@@ -35,6 +35,7 @@ var player_height: float = 1.75
 var max_step_up: float = VoxelTypes.PLAYER_MAX_STEP_UP
 var lunge_duration: float = 0.09
 var lunge_max_dist: float = 1.35
+var move_speed_mult: float = 1.0
 
 # Dynamic active plot infield bounds (synced from PlotTierSpec on stage expansion)
 var infield_min_x: float = VoxelTypes.PLAYER_MIN_X
@@ -61,6 +62,10 @@ func apply_tempo(tempo: VoxelTypes.TempoConfig) -> void:
 		return
 	run_speed = tempo.run_speed
 	dash_speed = tempo.dash_speed
+
+
+func set_move_speed_mult(mult: float) -> void:
+	move_speed_mult = clampf(mult, 0.5, 2.5)
 
 
 func set_infield_bounds(min_x: float, max_x: float, min_z: float, max_z: float) -> void:
@@ -233,12 +238,13 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 	if _dash_requested:
 		_dash_requested = false
 		if not state.dashing and state.dash_cooldown <= 0.0:
+			var eff_dash: float = dash_speed * move_speed_mult
 			state.dashing = true
 			state.dash_timer = dash_duration
 			state.dash_cooldown = dash_cooldown_time
 			_dash_dir = wish_dir if wish_len_sq > 1e-6 else fwd
-			state.vel.x = _dash_dir.x * dash_speed
-			state.vel.z = _dash_dir.z * dash_speed
+			state.vel.x = _dash_dir.x * eff_dash
+			state.vel.z = _dash_dir.z * eff_dash
 			if state.vel.y < 0.0:
 				state.vel.y *= 0.25
 			events.append({
@@ -247,40 +253,7 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 				"dir": _dash_dir,
 			})
 
-	# Horizontal velocity update
-	if state.dashing:
-		state.dash_timer = maxf(0.0, state.dash_timer - dt)
-		state.vel.x = _dash_dir.x * dash_speed
-		state.vel.z = _dash_dir.z * dash_speed
-		if state.dash_timer <= 0.0:
-			state.dashing = false
-			# Preserve clean carry momentum into run speed
-			state.vel.x = _dash_dir.x * run_speed
-			state.vel.z = _dash_dir.z * run_speed
-	elif state.lunge_timer > 0.0:
-		state.vel.x = _lunge_vel.x
-		state.vel.z = _lunge_vel.z
-	else:
-		var max_spd: float = run_speed * (BUNT_SPEED_MULT if state.bunt_held else 1.0)
-		var target_vx: float = wish_dir.x * max_spd
-		var target_vz: float = wish_dir.z * max_spd
-		var accel: float
-		if state.grounded:
-			accel = ground_accel if wish_len_sq > 1e-6 else ground_decel
-		else:
-			accel = air_accel if wish_len_sq > 1e-6 else air_accel * 0.35
-
-		var dvx: float = target_vx - state.vel.x
-		var dvz: float = target_vz - state.vel.z
-		var dv_sq: float = dvx * dvx + dvz * dvz
-		var max_dv: float = accel * dt
-		if dv_sq <= max_dv * max_dv:
-			state.vel.x = target_vx
-			state.vel.z = target_vz
-		else:
-			var scale: float = max_dv / sqrt(dv_sq)
-			state.vel.x += dvx * scale
-			state.vel.z += dvz * scale
+	_step_horizontal_velocity(wish_dir, wish_len_sq, dt)
 
 	# Jump (with input buffer + coyote grace)
 	if _jump_buffer_timer > 0.0 and (state.grounded or _coyote_jump_timer > 0.0):
@@ -347,7 +320,7 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			state.air_slam = false
 			_air_slam_stall_timer = 0.0
 			_coyote_jump_timer = COYOTE_JUMP_TIME
-			if prev_vy < -4.0:
+			if prev_vy < -2.0:
 				events.append({
 					"type": "player_land",
 					"pos": Vector3(next_x, next_y, next_z),
@@ -356,6 +329,43 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 
 	state.pos = Vector3(next_x, next_y, next_z)
 	return events
+
+
+func _step_horizontal_velocity(wish_dir: Vector3, wish_len_sq: float, dt: float) -> void:
+	var eff_run: float = run_speed * move_speed_mult
+	var eff_dash: float = dash_speed * move_speed_mult
+	if state.dashing:
+		state.dash_timer = maxf(0.0, state.dash_timer - dt)
+		state.vel.x = _dash_dir.x * eff_dash
+		state.vel.z = _dash_dir.z * eff_dash
+		if state.dash_timer <= 0.0:
+			state.dashing = false
+			state.vel.x = _dash_dir.x * eff_run
+			state.vel.z = _dash_dir.z * eff_run
+	elif state.lunge_timer > 0.0:
+		state.vel.x = _lunge_vel.x
+		state.vel.z = _lunge_vel.z
+	else:
+		var max_spd: float = eff_run * (BUNT_SPEED_MULT if state.bunt_held else 1.0)
+		var target_vx: float = wish_dir.x * max_spd
+		var target_vz: float = wish_dir.z * max_spd
+		var accel: float
+		if state.grounded:
+			accel = ground_accel if wish_len_sq > 1e-6 else ground_decel
+		else:
+			accel = air_accel if wish_len_sq > 1e-6 else air_accel * 0.35
+
+		var dvx: float = target_vx - state.vel.x
+		var dvz: float = target_vz - state.vel.z
+		var dv_sq: float = dvx * dvx + dvz * dvz
+		var max_dv: float = accel * dt
+		if dv_sq <= max_dv * max_dv:
+			state.vel.x = target_vx
+			state.vel.z = target_vz
+		else:
+			var scale: float = max_dv / sqrt(dv_sq)
+			state.vel.x += dvx * scale
+			state.vel.z += dvz * scale
 
 
 func _sample_column_ground_y(grid: VoxelGrid, wx: float, wz: float, cap_y: float) -> float:

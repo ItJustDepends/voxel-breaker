@@ -15,6 +15,8 @@ const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 
 const STAGE_CLEAR_BONUS: int = 2500
 const CRUMBLE_VOXEL_BONUS: int = 15
@@ -24,9 +26,20 @@ const METEOR_STREAK_REQUIRED: int = 3
 const ORB_CATCH_RADIUS_SQ: float = 1.65 * 1.65
 const CLEAR_AVALANCHE_DURATION: float = 1.80
 const EARTHQUAKE_INTERVAL: float = 9.0
+const POCKET_REACTOR_INTERVAL: float = 8.0
+const AFTERSHOCK_RADIUS: float = 6.5
+const RARE_MILESTONE_DROPS: Dictionary = {
+	1: "eq_bat_rebar_club",
+	2: "eq_gloves_chalk_grip",
+	3: "eq_helmet_hard_hat",
+	4: "eq_boots_steel_toe",
+	5: "eq_pack_capacitor_satchel",
+}
 const _LEDGER_IDS: Array[String] = ["scrap", "shards", "essence", "permits", "relics"]
 
 var _auto_refine_timer: float = 0.0
+var _demo_order_hit_counter: int = 0
+var _pocket_reactor_timer: float = 0.0
 
 
 func ingest_weapon_events(
@@ -51,6 +64,8 @@ func ingest_weapon_events(
 				})
 				if sim.sweet_spot_streak >= METEOR_STREAK_REQUIRED:
 					sim.meteor_active = true
+				if sim.economy != null and sim.economy.has_legendary_effect("perfect_chain_lightning"):
+					_trigger_legendary_thunderclap(sim, out_events)
 			elif grade == VoxelTypes.HitGrade.GOOD:
 				sim.economy.bump_rally_fever(0.25)
 			else:
@@ -90,6 +105,8 @@ func ingest_worker_events(
 			var awarded: int = sim._register_brick_break_score(int(we.get("score", 100)), false)
 			var scrap_g: float = sim._award_voxel_scrap(base_voxel_scrap_for_event(we), 1.0, "crew")
 			sim.stage_voxels_destroyed += 1
+			record_collection_voxels(sim, 1)
+			record_collection_material(sim, int(we.get("mat_id", 0)))
 			we["combo"] = sim.combo
 			we["score_add"] = awarded
 			we["scrap_add"] = scrap_g
@@ -101,11 +118,13 @@ func ingest_worker_events(
 		elif wet == "orbital_strike":
 			var orb_cnt: int = maxi(40, int(we.get("destroyed_count", 80)))
 			sim.stage_voxels_destroyed += orb_cnt
+			record_collection_voxels(sim, orb_cnt)
 			we["scrap_add"] = sim._award_voxel_scrap(float(orb_cnt) * 0.75, 2.0, "crew")
 			out_events.append(we)
 		elif wet == "explosion":
 			var exp_cnt: int = maxi(6, int(we.get("destroyed_count", 16)))
 			sim.stage_voxels_destroyed += exp_cnt
+			record_collection_voxels(sim, exp_cnt)
 			we["scrap_add"] = sim._award_voxel_scrap(float(exp_cnt) * 0.45, 1.25, "crew")
 			out_events.append(we)
 		else:
@@ -168,12 +187,15 @@ func _ingest_phys_brick_break(
 	var base_v_scrap: float = base_voxel_scrap_for_event(ev)
 	var d_mult: float = clampf(float(ev.get("dmg_mult", 1.0)), 1.0, 20.0)
 	var scrap_gained: float = sim._award_voxel_scrap(base_v_scrap * (1.0 + 0.08 * log(d_mult)), 1.0, scrap_bucket)
-	sim.stage_voxels_destroyed += 1
+	var extra_v: int = 0
 	var crater_cells: Variant = ev.get("crater_cells", [])
 	if crater_cells is Array and not (crater_cells as Array).is_empty():
-		sim.stage_voxels_destroyed += (crater_cells as Array).size()
+		extra_v = (crater_cells as Array).size()
 	else:
-		sim.stage_voxels_destroyed += maxi(0, int(ev.get("extra_broken", 0)))
+		extra_v = maxi(0, int(ev.get("extra_broken", 0)))
+	sim.stage_voxels_destroyed += 1 + extra_v
+	record_collection_voxels(sim, 1 + extra_v)
+	record_collection_material(sim, int(ev.get("mat_id", 0)))
 	ev["combo"] = sim.combo
 	ev["score_add"] = awarded
 	ev["scrap_add"] = scrap_gained
@@ -189,6 +211,8 @@ func _ingest_phys_brick_break(
 		})
 	if not is_flyby:
 		handle_special_brick_impact(sim, ev, true, out_events)
+		if is_player_hit:
+			_tick_legendary_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
 
 
 func _ingest_phys_brick_hit(
@@ -201,7 +225,9 @@ func _ingest_phys_brick_hit(
 	var hit_src_h: String = str(ev.get("hit_source", "player"))
 	var hit_bucket: String = "elemental" if bool(ev.get("flyby", false)) else ("crew" if hit_src_h == "crew" else "manual")
 	var hit_scrap: float = sim._award_voxel_scrap(0.10, 1.0, hit_bucket)
-	sim.stage_voxels_destroyed += maxi(0, int(ev.get("extra_broken", 0)))
+	var extra_h: int = maxi(0, int(ev.get("extra_broken", 0)))
+	sim.stage_voxels_destroyed += extra_h
+	record_collection_voxels(sim, extra_h)
 	ev["scrap_add"] = hit_scrap
 	out_events.append(ev)
 	if hit_src_h == "player" and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
@@ -214,6 +240,8 @@ func _ingest_phys_brick_hit(
 		})
 	if not bool(ev.get("flyby", false)):
 		handle_special_brick_impact(sim, ev, false, out_events)
+		if hit_src_h == "player":
+			_tick_legendary_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
 
 
 func handle_special_brick_impact(
@@ -619,6 +647,8 @@ func step_collapse(
 				if cnt > 0:
 					sim.stage_voxels_destroyed += cnt
 					sim.stage_max_collapse = maxi(sim.stage_max_collapse, cnt)
+					record_collection_voxels(sim, cnt)
+					record_collection_collapse(sim, cnt)
 					var bonus: int = cnt * COLLAPSE_VOXEL_BONUS
 					sim.score += bonus
 					sim.high_score = maxi(sim.high_score, sim.score)
@@ -671,6 +701,8 @@ func ingest_secondary_events(
 				var is_p_src: bool = str(ev.get("hit_source", "")) == "player"
 				awarded = sim._register_brick_break_score(pts, is_p_src)
 				sim.stage_voxels_destroyed += 1
+				record_collection_voxels(sim, 1)
+				record_collection_material(sim, int(ev.get("mat_id", 0)))
 				scrap_g = sim._award_voxel_scrap(base_voxel_scrap_for_event(ev), 1.0, "manual" if is_p_src else "elemental")
 				award_special_break_currencies(sim, ev, out_events)
 			ev["combo"] = sim.combo
@@ -683,6 +715,8 @@ func ingest_secondary_events(
 				var p_pts: int = int(ev.get("score_add", 100))
 				p_awarded = sim._register_brick_break_score(p_pts, false)
 				sim.stage_voxels_destroyed += 1
+				record_collection_voxels(sim, 1)
+				record_collection_material(sim, int(ev.get("mat_id", 0)))
 				p_scrap = sim._award_voxel_scrap(base_voxel_scrap_for_event(ev), 1.0, "elemental")
 				award_special_break_currencies(sim, ev, out_events)
 			ev["combo"] = sim.combo
@@ -700,6 +734,7 @@ func ingest_secondary_events(
 			sim.score += r_pts
 			sim.high_score = maxi(sim.high_score, sim.score)
 			var r_name: String = str(ev.get("reaction", "")).to_upper()
+			record_collection_reaction(sim, r_name)
 			var sc_mult: float = sim._get_superconduct_grid_mult() if (r_name == "OVERLOAD" or r_name == "SUPERCONDUCT" or r_name == "ACID_ARC") else 1.0
 			ev["scrap_add"] = sim._award_voxel_scrap(12.0, sim.economy.cached_reaction_scrap_mult * sc_mult, "elemental")
 			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if (r_name == "OVERLOAD" or r_name == "TOXIC_IGNITION" or r_name == "ACID_ARC" or r_name == "CRYO_BLIGHT" or r_name == "SUPERNOVA" or r_name == "SHATTER_POINT" or r_name == "EVENT_HORIZON" or r_name == "ACID_VORTEX") else 4.0)
@@ -718,6 +753,7 @@ func ingest_secondary_events(
 			var e_cnt: int = int(ev.get("destroyed_count", 0))
 			if e_pts > 0 or e_cnt > 0:
 				sim.stage_voxels_destroyed += maxi(0, e_cnt)
+				record_collection_voxels(sim, maxi(0, e_cnt))
 				sim.score += e_pts
 				sim.high_score = maxi(sim.high_score, sim.score)
 				ev["scrap_add"] = sim._award_voxel_scrap(float(maxi(4, e_cnt)) * 0.45, 1.0, "elemental")
@@ -741,6 +777,7 @@ func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
 
 	var crumbled: Array[Dictionary] = grid.crumble_all_remaining()
 	sim.stage_voxels_destroyed += crumbled.size()
+	record_collection_voxels(sim, crumbled.size())
 	sim.score += STAGE_CLEAR_BONUS + crumbled.size() * CRUMBLE_VOXEL_BONUS
 	sim.high_score = maxi(sim.high_score, sim.score)
 	var before_u: Dictionary = capture_unlock_snapshot(sim)
@@ -757,6 +794,7 @@ func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
 	var rec_res: Dictionary = sim.economy.record_stage_personal_best(sim.stage_index, sim.stage_elapsed_sec)
 	if sim.boss != null and sim.boss.is_active():
 		_settle_boss_defeat(sim, out_events)
+	_grant_rare_milestone_gear(sim, out_events)
 	evaluate_cosmetic_trail_unlocks(sim, out_events)
 
 	for b: VoxelTypes.BallState in sim.balls:
@@ -1265,6 +1303,18 @@ func _settle_boss_defeat(sim: Variant, out_events: Array[Dictionary]) -> void:
 		"unlock_desc": str(b_info.get("unlock_desc", "")),
 		"pos": sim.grid.last_blast_world,
 	})
+	var drop_id: String = EquipmentSystemScript.get_boss_drop_id(bid)
+	if not drop_id.is_empty() and sim.economy.grant_equipment(drop_id):
+		var item: Dictionary = EquipmentSystemScript.get_item(drop_id)
+		out_events.append({
+			"type": "equipment_dropped",
+			"item_id": drop_id,
+			"name": str(item.get("name", drop_id)),
+			"slot": str(item.get("slot", "bat")),
+			"rarity": str(item.get("rarity", "legendary")),
+			"source_boss": bid,
+			"pos": sim.grid.last_blast_world,
+		})
 	sim.boss.clear()
 
 
@@ -1457,3 +1507,334 @@ func step_auto_foreman(sim: Variant, dt: float, out_events: Array[Dictionary]) -
 		if sim.phase == VoxelTypes.GamePhase.SERVE and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0:
 			sim.phase = VoxelTypes.GamePhase.PLAYING
 			launch_initial_cannon_volley(sim)
+
+
+func emit_refinery_events(sim: Variant, id: String, res: Dictionary, before_u: Dictionary = {}) -> void:
+	var grants: Dictionary = res.get("grants", {})
+	sim._pending_events.append({
+		"type": "refinery_transmute",
+		"id": id,
+		"costs": res.get("costs", {}),
+		"grants": grants,
+		"total_transmutes": int(res.get("total_transmutes", sim.economy.total_refinery_transmutes)),
+	})
+	var pop_pos: Vector3 = sim.player.state.pos + Vector3(0.0, 2.2, -2.5)
+	for k: Variant in grants.keys():
+		var amt: float = float(grants[k])
+		if amt > 0.0:
+			sim._pending_events.append({
+				"type": "currency_gain",
+				"currency": str(k),
+				"amount": amt,
+				"pos": pop_pos,
+				"source": "refinery",
+			})
+	append_unlock_events(sim, before_u, res.get("unlocked_events", []), sim._pending_events)
+
+
+func begin_stage_contracts(sim: Variant, target_events: Variant = null) -> void:
+	if sim.contracts == null or sim.economy == null:
+		return
+	sim.contracts.configure_flags(sim.economy.contracts_enabled, sim.economy.hide_contract_offers)
+	var s_seed: int = sim.stage_meta.seed if sim.stage_meta != null else (1001 + sim.stage_number)
+	var ctx: Dictionary = {
+		"has_live_turret": sim.grid.get_turret_cells().size() > 0,
+		"turret_fired_seen": sim._turret_sys.turret_fired_seen,
+		"has_parry": true,
+		"fire_unlocked": true,
+		"frost_unlocked": true,
+		"called_shot_target": sim.grid.get_called_shot_target(),
+	}
+	sim.contracts.begin_stage_attempt(sim.stage_number - 1, s_seed, ctx)
+	if sim.contracts.status == ContractStateScript.STATUS_OFFERED:
+		var ev: Dictionary = {
+			"type": "contract_offered",
+			"offers": sim.contracts.offers.duplicate(true),
+		}
+		if target_events is Array:
+			(target_events as Array).append(ev)
+		else:
+			sim._pending_events.append(ev)
+
+
+func observe_tick_contracts(sim: Variant, events: Array[Dictionary]) -> void:
+	if sim.contracts == null or sim.contracts.status != ContractStateScript.STATUS_ACCEPTED:
+		return
+	var n_ev: int = events.size()
+	for i: int in range(n_ev):
+		var res: Dictionary = sim.contracts.observe_event(events[i])
+		if bool(res.get("changed", false)):
+			var done_now: bool = bool(res.get("completed", false))
+			events.append({
+				"type": "contract_completed" if done_now else "contract_progress",
+				"contract_id": str(res.get("contract_id", "")),
+				"progress": int(res.get("progress", 0)),
+				"goal": int(res.get("goal", 1)),
+				"completed": done_now,
+			})
+			if done_now:
+				break
+
+
+func ingest_player_events(sim: Variant, player_evs: Array[Dictionary], out_events: Array[Dictionary]) -> void:
+	for pev: Dictionary in player_evs:
+		out_events.append(pev)
+		if str(pev.get("type", "")) == "player_land" and sim.economy != null and sim.economy.has_legendary_effect("landing_shockwave"):
+			_trigger_legendary_aftershock(sim, pev.get("pos", sim.player.state.pos), out_events)
+
+
+func step_legendary_equipment(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null or sim.player == null:
+		return
+	sim.player.set_move_speed_mult(sim.economy.cached_move_speed_mult)
+	if sim.is_daily_challenge_active():
+		return
+	if sim.economy.has_legendary_effect("regen_elem_charges"):
+		_pocket_reactor_timer += dt
+		if _pocket_reactor_timer >= POCKET_REACTOR_INTERVAL:
+			_pocket_reactor_timer -= POCKET_REACTOR_INTERVAL
+			var max_chg: int = 4 + sim.economy.cached_elem_bat_charge_bonus
+			if sim.player.state.bat_element == VoxelTypes.Element.NONE:
+				sim.player.state.bat_element = VoxelTypes.Element.FIRE
+			if sim.player.state.bat_elem_swings < max_chg:
+				sim.player.state.bat_elem_swings += 1
+				out_events.append({
+					"type": "pocket_reactor_charge",
+					"element": sim.player.state.bat_element,
+					"charges": sim.player.state.bat_elem_swings,
+					"pos": sim.player.state.pos + Vector3(0.0, 1.35, 0.0),
+				})
+
+
+func _tick_legendary_demo_order(sim: Variant, pos: Vector3, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null or not sim.economy.has_legendary_effect("explode_every_5th"):
+		return
+	_demo_order_hit_counter += 1
+	if _demo_order_hit_counter < 5:
+		return
+	_demo_order_hit_counter = 0
+	var grid: VoxelGrid = sim.grid
+	var seed_i32: int = int(sim._rng.randi() & 0x7FFFFFFF)
+	var cres: Dictionary = grid.carve_crater(pos, 3.8, 26.0, VoxelTypes.Element.FIRE, seed_i32 if seed_i32 != 0 else 1)
+	var cnt: int = int(cres.get("destroyed_count", 0))
+	if cnt > 0:
+		sim.stage_voxels_destroyed += cnt
+		record_collection_voxels(sim, cnt)
+		sim._award_voxel_scrap(float(cnt) * 0.50, 1.25, "manual")
+	out_events.append({
+		"type": "legendary_demo_order",
+		"pos": pos,
+		"destroyed_count": cnt,
+	})
+
+
+func _trigger_legendary_thunderclap(sim: Variant, out_events: Array[Dictionary]) -> void:
+	var grid: VoxelGrid = sim.grid
+	var ppos: Vector3 = sim.player.state.pos + Vector3(0.0, 1.35, 0.0)
+	var candidates: Array[Dictionary] = []
+	for z: int in range(grid.depth - 1, 0, -1):
+		if candidates.size() >= 12:
+			break
+		for y: int in range(1, mini(grid.height - 1, 20)):
+			for x: int in range(1, grid.width - 1):
+				var i: int = grid.idx(x, y, z)
+				var mid: int = grid.materials[i]
+				if mid == 0 or (grid.flags[i] & (VoxelGrid.FLAG_TERRAIN | VoxelGrid.FLAG_SHIELDED)) != 0:
+					continue
+				var kind: int = VoxelPalettes.get_kind(mid)
+				if kind == VoxelTypes.BrickKind.INDESTRUCTIBLE or kind == VoxelTypes.BrickKind.VAULT_GATE:
+					continue
+				var wpos: Vector3 = grid.cell_to_world_center(Vector3i(x, y, z))
+				candidates.append({"cell": Vector3i(x, y, z), "pos": wpos, "d2": ppos.distance_squared_to(wpos)})
+				if candidates.size() >= 12:
+					break
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["d2"]) < float(b["d2"]))
+	var targets := PackedVector3Array()
+	var dmg: int = maxi(3, int(roundf(6.0 * maxf(1.0, sim.economy.cached_ball_dmg))))
+	for k: int in range(mini(4, candidates.size())):
+		var c: Vector3i = candidates[k]["cell"] as Vector3i
+		var wp: Vector3 = candidates[k]["pos"] as Vector3
+		targets.append(wp)
+		grid.set_elem_status(c.x, c.y, c.z, VoxelTypes.ElemStatus.SHOCKED, 3.0)
+		var dres: Dictionary = grid.damage_cell(c, dmg, false)
+		if bool(dres.get("broken", false)):
+			sim.stage_voxels_destroyed += 1
+			record_collection_voxels(sim, 1)
+			record_collection_material(sim, int(dres.get("mat_id", 0)))
+			sim._award_voxel_scrap(base_voxel_scrap_for_event(dres), 1.0, "elemental")
+	out_events.append({
+		"type": "legendary_thunderclap",
+		"pos": ppos,
+		"from": ppos,
+		"targets": targets,
+	})
+
+
+func _trigger_legendary_aftershock(sim: Variant, land_pos: Vector3, out_events: Array[Dictionary]) -> void:
+	var grid: VoxelGrid = sim.grid
+	var vs: float = grid.voxel_size
+	var inv_vs: float = 1.0 / vs
+	var orig: Vector3 = grid.origin
+	var min_x: int = maxi(1, int(floor((land_pos.x - AFTERSHOCK_RADIUS - orig.x) * inv_vs)))
+	var max_x: int = mini(grid.width - 2, int(floor((land_pos.x + AFTERSHOCK_RADIUS - orig.x) * inv_vs)))
+	var min_y: int = 1
+	var max_y: int = mini(grid.height - 2, int(floor((land_pos.y + AFTERSHOCK_RADIUS - orig.y) * inv_vs)))
+	var min_z: int = maxi(1, int(floor((land_pos.z - AFTERSHOCK_RADIUS - orig.z) * inv_vs)))
+	var max_z: int = mini(grid.depth - 2, int(floor((land_pos.z + AFTERSHOCK_RADIUS - orig.z) * inv_vs)))
+	var r2: float = AFTERSHOCK_RADIUS * AFTERSHOCK_RADIUS
+	var damaged: int = 0
+	for z: int in range(max_z, min_z - 1, -1):
+		if damaged >= 24:
+			break
+		for y: int in range(min_y, max_y + 1):
+			if damaged >= 24:
+				break
+			for x: int in range(min_x, max_x + 1):
+				var i: int = grid.idx(x, y, z)
+				var mid: int = grid.materials[i]
+				if mid == 0 or (grid.flags[i] & (VoxelGrid.FLAG_TERRAIN | VoxelGrid.FLAG_ANCHOR | VoxelGrid.FLAG_SHIELDED)) != 0:
+					continue
+				var kind: int = VoxelPalettes.get_kind(mid)
+				if kind == VoxelTypes.BrickKind.INDESTRUCTIBLE or kind == VoxelTypes.BrickKind.VAULT_GATE:
+					continue
+				var wp: Vector3 = grid.cell_to_world_center(Vector3i(x, y, z))
+				if wp.distance_squared_to(land_pos) <= r2:
+					var dres: Dictionary = grid.damage_cell(Vector3i(x, y, z), 4, false)
+					damaged += 1
+					if bool(dres.get("broken", false)):
+						sim.stage_voxels_destroyed += 1
+						record_collection_voxels(sim, 1)
+						record_collection_material(sim, mid)
+						sim._award_voxel_scrap(base_voxel_scrap_for_event(dres), 1.0, "manual")
+					if damaged >= 24:
+						break
+	if damaged == 0:
+		for z: int in range(grid.depth - 2, 0, -1):
+			if damaged >= 8:
+				break
+			for y: int in range(1, mini(grid.height - 2, 9)):
+				if damaged >= 8:
+					break
+				for x: int in range(min_x, max_x + 1):
+					var j: int = grid.idx(x, y, z)
+					var mid2: int = grid.materials[j]
+					if mid2 == 0 or (grid.flags[j] & (VoxelGrid.FLAG_TERRAIN | VoxelGrid.FLAG_ANCHOR | VoxelGrid.FLAG_SHIELDED)) != 0:
+						continue
+					var kind2: int = VoxelPalettes.get_kind(mid2)
+					if kind2 == VoxelTypes.BrickKind.INDESTRUCTIBLE or kind2 == VoxelTypes.BrickKind.VAULT_GATE:
+						continue
+					var dres2: Dictionary = grid.damage_cell(Vector3i(x, y, z), 4, false)
+					damaged += 1
+					if bool(dres2.get("broken", false)):
+						sim.stage_voxels_destroyed += 1
+						record_collection_voxels(sim, 1)
+						record_collection_material(sim, mid2)
+						sim._award_voxel_scrap(base_voxel_scrap_for_event(dres2), 1.0, "manual")
+					if damaged >= 8:
+						break
+	out_events.append({
+		"type": "legendary_aftershock",
+		"pos": land_pos,
+		"damaged_count": damaged,
+	})
+
+
+func _grant_rare_milestone_gear(sim: Variant, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null or sim.is_daily_challenge_active():
+		return
+	var rare_id: String = str(RARE_MILESTONE_DROPS.get(sim.stage_number, ""))
+	if rare_id.is_empty():
+		return
+	if sim.economy.grant_equipment(rare_id):
+		var r_item: Dictionary = EquipmentSystemScript.get_item(rare_id)
+		out_events.append({
+			"type": "equipment_dropped",
+			"item_id": rare_id,
+			"name": str(r_item.get("name", rare_id)),
+			"slot": str(r_item.get("slot", "bat")),
+			"rarity": str(r_item.get("rarity", "rare")),
+			"source_stage": sim.stage_number,
+			"pos": sim.player.state.pos + Vector3(0.0, 2.2, -3.0),
+		})
+
+
+func record_collection_voxels(sim: Variant, count: int) -> void:
+	if count > 0 and sim.economy != null and sim.economy.collection != null and not sim.is_daily_challenge_active():
+		sim.economy.collection.record_voxels(count)
+
+
+func record_collection_material(sim: Variant, mat_id: int) -> void:
+	if mat_id > 0 and sim.economy != null and sim.economy.collection != null and not sim.is_daily_challenge_active():
+		sim.economy.collection.record_material(mat_id)
+
+
+func record_collection_reaction(sim: Variant, r_name: String) -> void:
+	if not r_name.is_empty() and sim.economy != null and sim.economy.collection != null and not sim.is_daily_challenge_active():
+		sim.economy.collection.record_reaction(r_name)
+
+
+func record_collection_collapse(sim: Variant, count: int) -> void:
+	if count > 0 and sim.economy != null and sim.economy.collection != null and not sim.is_daily_challenge_active():
+		sim.economy.collection.record_collapse(count)
+
+
+func record_collection_combo(sim: Variant, combo_val: int) -> void:
+	if combo_val > 0 and sim.economy != null and sim.economy.collection != null and not sim.is_daily_challenge_active():
+		sim.economy.collection.record_combo(combo_val)
+
+
+func load_custom_vox_stage_bytes(sim: Variant, bytes: PackedByteArray, stage_name: String = "Custom Stage") -> Dictionary:
+	var res: Dictionary = CustomStageLoaderScript.load_custom_stage_from_bytes(sim.grid, bytes, stage_name)
+	if not bool(res.get("ok", false)):
+		return res
+	return _finalize_custom_vox_stage(sim, res)
+
+
+func load_custom_vox_stage_path(sim: Variant, path: String) -> Dictionary:
+	var res: Dictionary = CustomStageLoaderScript.load_custom_stage_from_path(sim.grid, path)
+	if not bool(res.get("ok", false)):
+		return res
+	return _finalize_custom_vox_stage(sim, res)
+
+
+func _finalize_custom_vox_stage(sim: Variant, res: Dictionary) -> Dictionary:
+	sim.elemental.clear()
+	sim.void_wells.clear()
+	sim._turret_sys.clear_stage_state()
+	sim._clear_orbs_and_hazards()
+	sim._echo_clones_sys.clear()
+	sim._pinata_sys.reset_active(sim.golden_pinata)
+	sim.boss.clear()
+	sim.active_modifier_id = ""
+	sim._earthquake_timer = 0.0
+	sim._clear_avalanche_timer = 0.0
+
+	sim.plot_tier = clampi(sim.grid.plot_tier, 0, 3)
+	sim.material_tier = 1
+	sim.stage_meta = res["meta"] as VoxelTypes.StageMetadata
+	sim.stage_name = sim.stage_meta.name
+	sim._reset_stage_counters()
+	sim.is_farm_repeat = false
+
+	var pspec: VoxelTypes.PlotTierSpec = VoxelTypes.PlotTierSpec.for_tier(sim.plot_tier)
+	sim.player.set_infield_bounds(pspec.player_min_x, pspec.player_max_x, pspec.player_min_z, pspec.player_max_z)
+	var spawn_p := Vector3(
+		0.0,
+		VoxelTypes.APRON_GROUND_Y,
+		clampf(minf(3.0, pspec.player_max_z - 1.0), pspec.player_min_z + 1.0, pspec.player_max_z)
+	)
+	sim.player.reset(spawn_p)
+	sim._apply_tempo_to_subsystems()
+	sim.weapon_solver.reset()
+	sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	sim.workers.reset_timers()
+	sim._sync_weapon_fields()
+	sim._reset_ball_for_serve()
+	apply_prestige_starting_infusion(sim)
+	sim.phase = VoxelTypes.GamePhase.SERVE
+	sim._pending_events.append({
+		"type": "custom_stage_loaded",
+		"stage_name": sim.stage_name,
+		"plot_tier": sim.plot_tier,
+	})
+	return res
