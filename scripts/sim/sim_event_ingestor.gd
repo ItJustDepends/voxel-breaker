@@ -1,0 +1,812 @@
+class_name SimEventIngestor
+extends RefCounted
+
+## Simulation event ingestion, special brick impact handling (Infuser, Prism, Regen,
+## VoidWell, Poison, Elemental), currency/unlock attribution, orb vacuuming,
+## collapse scoring, relic auto-refinery, and stage-clear settlement.
+##
+## Intentionally stores NO strong back-reference to GameSim (zero Node deps).
+
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+
+const STAGE_CLEAR_BONUS: int = 2500
+const CRUMBLE_VOXEL_BONUS: int = 15
+const COLLAPSE_VOXEL_BONUS: int = 15
+const PARRY_HAZARD_BONUS: int = 350
+const METEOR_STREAK_REQUIRED: int = 3
+const ORB_CATCH_RADIUS_SQ: float = 1.65 * 1.65
+const CLEAR_AVALANCHE_DURATION: float = 1.80
+const _LEDGER_IDS: Array[String] = ["scrap", "shards", "essence", "permits", "relics"]
+
+var _auto_refine_timer: float = 0.0
+
+
+func ingest_weapon_events(
+	sim: Variant,
+	weapon_evs: Array[Dictionary],
+	out_events: Array[Dictionary]
+) -> void:
+	for wev: Dictionary in weapon_evs:
+		var wtype: String = str(wev.get("type", ""))
+		if wtype == "bat_hit":
+			var grade: int = int(wev.get("grade", 0))
+			if grade == VoxelTypes.HitGrade.SWEET_SPOT:
+				sim.sweet_spot_streak += 1
+				sim.player.reset_dash_cooldown()
+				sim.economy.bump_rally_fever(0.50)
+				sim.economy.trigger_team_hype(sim.sweet_spot_streak)
+				sim.workers.shave_orbital_cooldown(1.2)
+				out_events.append({
+					"type": "team_hype",
+					"tier": sim.economy.team_hype_tier,
+					"pos": sim.player.state.pos,
+				})
+				if sim.sweet_spot_streak >= METEOR_STREAK_REQUIRED:
+					sim.meteor_active = true
+			elif grade == VoxelTypes.HitGrade.GOOD:
+				sim.economy.bump_rally_fever(0.25)
+			else:
+				sim.economy.bump_rally_fever(0.12)
+				sim.sweet_spot_streak = 0
+				sim.meteor_active = false
+			sim.hitstop_timer = maxf(sim.hitstop_timer, float(wev.get("hitstop", 0.0)))
+			sim._intercept.reset_tti_cue()
+			out_events.append(wev)
+		elif wtype == "golden_pinata_smashed":
+			sim._pinata_sys.resolve_reward(sim, wev, out_events)
+		elif wtype == "hazard_parried":
+			sim.score += PARRY_HAZARD_BONUS
+			sim.high_score = maxi(sim.high_score, sim.score)
+			var parry_scrap: float = sim._award_voxel_scrap(15.0, 1.5, "manual")
+			sim.hitstop_timer = maxf(sim.hitstop_timer, float(wev.get("hitstop", 0.045)))
+			wev["score_add"] = PARRY_HAZARD_BONUS
+			wev["scrap_add"] = parry_scrap
+			out_events.append(wev)
+		else:
+			out_events.append(wev)
+
+
+func ingest_worker_events(
+	sim: Variant,
+	worker_evs: Array[Dictionary],
+	out_events: Array[Dictionary]
+) -> void:
+	for we: Dictionary in worker_evs:
+		var wet: String = str(we.get("type", ""))
+		if wet == "brick_break":
+			var awarded: int = sim._register_brick_break_score(int(we.get("score", 100)), false)
+			var scrap_g: float = sim._award_voxel_scrap(base_voxel_scrap_for_event(we), 1.0, "crew")
+			sim.stage_voxels_destroyed += 1
+			we["combo"] = sim.combo
+			we["score_add"] = awarded
+			we["scrap_add"] = scrap_g
+			award_special_break_currencies(sim, we, out_events)
+			out_events.append(we)
+		elif wet == "turret_frozen":
+			award_turret_freeze_essence(sim, we, out_events)
+			out_events.append(we)
+		elif wet == "orbital_strike":
+			var orb_cnt: int = maxi(40, int(we.get("destroyed_count", 80)))
+			sim.stage_voxels_destroyed += orb_cnt
+			we["scrap_add"] = sim._award_voxel_scrap(float(orb_cnt) * 0.75, 2.0, "crew")
+			out_events.append(we)
+		elif wet == "explosion":
+			var exp_cnt: int = maxi(6, int(we.get("destroyed_count", 16)))
+			sim.stage_voxels_destroyed += exp_cnt
+			we["scrap_add"] = sim._award_voxel_scrap(float(exp_cnt) * 0.45, 1.25, "crew")
+			out_events.append(we)
+		else:
+			out_events.append(we)
+
+
+func ingest_physics_events(
+	sim: Variant,
+	phys_events: Array[Dictionary],
+	out_events: Array[Dictionary]
+) -> void:
+	var called_target: Dictionary = sim.grid.get_called_shot_target()
+	var has_called_target: bool = bool(called_target.get("active", false))
+	var called_cell: Vector3i = Vector3i(called_target.get("cell", Vector3i(-1, -1, -1))) if has_called_target else Vector3i(-1, -1, -1)
+
+	for ev: Dictionary in phys_events:
+		var ev_type: String = str(ev["type"])
+		match ev_type:
+			"brick_break":
+				_ingest_phys_brick_break(sim, ev, has_called_target, called_cell, out_events)
+			"brick_hit":
+				_ingest_phys_brick_hit(sim, ev, has_called_target, called_cell, out_events)
+			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby":
+				out_events.append(ev)
+			"ball_missed":
+				var missed_b: VoxelTypes.BallState = sim._get_ball_by_id(int(ev.get("ball_id", 0)))
+				if missed_b != null:
+					if not missed_b.missed_by_player:
+						missed_b.missed_by_player = true
+						sim._break_player_combo(out_events)
+					if not missed_b.is_split_echo:
+						missed_b.recycle_timer = sim.get_ball_recycle_delay()
+				sim.economy.rally_fever = maxf(1.0, sim.economy.rally_fever * 0.80)
+				sim.active_ball_count = sim._count_active_balls()
+				ev["remaining_balls"] = sim.active_ball_count
+				ev["lives_left"] = sim.lives
+				out_events.append(ev)
+				if sim.active_ball_count <= 0 and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) <= 0:
+					sim._break_player_combo(out_events)
+					sim._reset_ball_for_serve()
+					sim.phase = VoxelTypes.GamePhase.SERVE
+
+
+func _ingest_phys_brick_break(
+	sim: Variant,
+	ev: Dictionary,
+	has_called_target: bool,
+	called_cell: Vector3i,
+	out_events: Array[Dictionary]
+) -> void:
+	var hit_src: String = str(ev.get("hit_source", "crew" if bool(ev.get("worker_shot", false)) else "player"))
+	var is_player_hit: bool = (hit_src == "player")
+	var is_flyby: bool = bool(ev.get("flyby", false))
+	var scrap_bucket: String = "elemental" if is_flyby else ("crew" if hit_src == "crew" else "manual")
+	var awarded: int = sim._register_brick_break_score(int(ev.get("score", 100)), is_player_hit)
+	var base_v_scrap: float = base_voxel_scrap_for_event(ev)
+	var d_mult: float = clampf(float(ev.get("dmg_mult", 1.0)), 1.0, 20.0)
+	var scrap_gained: float = sim._award_voxel_scrap(base_v_scrap * (1.0 + 0.08 * log(d_mult)), 1.0, scrap_bucket)
+	sim.stage_voxels_destroyed += 1
+	var crater_cells: Variant = ev.get("crater_cells", [])
+	if crater_cells is Array and not (crater_cells as Array).is_empty():
+		sim.stage_voxels_destroyed += (crater_cells as Array).size()
+	else:
+		sim.stage_voxels_destroyed += maxi(0, int(ev.get("extra_broken", 0)))
+	ev["combo"] = sim.combo
+	ev["score_add"] = awarded
+	ev["scrap_add"] = scrap_gained
+	award_special_break_currencies(sim, ev, out_events)
+	out_events.append(ev)
+	if is_player_hit and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
+		out_events.append({
+			"type": "called_shot_hit",
+			"cell": called_cell,
+			"pos": ev.get("pos", Vector3.ZERO),
+			"source": "player",
+			"direct": true,
+		})
+	if not is_flyby:
+		handle_special_brick_impact(sim, ev, true, out_events)
+
+
+func _ingest_phys_brick_hit(
+	sim: Variant,
+	ev: Dictionary,
+	has_called_target: bool,
+	called_cell: Vector3i,
+	out_events: Array[Dictionary]
+) -> void:
+	var hit_src_h: String = str(ev.get("hit_source", "player"))
+	var hit_bucket: String = "elemental" if bool(ev.get("flyby", false)) else ("crew" if hit_src_h == "crew" else "manual")
+	var hit_scrap: float = sim._award_voxel_scrap(0.10, 1.0, hit_bucket)
+	sim.stage_voxels_destroyed += maxi(0, int(ev.get("extra_broken", 0)))
+	ev["scrap_add"] = hit_scrap
+	out_events.append(ev)
+	if hit_src_h == "player" and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
+		out_events.append({
+			"type": "called_shot_hit",
+			"cell": called_cell,
+			"pos": ev.get("pos", Vector3.ZERO),
+			"source": "player",
+			"direct": true,
+		})
+	if not bool(ev.get("flyby", false)):
+		handle_special_brick_impact(sim, ev, false, out_events)
+
+
+func handle_special_brick_impact(
+	sim: Variant,
+	ev: Dictionary,
+	broken: bool,
+	out_events: Array[Dictionary]
+) -> void:
+	var cell: Vector3i = ev.get("cell", Vector3i.ZERO)
+	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+	var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD))
+	var mat_id: int = int(ev.get("mat_id", 0))
+	var ball_id: int = int(ev.get("ball_id", 0))
+	var striking_ball: VoxelTypes.BallState = sim._get_ball_by_id(ball_id)
+
+	if kind == VoxelTypes.BrickKind.INFUSER and mat_id != 0:
+		var mat: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mat_id)
+		var inf_elem: int = mat.element
+		if inf_elem != VoxelTypes.Element.NONE:
+			if striking_ball != null and striking_ball.active:
+				striking_ball.element = inf_elem
+				striking_ball.elem_charges = mini(8, 6 if broken else 5)
+			out_events.append({
+				"type": "element_imbue",
+				"element": inf_elem,
+				"pos": pos,
+				"ball_id": ball_id,
+			})
+			if broken:
+				spawn_elem_orb(sim, pos, inf_elem)
+				var splash_evs: Array[Dictionary] = sim.elemental.apply_element_hit(sim.grid, cell, pos, inf_elem, false)
+				ingest_secondary_events(sim, splash_evs, out_events, true)
+
+	if broken and kind == VoxelTypes.BrickKind.PRISM:
+		spawn_prism_ball(sim, pos, striking_ball, out_events)
+
+	if not broken and kind == VoxelTypes.BrickKind.REGEN:
+		sim.elemental.register_regen_damaged(sim.grid, cell)
+
+	var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
+	if hit_elem != VoxelTypes.Element.NONE:
+		var overcharged: bool = bool(ev.get("overcharged", false))
+		if hit_elem == BalanceConfigScript.ELEM_VOID:
+			var void_evs: Array[Dictionary] = sim.void_wells.spawn(
+				sim.grid, pos, cell, sim.economy.get_void_gravity_rank(), overcharged, sim.economy.get_poison_dps_mult()
+			)
+			ingest_secondary_events(sim, void_evs, out_events, true)
+		elif hit_elem == BalanceConfigScript.ELEM_POISON:
+			var p_rad: float = BalanceConfigScript.POISON_SPLASH_RADIUS * (1.25 if overcharged else 1.0)
+			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * sim.economy.get_poison_dps_mult()
+			var p_cnt: int = sim.grid.apply_poison_splash(
+				cell.x, cell.y, cell.z, p_rad, p_dps, BalanceConfigScript.POISON_BASE_DURATION
+			)
+			if p_cnt > 0:
+				out_events.append({
+					"type": "poison_splash",
+					"pos": pos,
+					"cell": cell,
+					"radius": p_rad * sim.grid.voxel_size,
+					"count": p_cnt,
+					"intensity": 1.35 if overcharged else 1.0,
+				})
+		else:
+			var elem_evs: Array[Dictionary] = sim.elemental.apply_element_hit(sim.grid, cell, pos, hit_elem, overcharged)
+			ingest_secondary_events(sim, elem_evs, out_events, true)
+		if striking_ball != null:
+			striking_ball.overcharged = false
+			if striking_ball.elem_charges > 0:
+				striking_ball.elem_charges -= 1
+				if striking_ball.elem_charges <= 0:
+					striking_ball.element = VoxelTypes.Element.NONE
+
+
+func spawn_prism_ball(
+	sim: Variant,
+	pos: Vector3,
+	source_ball: VoxelTypes.BallState,
+	out_events: Array[Dictionary]
+) -> void:
+	for b: VoxelTypes.BallState in sim.balls:
+		if not b.active:
+			var base_vel: Vector3 = source_ball.vel if source_ball != null else Vector3(0.0, 2.0, -24.0)
+			var base_spd: float = source_ball.speed if source_ball != null else sim.weapon.base_speed
+			var split_dir: Vector3 = base_vel.normalized().rotated(Vector3.UP, deg_to_rad(22.0))
+			b.active = true
+			b.is_split_echo = true
+			b.echo_life = 10.0
+			b.pos = pos + split_dir * 0.45
+			b.prev_pos = b.pos
+			b.speed = base_spd
+			b.vel = SweptPhysics.enforce_speed_and_min_vz(split_dir * base_spd, base_spd)
+			b.radius = VoxelTypes.BALL_RADIUS
+			b.return_gravity = sim.tempo.return_gravity
+			b.pierce_charges = 0
+			b.meteor = false
+			b.forecourt_bounces = 0
+			b.overcharged = false
+			b.dmg_mult = source_ball.dmg_mult if source_ball != null else sim.economy.cached_ball_dmg
+			b.last_hit_source = source_ball.last_hit_source if source_ball != null else "player"
+			b.missed_by_player = false
+			b.flyby_cooldown = 0.0
+			b.impact_tier = mini(2, source_ball.impact_tier) if source_ball != null else 0
+			if source_ball != null:
+				b.element = source_ball.element
+				b.elem_charges = source_ball.elem_charges
+			else:
+				b.element = VoxelTypes.Element.NONE
+				b.elem_charges = 0
+			sim.active_ball_count = sim._count_active_balls()
+			out_events.append({
+				"type": "prism_split",
+				"pos": pos,
+				"active_balls": sim.active_ball_count,
+			})
+			return
+
+
+func spawn_elem_orb(sim: Variant, pos: Vector3, element: int) -> void:
+	for o: VoxelTypes.ElemOrbState in sim.orbs:
+		if not o.active:
+			o.active = true
+			o.pos = pos
+			o.element = element
+			o.life = 6.5
+			var to_player_x: float = clampf((sim.player.state.pos.x - pos.x) * 0.14, -2.8, 2.8)
+			var to_player_y: float = clampf(((sim.player.state.pos.y + 1.2) - pos.y) * 0.18, -1.8, 1.8)
+			o.vel = Vector3(to_player_x, to_player_y, sim.tempo.orb_speed)
+			return
+
+
+func step_orbs(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	var p_center: Vector3 = sim.player.state.pos + Vector3(0.0, 1.05, 0.0)
+	var cmax: Vector3 = sim._court_max()
+	for o: VoxelTypes.ElemOrbState in sim.orbs:
+		if not o.active:
+			continue
+		o.life -= dt
+		if o.life <= 0.0 or o.pos.z > cmax.z:
+			o.active = false
+			continue
+		o.vel.y = lerpf(o.vel.y, clampf((p_center.y - o.pos.y) * 1.4, -2.5, 2.5), clampf(dt * 2.5, 0.0, 1.0))
+		o.pos += o.vel * dt
+		if o.pos.distance_squared_to(p_center) <= ORB_CATCH_RADIUS_SQ:
+			o.active = false
+			sim.player.state.bat_element = o.element
+			sim.player.state.bat_elem_swings = 2 + sim.economy.cached_elem_bat_charge_bonus
+			out_events.append({
+				"type": "orb_caught",
+				"element": o.element,
+				"pos": o.pos,
+			})
+
+
+func step_collapse(
+	sim: Variant,
+	dt: float,
+	out_events: Array[Dictionary],
+	award_score: bool
+) -> void:
+	var col_evs: Array[Dictionary] = sim.grid.step_structural_collapse(dt)
+	for cev: Dictionary in col_evs:
+		if str(cev.get("type", "")) == "collapse":
+			cev["is_farm_repeat"] = sim.is_farm_repeat
+			if award_score:
+				var cnt: int = int(cev.get("count", cev.get("voxel_count", 0)))
+				if cnt > 0:
+					sim.stage_voxels_destroyed += cnt
+					sim.stage_max_collapse = maxi(sim.stage_max_collapse, cnt)
+					var bonus: int = cnt * COLLAPSE_VOXEL_BONUS
+					sim.score += bonus
+					sim.high_score = maxi(sim.high_score, sim.score)
+					cev["score_add"] = bonus
+					cev["scrap_add"] = sim._award_voxel_scrap(float(cnt) * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
+					sim.workers.shave_orbital_cooldown(2.0)
+		out_events.append(cev)
+
+
+func step_relic_auto_refinery(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null or sim.economy.cached_relic_auto_refine_lv <= 0:
+		return
+	_auto_refine_timer += dt
+	if _auto_refine_timer < 1.0:
+		return
+	_auto_refine_timer -= 1.0
+	var lv: int = sim.economy.cached_relic_auto_refine_lv
+	var surplus: float = sim.economy.scrap * 0.02 * float(lv)
+	if surplus < 250.0:
+		return
+	var shard_gain: int = maxi(1, int(floor(log(surplus / 100.0))) * lv)
+	sim.economy.add_core_shards(shard_gain, "refinery")
+	if sim.economy.ledger.is_unlocked("essence"):
+		var ess_gain: float = sim.economy.ledger.grant_raw("essence", float(2 * lv), "refinery")
+		if ess_gain > 0.0:
+			out_events.append({
+				"type": "currency_gain",
+				"currency": "essence",
+				"amount": ess_gain,
+				"pos": sim.player.state.pos + Vector3(0.0, 2.5, -3.0),
+				"source": "refinery",
+			})
+
+
+func ingest_secondary_events(
+	sim: Variant,
+	src_events: Array[Dictionary],
+	out_events: Array[Dictionary],
+	award_score: bool
+) -> void:
+	for ev: Dictionary in src_events:
+		var et: String = str(ev.get("type", ""))
+		if et == "brick_break":
+			var awarded: int = 0
+			var scrap_g: float = 0.0
+			if award_score:
+				var pts: int = int(ev.get("score_add", ev.get("score", 100)))
+				var is_p_src: bool = str(ev.get("hit_source", "")) == "player"
+				awarded = sim._register_brick_break_score(pts, is_p_src)
+				sim.stage_voxels_destroyed += 1
+				scrap_g = sim._award_voxel_scrap(base_voxel_scrap_for_event(ev), 1.0, "manual" if is_p_src else "elemental")
+				award_special_break_currencies(sim, ev, out_events)
+			ev["combo"] = sim.combo
+			ev["score_add"] = awarded
+			ev["scrap_add"] = scrap_g
+		elif et == "poison_corrode_break" or et == "void_crush_break":
+			var p_awarded: int = 0
+			var p_scrap: float = 0.0
+			if award_score:
+				var p_pts: int = int(ev.get("score_add", 100))
+				p_awarded = sim._register_brick_break_score(p_pts, false)
+				sim.stage_voxels_destroyed += 1
+				p_scrap = sim._award_voxel_scrap(base_voxel_scrap_for_event(ev), 1.0, "elemental")
+				award_special_break_currencies(sim, ev, out_events)
+			ev["combo"] = sim.combo
+			ev["score_add"] = p_awarded
+			ev["scrap_add"] = p_scrap
+			var p_unlocks: Variant = ev.get("group_unlocks", [])
+			if p_unlocks is Array:
+				for gu: Variant in p_unlocks:
+					if gu is Dictionary:
+						out_events.append(gu as Dictionary)
+		elif et == "turret_frozen" and award_score:
+			award_turret_freeze_essence(sim, ev, out_events)
+		elif et == "reaction" and award_score:
+			var r_pts: int = int(ev.get("score_add", 400))
+			sim.score += r_pts
+			sim.high_score = maxi(sim.high_score, sim.score)
+			var r_name: String = str(ev.get("reaction", "")).to_upper()
+			var sc_mult: float = sim._get_superconduct_grid_mult() if (r_name == "OVERLOAD" or r_name == "SUPERCONDUCT" or r_name == "ACID_ARC") else 1.0
+			ev["scrap_add"] = sim._award_voxel_scrap(12.0, sim.economy.cached_reaction_scrap_mult * sc_mult, "elemental")
+			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if (r_name == "OVERLOAD" or r_name == "TOXIC_IGNITION" or r_name == "ACID_ARC" or r_name == "CRYO_BLIGHT" or r_name == "SUPERNOVA" or r_name == "SHATTER_POINT" or r_name == "EVENT_HORIZON" or r_name == "ACID_VORTEX") else 4.0)
+			var ess_r: float = sim.economy.add_essence(base_ess, "reactions", 1.0)
+			if ess_r > 0.0:
+				ev["essence_add"] = ess_r
+				out_events.append({
+					"type": "currency_gain",
+					"currency": "essence",
+					"amount": ess_r,
+					"pos": ev.get("pos", Vector3.ZERO),
+					"source": "reactions",
+				})
+		elif (et == "explosion" or et == "void_implode") and award_score:
+			var e_pts: int = int(ev.get("score_add", 0))
+			var e_cnt: int = int(ev.get("destroyed_count", 0))
+			if e_pts > 0 or e_cnt > 0:
+				sim.stage_voxels_destroyed += maxi(0, e_cnt)
+				sim.score += e_pts
+				sim.high_score = maxi(sim.high_score, sim.score)
+				ev["scrap_add"] = sim._award_voxel_scrap(float(maxi(4, e_cnt)) * 0.45, 1.0, "elemental")
+		out_events.append(ev)
+
+
+func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
+	var grid: VoxelGrid = sim.grid
+	var cleared_by_cores: bool = (grid.total_cores > 0 and grid.remaining_cores <= 0)
+	var cleared_all: bool = (grid.remaining_destructible <= 0)
+	if not (cleared_by_cores or cleared_all):
+		return
+
+	if not sim._final_core_shatter_emitted and cleared_by_cores:
+		sim._final_core_shatter_emitted = true
+		out_events.append({
+			"type": "final_core_shatter",
+			"pos": grid.last_blast_world,
+			"is_farm_repeat": sim.is_farm_repeat,
+		})
+
+	var crumbled: Array[Dictionary] = grid.crumble_all_remaining()
+	sim.stage_voxels_destroyed += crumbled.size()
+	sim.score += STAGE_CLEAR_BONUS + crumbled.size() * CRUMBLE_VOXEL_BONUS
+	sim.high_score = maxi(sim.high_score, sim.score)
+	var before_u: Dictionary = capture_unlock_snapshot(sim)
+	var has_turbo_adv: bool = sim.economy.has_turbo_advance()
+	var clear_base_scrap: float = (40.0 * float(sim.stage_number) + float(crumbled.size()) * 0.12) * (1.15 if has_turbo_adv else 1.0)
+	var clear_scrap: float = sim._award_voxel_scrap(clear_base_scrap, 1.5, "manual")
+	var contract_settle: Dictionary = sim.contracts.settle_on_stage_clear(clear_scrap)
+	var contract_bonus_scrap: float = 0.0
+	if bool(contract_settle.get("settled", false)):
+		contract_bonus_scrap = float(contract_settle.get("bonus_scrap", 0.0))
+		if contract_bonus_scrap > 0.0:
+			sim.economy.add_contract_bonus_scrap(contract_bonus_scrap)
+	var clear_res: Dictionary = sim.economy.record_stage_clear(sim.stage_number, sim.plot_tier)
+	var rec_res: Dictionary = sim.economy.record_stage_personal_best(sim.stage_index, sim.stage_elapsed_sec)
+	evaluate_cosmetic_trail_unlocks(sim, out_events)
+
+	for b: VoxelTypes.BallState in sim.balls:
+		b.active = false
+		b.prev_pos = b.pos
+	sim._clear_orbs_and_hazards()
+	sim.golden_pinata.active = false
+	sim.active_ball_count = 0
+	sim._intercept.clear_projection(sim)
+
+	_emit_stage_clear_events(sim, before_u, clear_scrap, contract_settle, contract_bonus_scrap, clear_res, rec_res, crumbled, out_events)
+
+	if sim.economy.auto_advance_enabled:
+		sim.phase = VoxelTypes.GamePhase.EXPANDING
+		sim._clear_avalanche_timer = CLEAR_AVALANCHE_DURATION * (0.40 if has_turbo_adv else 1.0)
+	else:
+		sim.phase = VoxelTypes.GamePhase.STAGE_CLEAR
+
+
+func _emit_stage_clear_events(
+	sim: Variant,
+	before_u: Dictionary,
+	clear_scrap: float,
+	contract_settle: Dictionary,
+	contract_bonus_scrap: float,
+	clear_res: Dictionary,
+	rec_res: Dictionary,
+	crumbled: Array[Dictionary],
+	out_events: Array[Dictionary]
+) -> void:
+	var shards_awarded: int = int(clear_res.get("shards_gained", 0))
+	var relics_awarded: int = int(clear_res.get("relics_gained", 0))
+	var is_first_clear: bool = bool(clear_res.get("is_first_clear", false))
+	var is_new_record: bool = bool(rec_res.get("is_new_record", false))
+	var best_sec: float = float(rec_res.get("best_sec", sim.stage_elapsed_sec))
+
+	out_events.append({
+		"type": "stage_clear",
+		"stage_index": sim.stage_index,
+		"stage_number": sim.stage_number,
+		"plot_tier": sim.plot_tier,
+		"score": sim.score,
+		"scrap_add": clear_scrap,
+		"shards_add": shards_awarded,
+		"relics_add": relics_awarded,
+		"is_first_clear": is_first_clear,
+		"clear_sec": sim.stage_elapsed_sec,
+		"voxels_destroyed": sim.stage_voxels_destroyed,
+		"max_collapse": sim.stage_max_collapse,
+		"best_combo": sim.stage_best_combo,
+		"is_new_record": is_new_record,
+		"best_sec": best_sec,
+		"is_farm_repeat": sim.is_farm_repeat,
+		"contract_bonus": contract_bonus_scrap,
+		"crumbled": crumbled,
+	})
+	if is_new_record:
+		out_events.append({
+			"type": "stage_new_record",
+			"stage_index": sim.stage_index,
+			"stage_number": sim.stage_number,
+			"best_sec": best_sec,
+			"prev_best_sec": float(rec_res.get("prev_best_sec", 0.0)),
+		})
+
+	var pop_base: Vector3 = sim.player.state.pos + Vector3(0.0, 2.5, -3.5)
+	if shards_awarded > 0:
+		out_events.append({
+			"type": "currency_gain",
+			"currency": "shards",
+			"amount": float(shards_awarded),
+			"pos": pop_base,
+			"source": "first_clear" if is_first_clear else "stage_clear",
+			"first_clear": is_first_clear,
+		})
+	if relics_awarded > 0:
+		out_events.append({
+			"type": "currency_gain",
+			"currency": "relics",
+			"amount": float(relics_awarded),
+			"pos": pop_base + Vector3(0.0, 0.8, 0.0),
+			"source": "first_clear" if bool(clear_res.get("is_first_post_asc_clear", false)) else "stage_clear",
+			"first_clear": bool(clear_res.get("is_first_post_asc_clear", false)),
+		})
+	if bool(contract_settle.get("settled", false)):
+		var settled_cid: String = str(contract_settle.get("contract_id", ""))
+		var cdef: Dictionary = ContractStateScript.CONTRACT_DEFS.get(settled_cid, {})
+		out_events.append({
+			"type": "contract_settled",
+			"contract_id": settled_cid,
+			"title": str(cdef.get("title", "Contract")),
+			"bonus_scrap": contract_bonus_scrap,
+			"attempt_id": str(contract_settle.get("attempt_id", "")),
+		})
+		if contract_bonus_scrap > 0.0:
+			out_events.append({
+				"type": "currency_gain",
+				"currency": "scrap",
+				"amount": contract_bonus_scrap,
+				"pos": pop_base + Vector3(0.0, 1.35, 0.0),
+				"source": "contracts",
+			})
+	append_unlock_events(sim, before_u, clear_res.get("unlocked_events", []), out_events)
+
+
+func award_special_break_currencies(sim: Variant, ev: Dictionary, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null:
+		return
+	var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD))
+	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+	if kind == VoxelTypes.BrickKind.CORE:
+		var before_u: Dictionary = capture_unlock_snapshot(sim)
+		sim.economy.add_core_shards(1, "cores")
+		out_events.append({
+			"type": "currency_gain",
+			"currency": "shards",
+			"amount": 1.0,
+			"pos": pos,
+			"source": "cores",
+		})
+		append_unlock_events(sim, before_u, sim.economy.evaluate_currency_unlocks(), out_events)
+		if not sim._final_core_shatter_emitted and sim.grid.total_cores > 0 and sim.grid.remaining_cores <= 0:
+			sim._final_core_shatter_emitted = true
+			out_events.append({
+				"type": "final_core_shatter",
+				"pos": pos,
+				"is_farm_repeat": sim.is_farm_repeat,
+			})
+	elif kind == VoxelTypes.BrickKind.TURRET:
+		var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
+		if hit_elem == VoxelTypes.Element.FROST or bool(ev.get("frozen", false)):
+			var ess_t: float = sim.economy.add_essence(3.0, "reactions", sim.economy.cached_elem_magma_mult)
+			if ess_t > 0.0:
+				ev["essence_add"] = ess_t
+				out_events.append({
+					"type": "currency_gain",
+					"currency": "essence",
+					"amount": ess_t,
+					"pos": pos,
+					"source": "reactions",
+				})
+	elif kind == VoxelTypes.BrickKind.MAGMA_SLAG:
+		var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
+		if hit_elem == VoxelTypes.Element.FROST or bool(ev.get("quenched", false)):
+			var magma_m: float = sim.economy.cached_elem_magma_mult
+			if magma_m > 1.0:
+				sim._award_voxel_scrap(8.0 * (magma_m - 1.0), 1.0, "reactions")
+			var ess_m: float = sim.economy.add_essence(2.0, "reactions", magma_m)
+			if ess_m > 0.0:
+				ev["essence_add"] = ess_m
+				out_events.append({
+					"type": "currency_gain",
+					"currency": "essence",
+					"amount": ess_m,
+					"pos": pos,
+					"source": "reactions",
+				})
+
+
+func award_turret_freeze_essence(sim: Variant, ev: Dictionary, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null:
+		return
+	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+	var magma_m: float = sim.economy.cached_elem_magma_mult
+	if magma_m > 1.0:
+		sim._award_voxel_scrap(6.0 * (magma_m - 1.0), 1.0, "reactions")
+	var ess_f: float = sim.economy.add_essence(1.5, "reactions", magma_m)
+	if ess_f > 0.0:
+		ev["essence_add"] = ess_f
+		out_events.append({
+			"type": "currency_gain",
+			"currency": "essence",
+			"amount": ess_f,
+			"pos": pos,
+			"source": "reactions",
+		})
+
+
+func evaluate_cosmetic_trail_unlocks(sim: Variant, out_events: Array[Dictionary]) -> void:
+	if sim.economy == null:
+		return
+	var newly_unlocked: Array[String] = []
+	if sim.economy.highest_stage_cleared >= 1 and sim.economy.unlock_cosmetic_trail("neon_plasma"):
+		newly_unlocked.append("neon_plasma")
+	if sim.economy.total_ascensions >= 1 and sim.economy.unlock_cosmetic_trail("gold_bullion"):
+		newly_unlocked.append("gold_bullion")
+	if sim.contracts != null and sim.contracts.lifetime_completed >= 5 and sim.economy.unlock_cosmetic_trail("prismatic"):
+		newly_unlocked.append("prismatic")
+	if (sim.economy.relics >= 1 or (sim.economy.total_ascensions >= 1 and sim.economy.highest_post_asc_stage >= 4)) and sim.economy.unlock_cosmetic_trail("void_starlight"):
+		newly_unlocked.append("void_starlight")
+	for tid: String in newly_unlocked:
+		out_events.append({
+			"type": "cosmetic_trail_unlocked",
+			"trail_id": tid,
+		})
+
+
+func capture_unlock_snapshot(sim: Variant) -> Dictionary:
+	var snap: Dictionary = {}
+	if sim.economy == null or sim.economy.ledger == null:
+		return snap
+	for cur_id: String in _LEDGER_IDS:
+		snap[cur_id] = sim.economy.ledger.is_unlocked(cur_id)
+	return snap
+
+
+func append_unlock_events(
+	sim: Variant,
+	before: Dictionary,
+	reported: Variant,
+	out_events: Array[Dictionary]
+) -> void:
+	var emitted: Dictionary = {}
+	if reported is Array:
+		for ue: Variant in reported:
+			if ue is Dictionary:
+				var udict: Dictionary = ue as Dictionary
+				var cid: String = str(udict.get("currency", ""))
+				if not cid.is_empty():
+					emitted[cid] = true
+				out_events.append(udict)
+	if before.is_empty() or sim.economy == null or sim.economy.ledger == null:
+		return
+	for cur_id: String in _LEDGER_IDS:
+		var was_u: bool = bool(before.get(cur_id, false))
+		if not was_u and sim.economy.ledger.is_unlocked(cur_id) and not emitted.has(cur_id):
+			var acct: Variant = sim.economy.ledger.get_account(cur_id)
+			out_events.append({
+				"type": "currency_unlocked",
+				"currency": str(acct.id),
+				"display_name": str(acct.display_name),
+				"icon_id": str(acct.icon_id),
+				"color": acct.accent_color,
+				"desc": str(acct.unlock_condition_desc),
+			})
+			emitted[cur_id] = true
+
+
+static func base_voxel_scrap_for_event(ev: Dictionary) -> float:
+	var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD))
+	match kind:
+		VoxelTypes.BrickKind.CORE:
+			return 25.0
+		VoxelTypes.BrickKind.EXPLOSIVE, VoxelTypes.BrickKind.TURRET, VoxelTypes.BrickKind.MAGMA_SLAG:
+			return 8.0
+		VoxelTypes.BrickKind.REINFORCED, VoxelTypes.BrickKind.REGEN, VoxelTypes.BrickKind.SHIELD_GEN, VoxelTypes.BrickKind.LOCK_NODE, VoxelTypes.BrickKind.PRISM:
+			return 4.0
+		VoxelTypes.BrickKind.ARMORED:
+			return 1.5
+		_:
+			var mat_id: int = int(ev.get("mat_id", 0))
+			if mat_id > 0:
+				var mat: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mat_id)
+				if mat != null:
+					if mat_id == VoxelPalettes.MAT_CONCRETE or mat.audio_mat == VoxelTypes.AudioMaterial.METAL:
+						return 1.5
+					if mat.audio_mat == VoxelTypes.AudioMaterial.WOOD or mat.audio_mat == VoxelTypes.AudioMaterial.DIRT or mat.audio_mat == VoxelTypes.AudioMaterial.GLASS or mat.hardness <= 1:
+						return 0.25
+			return 0.5
+
+
+static func build_offline_earnings_breakdown(
+	sim: Variant,
+	elapsed_sec: float,
+	capped_sec: float,
+	total_scrap: float
+) -> Dictionary:
+	var economy: Variant = sim.economy
+	var foreman_lv: int = economy.get_level("exp_offline_foreman") if economy != null else 0
+	var cap_hours: float = BalanceConfigScript.offline_cap_hours(foreman_lv)
+	var clean_total: float = maxf(0.0, total_scrap)
+	var idle_crew_sps: float = economy.get_idle_crew_scrap_per_sec(sim.material_tier) if economy != null else 0.0
+	var w_crew: float = 0.0
+	var w_cannon: float = 0.0
+	var w_drone: float = 0.0
+	if economy != null:
+		var twin_mult: float = maxf(1.0, economy.get_twin_cannons_mult())
+		var n_units: int = mini(economy.unit_counts.size(), BalanceConfigScript.CREW_BASE_SPS.size())
+		for uid: int in range(n_units):
+			var cnt: int = economy.unit_counts[uid]
+			if cnt <= 0:
+				continue
+			var unit_sps: float = float(cnt) * BalanceConfigScript.CREW_BASE_SPS[uid] * float(EconomyStateScript.milestone_info(cnt)["mult"])
+			if uid == VoxelTypes.CrewUnitId.PITCHING_CANNON:
+				w_cannon += unit_sps * twin_mult
+			elif uid == VoxelTypes.CrewUnitId.MAGNET_DRONE:
+				w_drone += unit_sps
+			else:
+				w_crew += unit_sps
+	var w_sum: float = w_crew + w_cannon + w_drone
+	var crew_scrap: float = 0.0
+	var cannon_scrap: float = 0.0
+	var drone_scrap: float = 0.0
+	if w_sum > 0.0 and clean_total > 0.0:
+		crew_scrap = floor(clean_total * (w_crew / w_sum))
+		cannon_scrap = floor(clean_total * (w_cannon / w_sum))
+		drone_scrap = maxf(0.0, clean_total - crew_scrap - cannon_scrap)
+	elif clean_total > 0.0:
+		crew_scrap = clean_total
+	return {
+		"elapsed_sec": maxf(0.0, elapsed_sec),
+		"capped_sec": maxf(0.0, capped_sec),
+		"cap_hours": cap_hours,
+		"idle_crew_sps": idle_crew_sps,
+		"crew_scrap": crew_scrap,
+		"cannon_scrap": cannon_scrap,
+		"drone_scrap": drone_scrap,
+		"total_scrap": clean_total,
+	}
