@@ -1144,14 +1144,15 @@ func _handle_special_brick_impact(
 			var p_cnt: int = grid.apply_poison_splash(
 				cell.x, cell.y, cell.z, p_rad, p_dps, BalanceConfigScript.POISON_BASE_DURATION
 			)
-			out_events.append({
-				"type": "poison_splash",
-				"pos": pos,
-				"cell": cell,
-				"radius": p_rad * grid.voxel_size,
-				"count": p_cnt,
-				"intensity": 1.35 if overcharged else 1.0,
-			})
+			if p_cnt > 0:
+				out_events.append({
+					"type": "poison_splash",
+					"pos": pos,
+					"cell": cell,
+					"radius": p_rad * grid.voxel_size,
+					"count": p_cnt,
+					"intensity": 1.35 if overcharged else 1.0,
+				})
 		else:
 			var elem_evs: Array[Dictionary] = elemental.apply_element_hit(grid, cell, pos, hit_elem, overcharged)
 			_ingest_secondary_events(elem_evs, out_events, true)

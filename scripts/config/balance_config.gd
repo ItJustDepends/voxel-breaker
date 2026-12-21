@@ -349,11 +349,13 @@ const LIGHTNING_FLYBY_TRAVEL_DIST: float = 3.5
 const LIGHTNING_FLYBY_DAMAGE: int = 1
 
 # Poison Corrosion DoT & Cross-Element Reaction Tuning
-const POISON_SPLASH_RADIUS: float = 2.6
+const POISON_SPLASH_RADIUS: float = 1.85
 const POISON_BASE_DPS: float = 2.4
 const POISON_BASE_DURATION: float = 5.5
 const POISON_DPS_PER_RANK: float = 0.35
 const POISON_SPREAD_CHANCE: float = 0.22
+const POISON_MAX_ACTIVE_CELLS: int = 256
+const POISON_MAX_SPREAD_GEN: int = 2
 const REACTION_TOXIC_IGNITION_RADIUS: float = 3.2
 const REACTION_TOXIC_IGNITION_POWER: float = 10.5
 const REACTION_ACID_ARC_JUMPS: int = 5

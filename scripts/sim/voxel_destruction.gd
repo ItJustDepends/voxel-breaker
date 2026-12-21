@@ -52,6 +52,7 @@ var _poison_indices: PackedInt32Array = PackedInt32Array()
 var _poison_dps: PackedFloat32Array = PackedFloat32Array()
 var _poison_timer: PackedFloat32Array = PackedFloat32Array()
 var _poison_accum: PackedFloat32Array = PackedFloat32Array()
+var _poison_gen: PackedByteArray = PackedByteArray()
 var _poison_slot: Dictionary = {} # flat idx -> slot idx
 var _poison_pending_reactions: Array[Dictionary] = []
 
@@ -954,8 +955,8 @@ func apply_poison_splash(
 				if grid.materials[i] == 0:
 					continue
 
-				_register_poison_cell(grid, i, x, y, z, dps, duration)
-				applied += 1
+				if _register_poison_cell(grid, i, x, y, z, dps, duration, 0):
+					applied += 1
 
 	return applied
 
@@ -1003,6 +1004,7 @@ func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 	var spread_queue_z := PackedInt32Array()
 	var spread_queue_dps := PackedFloat32Array()
 	var spread_queue_dur := PackedFloat32Array()
+	var spread_queue_gen := PackedByteArray()
 
 	var slot: int = _poison_indices.size() - 1
 	while slot >= 0:
@@ -1014,6 +1016,7 @@ func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 
 		var rem_t: float = _poison_timer[slot] - dt
 		var dps_val: float = _poison_dps[slot]
+		var cur_gen: int = _poison_gen[slot]
 		var acc: float = _poison_accum[slot] + dps_val * dt
 		var z: int = ci / slice
 		var rem: int = ci - z * slice
@@ -1039,7 +1042,11 @@ func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 					"group_unlocks": res.get("group_unlocks", []),
 					"active_poison_count": _poison_indices.size(),
 				})
-				if rem_t > 0.6 and (float(_next_seed() & 0xFFFF) / 65535.0) < BalanceConfigScript.POISON_SPREAD_CHANCE:
+				if (
+					cur_gen < BalanceConfigScript.POISON_MAX_SPREAD_GEN
+					and rem_t > 0.6
+					and (float(_next_seed() & 0xFFFF) / 65535.0) < BalanceConfigScript.POISON_SPREAD_CHANCE
+				):
 					for dir: Vector3i in VoxelGrid.CARDINAL_DIRS:
 						var nx: int = x + dir.x
 						var ny: int = y + dir.y
@@ -1053,6 +1060,7 @@ func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 								spread_queue_z.append(nz)
 								spread_queue_dps.append(dps_val * 0.75)
 								spread_queue_dur.append(rem_t * 0.65)
+								spread_queue_gen.append(cur_gen + 1)
 								break
 				slot -= 1
 				continue
@@ -1073,7 +1081,7 @@ func step_poison_corrosion(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 		var sz: int = spread_queue_z[sk]
 		var si: int = sx + w * sy + slice * sz
 		if grid.materials[si] != 0:
-			_register_poison_cell(grid, si, sx, sy, sz, spread_queue_dps[sk], spread_queue_dur[sk])
+			_register_poison_cell(grid, si, sx, sy, sz, spread_queue_dps[sk], spread_queue_dur[sk], spread_queue_gen[sk])
 
 	return events
 
@@ -1083,6 +1091,7 @@ func _clear_poison_pool() -> void:
 	_poison_dps.clear()
 	_poison_timer.clear()
 	_poison_accum.clear()
+	_poison_gen.clear()
 	_poison_slot.clear()
 	_poison_pending_reactions.clear()
 
@@ -1094,20 +1103,29 @@ func _register_poison_cell(
 	y: int,
 	z: int,
 	dps: float,
-	duration: float
-) -> void:
-	grid.set_elem_status(x, y, z, ELEM_STATUS_POISONED, duration)
+	duration: float,
+	gen: int = 0
+) -> bool:
 	if _poison_slot.has(flat_i):
 		var slot: int = int(_poison_slot[flat_i])
 		_poison_dps[slot] = maxf(_poison_dps[slot], dps)
 		_poison_timer[slot] = maxf(_poison_timer[slot], duration)
-	else:
-		var slot: int = _poison_indices.size()
-		_poison_indices.append(flat_i)
-		_poison_dps.append(dps)
-		_poison_timer.append(duration)
-		_poison_accum.append(0.0)
-		_poison_slot[flat_i] = slot
+		_poison_gen[slot] = mini(_poison_gen[slot], clampi(gen, 0, 255))
+		grid.set_elem_status(x, y, z, ELEM_STATUS_POISONED, _poison_timer[slot])
+		return true
+	if _poison_indices.size() >= BalanceConfigScript.POISON_MAX_ACTIVE_CELLS:
+		return false
+	grid.set_elem_status(x, y, z, ELEM_STATUS_POISONED, duration)
+	var h_stagger: int = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & 0xFFFF
+	var init_accum: float = (float(h_stagger) / 65535.0) * 0.45
+	var slot: int = _poison_indices.size()
+	_poison_indices.append(flat_i)
+	_poison_dps.append(dps)
+	_poison_timer.append(duration)
+	_poison_accum.append(init_accum)
+	_poison_gen.append(clampi(gen, 0, 255))
+	_poison_slot[flat_i] = slot
+	return true
 
 
 func _remove_poison_by_idx(flat_i: int) -> void:
@@ -1127,11 +1145,13 @@ func _swap_remove_poison_slot(slot: int) -> void:
 		_poison_dps[slot] = _poison_dps[last]
 		_poison_timer[slot] = _poison_timer[last]
 		_poison_accum[slot] = _poison_accum[last]
+		_poison_gen[slot] = _poison_gen[last]
 		_poison_slot[moved_idx] = slot
 	_poison_indices.resize(last)
 	_poison_dps.resize(last)
 	_poison_timer.resize(last)
 	_poison_accum.resize(last)
+	_poison_gen.resize(last)
 
 
 func _queue_poison_reaction(

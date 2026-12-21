@@ -475,6 +475,8 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 
 
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
+	var poison_corrode_vfx: int = 0
+	var poison_splash_vfx: int = 0
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
 		match ev_type:
@@ -719,14 +721,18 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 				_audio.play_lightning_flyby(inten, to_p)
 
 			"poison_splash":
-				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
-				var rad: float = float(ev.get("radius", 1.6))
-				var inten: float = float(ev.get("intensity", 1.0))
-				_debris_vfx.spawn_poison_splash(pos, rad, inten)
-				_audio.play_poison_splash(inten, pos)
+				if poison_splash_vfx < 2:
+					poison_splash_vfx += 1
+					var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+					var rad: float = float(ev.get("radius", 1.6))
+					var inten: float = float(ev.get("intensity", 1.0))
+					_debris_vfx.spawn_poison_splash(pos, rad, inten)
+					_audio.play_poison_splash(inten, pos)
 
 			"poison_corrode_break":
-				_debris_vfx.spawn_element_fx(4, "corrode", ev.get("pos", Vector3.ZERO), 0.75)
+				if poison_corrode_vfx < 3:
+					poison_corrode_vfx += 1
+					_debris_vfx.spawn_element_fx(4, "corrode", ev.get("pos", Vector3.ZERO), 0.75)
 
 			"echo_clone_deployed":
 				_debris_vfx.spawn_echo_clone_burst(ev.get("pos", Vector3.ZERO), false)

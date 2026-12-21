@@ -682,23 +682,28 @@ func spawn_element_fx(element: int, action: String, pos: Vector3, intensity: flo
 			_emit_embers(pos, Color(0.84, 0.56, 1.0), _scaled_count(int(12.0 * intensity)), 6.5, 15.0)
 			spawn_blast_light(pos, Color(0.78, 0.45, 1.0), 8.5, 4.8 * intensity, 0.16)
 		ELEM_POISON:
-			_emit_shards(pos, Color(0.22, 0.88, 0.32), _scaled_count(int(10.0 * intensity)), 4.0, 11.0)
-			_emit_embers(pos, Color(0.38, 1.0, 0.42), _scaled_count(int(10.0 * intensity)), 3.2, 9.0)
-			spawn_blast_light(pos, Color(0.22, 0.96, 0.34), 7.5, 4.2 * intensity, 0.16)
+			if action == "corrode":
+				# Subtle corrosive fizz on dissolving voxels (no blast light flood).
+				_emit_shards(pos, Color(0.20, 0.82, 0.28), _scaled_count(2), 2.2, 5.5)
+				_emit_embers(pos, Color(0.36, 0.98, 0.40), _scaled_count(3), 1.8, 4.8)
+			else:
+				_emit_shards(pos, Color(0.22, 0.88, 0.32), _scaled_count(int(6.0 * intensity)), 3.6, 9.5)
+				_emit_embers(pos, Color(0.38, 1.0, 0.42), _scaled_count(int(7.0 * intensity)), 2.8, 8.0)
+				spawn_blast_light(pos, Color(0.22, 0.96, 0.34), 6.5, 3.2 * intensity, 0.14)
 
 
 func spawn_poison_splash(pos: Vector3, radius: float = 1.6, intensity: float = 1.0) -> void:
 	_ensure_initialized()
-	var r: float = clampf(radius, 0.8, 5.0)
-	var inten: float = clampf(intensity, 0.4, 2.2)
+	var r: float = clampf(radius, 0.8, 3.6)
+	var inten: float = clampf(intensity, 0.4, 1.6)
 	var acid_bright := Color(0.32, 1.0, 0.38, 1.0)
 	var acid_deep := Color(0.14, 0.68, 0.20, 1.0)
-	spawn_blast_light(pos, acid_bright, r * 3.8, 5.2 * inten, 0.18)
-	_emit_shards(pos, acid_deep, _scaled_count(int(10.0 * inten)), 4.5, 11.5)
-	_emit_embers(pos, acid_bright, _scaled_count(int(14.0 * inten)), 2.8, 8.8)
+	spawn_blast_light(pos, acid_bright, r * 3.0, 3.0 * inten, 0.15)
+	_emit_shards(pos, acid_deep, _scaled_count(int(roundf(5.0 * inten))), 3.6, 9.0)
+	_emit_embers(pos, acid_bright, _scaled_count(int(roundf(7.0 * inten))), 2.4, 7.2)
 	if _can_spawn_smoke(pos):
-		_emit_smoke_cubes(pos, Color(0.26, 0.54, 0.26), _scaled_count(clampi(int(r * 3.0), 3, 9)), 1.4, 4.2, 0.72)
-	_spawn_shockwave(pos, Vector3.UP, r * 1.25, 0.26, acid_bright)
+		_emit_smoke_cubes(pos, Color(0.26, 0.54, 0.26), _scaled_count(clampi(int(roundf(r * 1.4)), 2, 3)), 1.2, 3.4, 0.54)
+	_spawn_shockwave(pos, Vector3.UP, r * 0.95, 0.22, acid_bright)
 
 
 func spawn_echo_clone_burst(pos: Vector3, is_swing: bool = false) -> void:
