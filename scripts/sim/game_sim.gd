@@ -220,37 +220,6 @@ func start_new_run() -> void:
 	load_incremental_stage(stage_number - 1, plot_tier, material_tier, false)
 
 
-## Backward-compatible stage loader (used by legacy tests and stage_index selectors).
-func load_stage(index: int) -> void:
-	stage_count = StageBuilderScript.get_stage_count()
-	stage_index = clampi(index, 0, maxi(0, stage_count - 1))
-	stage_number = stage_index + 1
-	elemental.clear()
-	void_wells.clear()
-	_turret_sys.clear_stage_state()
-	_pending_events.clear()
-	_clear_orbs_and_hazards()
-	_echo_clones_sys.clear()
-	_pinata_sys.reset_active(golden_pinata)
-	_clear_avalanche_timer = 0.0
-
-	_apply_plot_tier_to_grid(2)
-	plot_tier = 2
-	stage_meta = StageBuilderScript.get_stage_metadata(stage_index)
-	stage_name = StageBuilderScript.build_stage(stage_index, grid)
-	_reset_stage_counters()
-	combo = 0
-
-	player.reset(VoxelTypes.PLAYER_SPAWN_POS)
-	_apply_tempo_to_subsystems()
-	weapon_solver.reset()
-	workers.sync_from_economy(economy, _court_min(), _court_max())
-	_sync_weapon_fields()
-	_reset_ball_for_serve()
-	_begin_stage_contracts()
-	phase = VoxelTypes.GamePhase.SERVE
-
-
 func load_incremental_stage(
 	stage_zero_idx: int,
 	p_tier: int = -1,

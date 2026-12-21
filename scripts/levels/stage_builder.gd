@@ -64,31 +64,6 @@ static func get_stage_metadata(index: int) -> VoxelTypes.StageMetadata:
 	)
 
 
-static func build_stage(index: int, grid: VoxelGrid) -> String:
-	var clamped: int = clampi(index, 0, STAGE_NAMES.size() - 1)
-	VoxelPalettes.ensure_initialized()
-	grid.clear()
-	grid.begin_bulk_edit()
-	match clamped:
-		0:
-			_StagesEarly.build_legacy_timber_mill_viaduct(grid)
-		1:
-			_StagesEarly.build_legacy_refinery_fuel_depot(grid)
-		2:
-			_StagesEarly.build_legacy_frostspire_citadel(grid)
-		3:
-			_StagesLate.build_legacy_clockwork_gorge(grid)
-		4:
-			_StagesLate.build_legacy_grand_voxel_fortress(grid)
-	grid.end_bulk_edit()
-	return STAGE_NAMES[clamped]
-
-
-static func build_stage_with_meta(index: int, grid: VoxelGrid) -> VoxelTypes.StageMetadata:
-	build_stage(index, grid)
-	return get_stage_metadata(index)
-
-
 static func build_procedural_stage(
 	grid: VoxelGrid,
 	seed_val: int,

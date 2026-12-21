@@ -9,6 +9,8 @@ const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
 const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
+const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 
 const ARENA_SCENE_PATH := "res://scenes/arena.tscn"
 const HUD_SCENE_PATH := "res://scenes/ui/hud.tscn"
@@ -51,8 +53,8 @@ var _pending_events: Array[Dictionary] = []
 var _input_lock_timer: float = 0.0
 var _last_phase: int = -1
 
-var _settings_mgr: Node = null
-var _steam_bridge: Node = null
+var _settings_mgr: SettingsManagerScript = null
+var _steam_bridge: SteamBridgeScript = null
 var _has_bunt_action: bool = false
 var _has_move_actions: bool = false
 var _has_shop_action: bool = false
@@ -78,8 +80,8 @@ func _bind_menu_controls() -> void:
 func _ready() -> void:
 	_bind_menu_controls()
 	_is_headless = (DisplayServer.get_name() == "headless")
-	_settings_mgr = get_node_or_null("/root/SettingsManager")
-	_steam_bridge = get_node_or_null("/root/SteamBridge")
+	_settings_mgr = get_node_or_null("/root/SettingsManager") as SettingsManagerScript
+	_steam_bridge = get_node_or_null("/root/SteamBridge") as SteamBridgeScript
 	_has_bunt_action = InputMap.has_action("bunt")
 	_has_shop_action = InputMap.has_action("toggle_shop")
 	_has_move_actions = (
@@ -148,8 +150,8 @@ func _ready() -> void:
 
 	# Apply current graphics, tempo & camera look settings & warm up shaders before first gameplay frame
 	var settings_node := _get_settings_manager()
-	if settings_node != null and settings_node.has_method("get_settings"):
-		var cfg: Dictionary = settings_node.call("get_settings")
+	if settings_node != null:
+		var cfg: Dictionary = settings_node.get_settings()
 		_apply_look_settings(cfg)
 		sim.set_tempo_preset(int(cfg.get("gameplay_tempo", VoxelTypes.TempoPreset.BALANCED)))
 		arena.apply_graphics_settings(cfg)
@@ -158,12 +160,10 @@ func _ready() -> void:
 	# Populate backdrop behind the Title screen if grid is empty (O(1) check)
 	if sim.phase == VoxelTypes.GamePhase.TITLE and sim.grid != null:
 		if sim.grid.solid_count == 0:
-			if _has_loaded_save and sim.has_method("sync_after_load"):
-				sim.call("sync_after_load")
-			elif sim.has_method("load_incremental_stage"):
-				sim.call("load_incremental_stage", 0, 0, 1, false)
+			if _has_loaded_save:
+				sim.sync_after_load()
 			else:
-				sim.load_stage(0)
+				sim.load_incremental_stage(0, 0, 1, false)
 			sim.phase = VoxelTypes.GamePhase.TITLE
 			sim.grid_rebuilt = false
 
@@ -419,12 +419,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		VoxelTypes.GamePhase.PLAYING:
 			if _is_action_just_pressed_event(event, "swing"):
 				_try_skip_cinematic()
-				if sim.has_method("set_charge_held"):
-					_charge_held = true
-					_last_charge_tier = 0
-					sim.call("set_charge_held", true)
-				else:
-					sim.trigger_swing()
+				_charge_held = true
+				_last_charge_tier = 0
+				sim.set_charge_held(true)
 				get_viewport().set_input_as_handled()
 		VoxelTypes.GamePhase.STAGE_CLEAR:
 			if _is_action_just_pressed_event(event, "serve"):
@@ -530,7 +527,8 @@ func launch_serve() -> void:
 func load_stage(index: int) -> void:
 	if sim == null:
 		return
-	sim.load_stage(index)
+	var tier: int = sim.economy.plot_tier_unlocked if sim.economy != null else 0
+	sim.load_incremental_stage(index, tier, sim.material_tier, false)
 	_aim_yaw = 0.0
 	_aim_pitch = 0.08
 	_push_aim_to_sim()
@@ -640,10 +638,7 @@ func _release_charge_swing() -> void:
 	_last_charge_tier = 0
 	if sim == null:
 		return
-	if sim.has_method("set_charge_held"):
-		sim.call("set_charge_held", false)
-	elif sim.swing_phase == VoxelTypes.SwingPhase.IDLE:
-		sim.trigger_swing()
+	sim.set_charge_held(false)
 
 
 func _cancel_charge_input() -> void:
@@ -651,8 +646,8 @@ func _cancel_charge_input() -> void:
 		return
 	_charge_held = false
 	_last_charge_tier = 0
-	if sim != null and sim.has_method("set_charge_held"):
-		sim.call("set_charge_held", false)
+	if sim != null:
+		sim.set_charge_held(false)
 
 
 func _push_aim_to_sim() -> void:
@@ -666,8 +661,8 @@ func _push_aim_to_sim() -> void:
 	).normalized()
 	var fallback_pt: Vector3 = sim.player.state.pos + Vector3(0.0, 1.55, 0.0) + fallback_dir * 26.0
 	sim.set_aim(_aim_yaw, _aim_pitch, fallback_pt)
-	if arena != null and arena.has_method("compute_crosshair_world_point"):
-		var world_pt: Vector3 = arena.call("compute_crosshair_world_point", sim)
+	if arena != null:
+		var world_pt: Vector3 = arena.compute_crosshair_world_point(sim)
 		sim.set_aim(_aim_yaw, _aim_pitch, world_pt)
 
 
@@ -703,8 +698,8 @@ func _toggle_shop() -> void:
 		_update_mouse_capture()
 		if hud != null:
 			hud.set_shop_open_state(true)
-		if arena != null and arena.has_method("set_shop_open"):
-			arena.call("set_shop_open", not bool(_settings_mgr.get_value("reduce_menu_motion", false)) if _settings_mgr != null else true)
+		if arena != null:
+			arena.set_shop_open(not bool(_settings_mgr.get_value("reduce_menu_motion", false)) if _settings_mgr != null else true)
 
 
 func _on_shop_closed() -> void:
@@ -712,8 +707,8 @@ func _on_shop_closed() -> void:
 	if hud != null:
 		hud.set_shop_open_state(false)
 		hud.set_focus_blocked(_paused or _is_foreman_open())
-	if arena != null and arena.has_method("set_shop_open"):
-		arena.call("set_shop_open", false)
+	if arena != null:
+		arena.set_shop_open(false)
 
 
 func _close_shop_silent() -> void:
@@ -753,42 +748,13 @@ func _on_upgrade_bought(id: String, mode: int) -> void:
 		return
 	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
 	var is_ref: bool = bool(entry.get("is_refinery", false))
-	var res: Dictionary = {}
-	var handled_by_sim: bool = false
-	if is_ref:
-		if sim.has_method("try_buy_refinery"):
-			res = sim.call("try_buy_refinery", id)
-			handled_by_sim = true
-		elif "economy" in sim and sim.get("economy") != null and sim.get("economy").has_method("try_buy_refinery"):
-			res = sim.get("economy").call("try_buy_refinery", id)
-	else:
-		if sim.has_method("try_buy_upgrade"):
-			res = sim.call("try_buy_upgrade", id, mode)
-			handled_by_sim = true
-		elif "economy" in sim and sim.get("economy") != null:
-			res = sim.get("economy").call("try_buy", id, mode)
+	var res: Dictionary = sim.try_buy_refinery(id) if is_ref else sim.try_buy_upgrade(id, mode)
 
 	if not bool(res.get("ok", false)):
 		return
 
-	if is_ref:
-		if int(res.get("total_transmutes", 0)) >= 5:
-			_steam_unlock("ACH_REFINERY_MASTER")
-		if not handled_by_sim:
-			_play_audio("play_refinery_transmute", [])
-			_pending_events.append({"type": "refinery_transmute", "id": id, "grants": res.get("grants", {})})
-			for uev: Variant in res.get("unlocked_events", []):
-				if uev is Dictionary:
-					_pending_events.append(uev as Dictionary)
-					_handle_currency_unlocked_event(uev as Dictionary)
-	elif not handled_by_sim:
-		_play_audio("play_shop_buy", [])
-		if bool(res.get("plot_tier_changed", false)):
-			_play_audio("play_stage_expand", [])
-			_pending_events.append({
-				"type": "stage_expand",
-				"plot_tier": int(res.get("new_plot_tier", 0)),
-			})
+	if is_ref and int(res.get("total_transmutes", 0)) >= 5:
+		_steam_unlock("ACH_REFINERY_MASTER")
 	_steam_rumble(0.22, 0.35, 0.07, 2)
 
 	if sim.grid_rebuilt and arena != null:
@@ -803,25 +769,10 @@ func _on_upgrade_bought(id: String, mode: int) -> void:
 func _on_ascend_requested() -> void:
 	if sim == null:
 		return
-	var res: Dictionary = {}
-	var handled_by_sim: bool = false
-	if sim.has_method("request_ascension"):
-		var raw: Variant = sim.call("request_ascension")
-		if raw is Dictionary:
-			res = raw as Dictionary
-		handled_by_sim = true
-	elif "economy" in sim and sim.get("economy") != null:
-		res = sim.get("economy").call("perform_ascension")
-
+	var res: Dictionary = sim.request_ascension()
 	if not bool(res.get("ok", false)):
 		return
 
-	if not handled_by_sim:
-		_play_audio("play_ascension", [])
-		_pending_events.append({
-			"type": "ascension",
-			"permits_gained": int(res.get("permits_gained", 1)),
-		})
 	_steam_unlock("ACH_FIRST_ASCENSION")
 	_steam_blast_rumble(1.0)
 	if sim.grid_rebuilt and arena != null:
@@ -836,16 +787,14 @@ func _on_farm_tier_toggled(_farm: bool) -> void:
 
 
 func _check_incremental_milestones() -> void:
-	if sim == null or not ("economy" in sim):
+	if sim == null or sim.economy == null:
 		return
-	var econ: Variant = sim.get("economy")
-	if econ == null:
-		return
-	if econ.has_method("get_total_crew_count") and int(econ.call("get_total_crew_count")) >= 1:
+	var econ := sim.economy
+	if econ.get_total_crew_count() >= 1:
 		_steam_unlock("ACH_FIRST_HIRE")
-	if sim.active_ball_count >= 10 or int(econ.get("cached_max_balls")) >= 10:
+	if sim.active_ball_count >= 10 or econ.cached_max_balls >= 10:
 		_steam_unlock("ACH_TEN_BALLS")
-	var life_scrap: float = float(econ.get("lifetime_scrap"))
+	var life_scrap: float = econ.lifetime_scrap
 	if life_scrap >= 1000000.0:
 		_steam_unlock("ACH_MILLION_SCRAP")
 	if life_scrap >= 1000000000.0:
@@ -911,9 +860,10 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 				_handle_currency_unlocked_event(ev)
 
 			"refinery_transmute":
-				_play_audio("play_refinery_transmute", [])
-				if sim != null and "economy" in sim and sim.get("economy") != null:
-					if int(sim.get("economy").get("total_refinery_transmutes")) >= 5:
+				if arena != null and arena.audio != null:
+					arena.audio.play_refinery_transmute()
+				if sim != null and sim.economy != null:
+					if sim.economy.total_refinery_transmutes >= 5:
 						_steam_unlock("ACH_REFINERY_MASTER")
 				_save_incremental_state()
 
@@ -934,29 +884,35 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 				var d_score: int = int(ev.get("score", 0))
 				var d_ms: int = int(round(float(ev.get("clear_sec", 0.0)) * 1000.0))
 				var s_node := _get_steam_bridge()
-				if s_node != null and s_node.has_method("submit_daily_leaderboard_score"):
-					s_node.call("submit_daily_leaderboard_score", d_lb, d_score, d_ms)
+				if s_node != null:
+					s_node.submit_daily_leaderboard_score(d_lb, d_score, d_ms)
 				_steam_rumble(0.65, 0.95, 0.25, 4)
 
 			"combo_break":
-				_play_audio("play_combo_break", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_combo_break()
 
 			"echo_clone_deployed":
-				_play_audio("play_echo_clone_deploy", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_echo_clone_deploy()
 				_steam_rumble(0.24, 0.42, 0.08, 2)
 
 			"contract_offered":
-				_play_audio("play_contract_offer", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_contract_offer()
 
 			"contract_accepted":
-				_play_audio("play_contract_accept", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_contract_accept()
 
 			"contract_progress", "contract_completed":
-				_play_audio("play_contract_progress", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_contract_progress()
 				_steam_rumble(0.32, 0.56, 0.12, 2)
 
 			"contract_settled":
-				_play_audio("play_contract_complete", [])
+				if arena != null and arena.audio != null:
+					arena.audio.play_contract_complete()
 				_steam_rumble(0.48, 0.78, 0.18, 3)
 				_save_incremental_state()
 
@@ -990,11 +946,7 @@ func _on_play_requested() -> void:
 	_set_paused(false)
 	if _has_loaded_save and sim != null:
 		_has_loaded_save = false
-		if sim.has_method("sync_after_load"):
-			sim.call("sync_after_load")
-		else:
-			var resume_idx: int = maxi(0, (int(sim.get("stage_number")) - 1) if "stage_number" in sim else 0)
-			sim.load_stage(resume_idx)
+		sim.sync_after_load()
 		_aim_yaw = 0.0
 		_aim_pitch = 0.08
 		_push_aim_to_sim()
@@ -1071,38 +1023,25 @@ func _set_paused(paused: bool) -> void:
 
 
 func _on_hide_contract_offers_toggled(hidden: bool) -> void:
-	if sim == null or not ("economy" in sim) or sim.get("economy") == null:
+	if sim == null or sim.economy == null:
 		return
-	var econ: Variant = sim.get("economy")
-	econ.set("hide_contract_offers", hidden)
-	if "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("configure_flags"):
-		sim.get("contracts").call("configure_flags", bool(econ.get("contracts_enabled")), hidden)
+	sim.economy.hide_contract_offers = hidden
+	if sim.contracts != null:
+		sim.contracts.configure_flags(sim.economy.contracts_enabled, hidden)
 	_save_incremental_state()
 
 
 func _on_contract_accept(contract_id: String) -> void:
 	if sim == null:
 		return
-	var accepted: bool = false
-	var handled_by_sim: bool = false
-	if sim.has_method("accept_contract"):
-		accepted = bool(sim.call("accept_contract", contract_id))
-		handled_by_sim = true
-	elif "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("accept_offer"):
-		accepted = bool(sim.get("contracts").call("accept_offer", contract_id))
-	if accepted:
-		if not handled_by_sim:
-			_play_audio("play_contract_accept", [])
+	if sim.accept_contract(contract_id):
 		_steam_rumble(0.24, 0.42, 0.08, 2)
 
 
 func _on_contract_skip() -> void:
 	if sim == null:
 		return
-	if sim.has_method("skip_contract"):
-		sim.call("skip_contract")
-	elif "contracts" in sim and sim.get("contracts") != null and sim.get("contracts").has_method("skip_offers"):
-		sim.get("contracts").call("skip_offers")
+	sim.skip_contract()
 
 
 func _handle_contract_key(keycode: Key) -> bool:
@@ -1145,17 +1084,13 @@ func _handle_contract_joypad(btn_idx: int) -> bool:
 
 
 func _request_echo_clone() -> void:
-	if sim == null:
-		return
-	if sim.has_method("request_echo_clone"):
-		sim.call("request_echo_clone")
+	if sim != null:
+		sim.request_echo_clone()
 
 
 func _request_select_element(elem_id: int) -> void:
-	if sim == null:
-		return
-	if sim.has_method("request_select_element"):
-		sim.call("request_select_element", elem_id)
+	if sim != null:
+		sim.request_select_element(elem_id)
 
 
 func _toggle_foreman_report() -> void:
@@ -1276,8 +1211,8 @@ func _save_photo_screenshot() -> void:
 
 
 func _try_skip_cinematic() -> void:
-	if arena != null and arena.has_method("skip_active_cinematic"):
-		arena.call("skip_active_cinematic")
+	if arena != null:
+		arena.skip_active_cinematic()
 
 
 func _apply_loaded_m4_settings(cfg_v: Variant) -> void:
@@ -1297,21 +1232,17 @@ func _apply_loaded_m4_settings(cfg_v: Variant) -> void:
 
 
 func _apply_m4_economy_settings() -> void:
-	if sim == null or not ("economy" in sim) or sim.get("economy") == null:
+	if sim == null or sim.economy == null:
 		return
 	var econ := sim.economy
 	if hud != null:
 		hud.set_popup_density(econ.damage_number_density)
 		hud.set_colorblind_mode(econ.colorblind_mode)
 	if arena != null:
-		if arena.has_method("set_camera_shake_scale"):
-			arena.call("set_camera_shake_scale", econ.camera_shake_scale)
-		if arena.has_method("set_cinematics_enabled"):
-			arena.call("set_cinematics_enabled", econ.cinematics_enabled)
-		if arena.has_method("set_colorblind_mode"):
-			arena.call("set_colorblind_mode", econ.colorblind_mode)
-		if arena.has_method("set_cosmetic_trail"):
-			arena.call("set_cosmetic_trail", econ.cosmetic_trail_id)
+		arena.set_camera_shake_scale(econ.camera_shake_scale)
+		arena.set_cinematics_enabled(econ.cinematics_enabled)
+		arena.set_colorblind_mode(econ.colorblind_mode)
+		arena.set_cosmetic_trail(econ.cosmetic_trail_id)
 	if settings_menu != null:
 		settings_menu.sync_m4_economy(econ)
 
@@ -1329,8 +1260,8 @@ func _on_camera_shake_changed(scale: float) -> void:
 	if sim == null or sim.economy == null:
 		return
 	sim.economy.camera_shake_scale = clampf(scale, 0.0, 1.0)
-	if arena != null and arena.has_method("set_camera_shake_scale"):
-		arena.call("set_camera_shake_scale", sim.economy.camera_shake_scale)
+	if arena != null:
+		arena.set_camera_shake_scale(sim.economy.camera_shake_scale)
 	_save_incremental_state()
 
 
@@ -1340,8 +1271,8 @@ func _on_colorblind_toggled(enabled: bool) -> void:
 	sim.economy.colorblind_mode = enabled
 	if hud != null:
 		hud.set_colorblind_mode(enabled)
-	if arena != null and arena.has_method("set_colorblind_mode"):
-		arena.call("set_colorblind_mode", enabled)
+	if arena != null:
+		arena.set_colorblind_mode(enabled)
 	_save_incremental_state()
 
 
@@ -1349,8 +1280,8 @@ func _on_cinematics_toggled(enabled: bool) -> void:
 	if sim == null or sim.economy == null:
 		return
 	sim.economy.cinematics_enabled = enabled
-	if arena != null and arena.has_method("set_cinematics_enabled"):
-		arena.call("set_cinematics_enabled", enabled)
+	if arena != null:
+		arena.set_cinematics_enabled(enabled)
 	_save_incremental_state()
 
 
@@ -1358,8 +1289,8 @@ func _on_cosmetic_trail_selected(trail_id: String) -> void:
 	if sim == null or sim.economy == null:
 		return
 	if sim.economy.set_cosmetic_trail(trail_id):
-		if arena != null and arena.has_method("set_cosmetic_trail"):
-			arena.call("set_cosmetic_trail", trail_id)
+		if arena != null:
+			arena.set_cosmetic_trail(trail_id)
 		if settings_menu != null:
 			settings_menu.sync_m4_economy(sim.economy)
 		_save_incremental_state()
@@ -1386,8 +1317,7 @@ func _on_save_import_confirmed(encoded: String) -> void:
 		return
 	var lres: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge())
 	_apply_loaded_m4_settings(lres.get("settings", {}))
-	if sim.has_method("sync_after_load"):
-		sim.call("sync_after_load")
+	sim.sync_after_load()
 	_apply_m4_economy_settings()
 	if arena != null:
 		arena.setup_from_sim(sim)
@@ -1414,8 +1344,8 @@ func _switch_tempo_live(preset: int) -> void:
 		return
 	sim.set_tempo_preset(preset)
 	var settings_node := _get_settings_manager()
-	if settings_node != null and settings_node.has_method("set_setting"):
-		settings_node.call("set_setting", "gameplay_tempo", sim.tempo_preset, true)
+	if settings_node != null:
+		settings_node.set_setting("gameplay_tempo", sim.tempo_preset, true)
 	if hud != null and sim.tempo != null:
 		hud.show_tempo_toast(sim.tempo.code, sim.tempo.label, sim.tempo_preset)
 
@@ -1427,7 +1357,8 @@ func _on_achievement_unlocked(achievement_id: String) -> void:
 
 func _handle_currency_unlocked_event(ev: Dictionary) -> void:
 	var cur_id: String = str(ev.get("currency", ""))
-	_play_audio("play_currency_unlock", [cur_id])
+	if arena != null and arena.audio != null:
+		arena.audio.play_currency_unlock(cur_id)
 	_steam_rumble(0.45, 0.72, 0.18, 3)
 	if cur_id == "essence":
 		_steam_unlock("ACH_UNLOCK_ESSENCE")
@@ -1440,14 +1371,6 @@ func _save_incremental_state() -> void:
 	if _is_headless or sim == null:
 		return
 	SaveManagerScript.save_game(sim, _get_steam_bridge())
-
-
-func _play_audio(method_name: String, args: Array) -> void:
-	if arena == null or not ("audio" in arena):
-		return
-	var audio_node: Variant = arena.get("audio")
-	if audio_node != null and audio_node.has_method(method_name):
-		audio_node.callv(method_name, args)
 
 
 func _is_live_play_phase(phase: int) -> bool:
@@ -1466,23 +1389,21 @@ func _is_action_just_pressed_event(event: InputEvent, action_name: String) -> bo
 	return event.is_action_pressed(action_name, false)
 
 
-func _get_settings_manager() -> Node:
+func _get_settings_manager() -> SettingsManagerScript:
 	if not is_instance_valid(_settings_mgr):
-		_settings_mgr = get_node_or_null("/root/SettingsManager")
+		_settings_mgr = get_node_or_null("/root/SettingsManager") as SettingsManagerScript
 	return _settings_mgr
 
 
-func _get_steam_bridge() -> Node:
+func _get_steam_bridge() -> SteamBridgeScript:
 	if not is_instance_valid(_steam_bridge):
-		_steam_bridge = get_node_or_null("/root/SteamBridge")
+		_steam_bridge = get_node_or_null("/root/SteamBridge") as SteamBridgeScript
 	return _steam_bridge
 
 
 func _steam_load_high_score() -> int:
 	var steam_node := _get_steam_bridge()
-	if steam_node != null and steam_node.has_method("load_high_score"):
-		return int(steam_node.call("load_high_score"))
-	return 0
+	return steam_node.load_high_score() if steam_node != null else 0
 
 
 func _sync_high_score(score: int, submit_leaderboard: bool) -> void:
@@ -1491,28 +1412,24 @@ func _sync_high_score(score: int, submit_leaderboard: bool) -> void:
 	var steam_node := _get_steam_bridge()
 	if steam_node == null:
 		return
-	if steam_node.has_method("save_high_score"):
-		steam_node.call("save_high_score", score)
-	if submit_leaderboard and steam_node.has_method("submit_score"):
-		steam_node.call("submit_score", score)
+	steam_node.save_high_score(score)
+	if submit_leaderboard:
+		steam_node.submit_score(score)
 
 
 func _steam_unlock(ach_id: String) -> void:
 	var steam_node := _get_steam_bridge()
-	if steam_node != null and steam_node.has_method("unlock_achievement"):
-		steam_node.call("unlock_achievement", ach_id)
+	if steam_node != null:
+		steam_node.unlock_achievement(ach_id)
 
 
 func _steam_rumble(weak: float, strong: float, duration: float, priority: int = 1) -> void:
 	var steam_node := _get_steam_bridge()
-	if steam_node != null and steam_node.has_method("trigger_rumble"):
-		steam_node.call("trigger_rumble", weak, strong, duration, priority)
+	if steam_node != null:
+		steam_node.trigger_rumble(weak, strong, duration, priority)
 
 
 func _steam_blast_rumble(intensity: float) -> void:
 	var steam_node := _get_steam_bridge()
 	if steam_node != null:
-		if steam_node.has_method("trigger_blast_rumble"):
-			steam_node.call("trigger_blast_rumble", intensity)
-		elif steam_node.has_method("trigger_rumble"):
-			steam_node.call("trigger_rumble", 0.55 * intensity, 0.95 * intensity, 0.22)
+		steam_node.trigger_blast_rumble(intensity)

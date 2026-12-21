@@ -278,7 +278,16 @@ func _build_ui() -> void:
 		column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		column.add_theme_constant_override("separation", 10)
 		body.add_child(column)
-	# --- SECTION 1: DISPLAY & GRAPHICS ---
+	_build_display_section(left)
+	_build_gameplay_section(right)
+	_build_audio_section(right)
+	_style_settings_controls(body)
+	_build_guide(root_v)
+	_build_footer(root_v)
+	select_page(0)
+
+
+func _build_display_section(left: VBoxContainer) -> void:
 	var gfx_v := _make_section(left, "upg_expand", "DISPLAY & GRAPHICS")
 	var gfx_grid := GridContainer.new()
 	gfx_grid.columns = 2
@@ -367,7 +376,8 @@ func _build_ui() -> void:
 	)
 	gfx_grid.add_child(_cinematics_chk)
 
-	# --- SECTION 2: GAMEPLAY & TEMPO ---
+
+func _build_gameplay_section(right: VBoxContainer) -> void:
 	var gp_v := _make_section(right, "tempo", "GAMEPLAY & TEMPO")
 	var gp_grid := GridContainer.new()
 	gp_grid.columns = 2
@@ -415,7 +425,8 @@ func _build_ui() -> void:
 	)
 	gp_grid.add_child(_colorblind_chk)
 
-	# --- SECTION 3: AUDIO & CONTROLS ---
+
+func _build_audio_section(right: VBoxContainer) -> void:
 	var aud_v := _make_section(right, "dash", "AUDIO & CONTROLS")
 	var aud_grid := GridContainer.new()
 	aud_grid.columns = 2
@@ -480,6 +491,9 @@ func _build_ui() -> void:
 	_motion.text = "Enabled"
 	_motion.toggled.connect(func(on: bool) -> void: _apply_setting("reduce_menu_motion", on))
 	aud_grid.add_child(_motion)
+
+
+func _style_settings_controls(body: Control) -> void:
 	for node: Node in body.find_children("*", "Control", true, false):
 		if node is BaseButton or node is HSlider:
 			node.add_theme_stylebox_override("focus", Club.focus_ring())
@@ -496,7 +510,9 @@ func _build_ui() -> void:
 		if node is OptionButton:
 			node.add_theme_stylebox_override("normal", Club.box(Club.PANEL, Club.LINE))
 			node.add_theme_stylebox_override("hover", Club.box(Club.PANEL, Club.GOLD))
-	_build_guide(root_v)
+
+
+func _build_footer(root_v: VBoxContainer) -> void:
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 12)
 	root_v.add_child(footer)
@@ -510,7 +526,6 @@ func _build_ui() -> void:
 	quit_btn.add_theme_color_override("font_color", Color("ffa7a1"))
 	quit_btn.pressed.connect(func() -> void: quit_requested.emit())
 	footer.add_child(quit_btn)
-	select_page(0)
 
 
 func select_page(index: int) -> void:

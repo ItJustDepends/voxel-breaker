@@ -10,6 +10,9 @@ extends RefCounted
 ## - Clock-skew-safe Offline Idle Progress payout.
 
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
+const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 
 const ENVELOPE_VERSION: int = 1
 const SAVE_SCHEMA_VERSION: int = 2
@@ -83,9 +86,10 @@ static func save_game(sim: Object, steam_bridge: Node = null) -> bool:
 	var envelope_text: String = JSON.stringify(envelope, "", true)
 
 	var ok: bool = _write_local_atomic_with_backups(envelope_text, expected_sha, get_active_save_path())
-	if ok and steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
+	var bridge: SteamBridgeScript = steam_bridge as SteamBridgeScript
+	if ok and bridge != null:
 		# SteamBridge persists strictly to Steam Remote Storage (never local disk)
-		steam_bridge.call("save_cloud_json", SAVE_FILENAME, envelope_text)
+		bridge.save_cloud_json(SAVE_FILENAME, envelope_text)
 	return ok
 
 
@@ -96,11 +100,11 @@ static func _build_raw_payload_from_sim(
 ) -> Dictionary:
 	if sim == null:
 		return {}
-	var econ: Variant = sim.get("economy")
-	if econ == null or not econ.has_method("to_dict"):
+	var econ: EconomyStateScript = sim.get("economy") as EconomyStateScript
+	if econ == null:
 		return {}
 
-	var econ_dict: Dictionary = econ.call("to_dict")
+	var econ_dict: Dictionary = econ.to_dict()
 	var raw_payload: Dictionary = {
 		"schema": SAVE_SCHEMA_VERSION,
 		"saved_unix": float(saved_at_unix),
@@ -115,11 +119,10 @@ static func _build_raw_payload_from_sim(
 		"economy": econ_dict,
 	}
 	if "contracts" in sim:
-		var c_obj: Variant = sim.get("contracts")
-		if c_obj != null and c_obj.has_method("serialize"):
-			var c_data: Variant = c_obj.call("serialize")
-			if c_data is Dictionary:
-				raw_payload["contracts"] = c_data
+		var c_obj: ContractStateScript = sim.get("contracts") as ContractStateScript
+		if c_obj != null:
+			var c_data: Dictionary = c_obj.serialize()
+			raw_payload["contracts"] = c_data
 
 	# Milestone 4 optional analytics & cosmetics (read from econ_dict or sim if present)
 	if econ_dict.has("stage_records"):
@@ -168,8 +171,8 @@ static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payo
 	}
 	if sim == null:
 		return empty_result
-	var econ: Variant = sim.get("economy")
-	if econ == null or not econ.has_method("from_dict"):
+	var econ: EconomyStateScript = sim.get("economy") as EconomyStateScript
+	if econ == null:
 		return empty_result
 
 	# 1. Load local save independently (with automatic primary -> .bak1 -> .bak2 -> .bak3 recovery)
@@ -177,8 +180,9 @@ static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payo
 
 	# 2. Load Steam Cloud save independently (verified integrity envelope required)
 	var cloud_candidate: Dictionary = {}
-	if steam_bridge != null and steam_bridge.has_method("load_cloud_json"):
-		var cloud_text: String = str(steam_bridge.call("load_cloud_json", SAVE_FILENAME))
+	var bridge: SteamBridgeScript = steam_bridge as SteamBridgeScript
+	if bridge != null:
+		var cloud_text: String = bridge.load_cloud_json(SAVE_FILENAME)
 		if not cloud_text.strip_edges().is_empty():
 			var parsed_cloud: Dictionary = parse_and_verify(cloud_text, false)
 			if bool(parsed_cloud.get("valid", false)):
@@ -195,14 +199,13 @@ static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payo
 	var best_dict: Dictionary = chosen["payload"] as Dictionary
 	var econ_dict: Dictionary = (best_dict["economy"] as Dictionary).duplicate(true)
 
-	econ.call("from_dict", econ_dict)
+	econ.from_dict(econ_dict)
 	if "contracts" in sim:
-		var c_obj: Variant = sim.get("contracts")
+		var c_obj: ContractStateScript = sim.get("contracts") as ContractStateScript
 		if c_obj != null:
-			if best_dict.has("contracts") and best_dict["contracts"] is Dictionary and c_obj.has_method("deserialize"):
-				c_obj.call("deserialize", (best_dict["contracts"] as Dictionary).duplicate(true))
-			if c_obj.has_method("configure_flags"):
-				c_obj.call("configure_flags", bool(econ.get("contracts_enabled")), bool(econ.get("hide_contract_offers")))
+			if best_dict.has("contracts") and best_dict["contracts"] is Dictionary:
+				c_obj.deserialize((best_dict["contracts"] as Dictionary).duplicate(true))
+			c_obj.configure_flags(econ.contracts_enabled, econ.hide_contract_offers)
 	if "stage_number" in sim:
 		sim.set("stage_number", maxi(1, int(best_dict.get("stage_number", 1))))
 	if "material_tier" in sim:
@@ -220,9 +223,9 @@ static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payo
 	if saved_unix <= 0.0:
 		saved_unix = float(best_dict.get("saved_unix", 0.0))
 	var now_unix: float = Time.get_unix_time_from_system()
-	var max_hours: float = clampf(float(econ.get("cached_offline_hours")), 0.0, 24.0)
-	var eff: float = clampf(float(econ.get("cached_offline_eff")), 0.0, 1.0)
-	var saved_rate: float = _sanitize_non_neg_float(econ.get("ema_scrap_per_sec"), 0.0)
+	var max_hours: float = clampf(econ.cached_offline_hours, 0.0, 24.0)
+	var eff: float = clampf(econ.cached_offline_eff, 0.0, 1.0)
+	var saved_rate: float = _sanitize_non_neg_float(econ.ema_scrap_per_sec, 0.0)
 
 	# Guard strictly against backward clock skew or missing timestamps
 	var elapsed: float = 0.0
@@ -234,8 +237,8 @@ static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payo
 		offline_scrap = elapsed * saved_rate * eff
 		if is_nan(offline_scrap) or is_inf(offline_scrap) or offline_scrap < 0.0:
 			offline_scrap = 0.0
-		elif econ.has_method("add_offline_scrap"):
-			econ.call("add_offline_scrap", offline_scrap)
+		else:
+			econ.add_offline_scrap(offline_scrap)
 
 	var loaded_daily: Dictionary = (best_dict.get("daily_records", {}) as Dictionary).duplicate(true) if best_dict.get("daily_records") is Dictionary else {}
 	if "daily_records" in sim and not loaded_daily.is_empty():
@@ -390,8 +393,9 @@ static func import_save_string(encoded: String, steam_bridge: Node = null) -> Di
 	var ok: bool = _write_local_atomic_with_backups(envelope_text, expected_sha, base_path)
 	var backed_up: bool = ok and had_existing and FileAccess.file_exists(get_backup_path(1, base_path))
 
-	if ok and steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
-		steam_bridge.call("save_cloud_json", SAVE_FILENAME, envelope_text)
+	var bridge: SteamBridgeScript = steam_bridge as SteamBridgeScript
+	if ok and bridge != null:
+		bridge.save_cloud_json(SAVE_FILENAME, envelope_text)
 
 	return {
 		"ok": ok,
@@ -428,8 +432,9 @@ static func reset_save(steam_bridge: Node = null) -> void:
 	_remove_file_if_exists(get_tmp_path(base_path))
 	for slot: int in range(1, MAX_BACKUPS + 1):
 		_remove_file_if_exists(get_backup_path(slot, base_path))
-	if steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
-		steam_bridge.call("save_cloud_json", SAVE_FILENAME, "")
+	var bridge: SteamBridgeScript = steam_bridge as SteamBridgeScript
+	if bridge != null:
+		bridge.save_cloud_json(SAVE_FILENAME, "")
 
 
 static func wrap_envelope(payload: Dictionary, saved_at_unix: int = -1) -> Dictionary:

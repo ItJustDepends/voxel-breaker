@@ -151,43 +151,70 @@ func _setup_materials() -> void:
 
 
 func _build_skeleton_and_meshes() -> void:
-	# Rich sunlit MagicaVoxel varsity-demolition hero palette
-	var col_jacket := Color(0.16, 0.25, 0.40)
-	var col_jacket_dark := Color(0.11, 0.17, 0.28)
-	var col_jacket_trim := Color(0.96, 0.76, 0.22)
-	var col_cream := Color(0.94, 0.91, 0.84)
-	var col_vest := Color(0.24, 0.32, 0.44)
-	var col_belt := Color(0.18, 0.14, 0.12)
-	var col_buckle := Color(0.95, 0.78, 0.24)
-	var col_pants := Color(0.80, 0.78, 0.73)
-	var col_pad := Color(0.22, 0.26, 0.34)
-	var col_boot := Color(0.15, 0.16, 0.20)
-	var col_sole := Color(0.92, 0.40, 0.14)
-	var col_helmet := Color(0.14, 0.24, 0.40)
-	var col_helmet_stripe := Color(0.98, 0.80, 0.24)
-	var col_skin := Color(0.86, 0.69, 0.54)
-	var col_wrap := Color(0.92, 0.90, 0.86)
-	var col_glove := Color(0.18, 0.19, 0.24)
-	var col_steel := Color(0.58, 0.62, 0.68)
-	var col_pipe := Color(0.42, 0.46, 0.52)
-	var col_wood := Color(0.82, 0.60, 0.34)
-	var col_wood_tip := Color(0.92, 0.72, 0.42)
-	var col_brass := Color(0.92, 0.72, 0.24)
+	var pal: Dictionary = {
+		"jacket": Color(0.16, 0.25, 0.40),
+		"jacket_dark": Color(0.11, 0.17, 0.28),
+		"jacket_trim": Color(0.96, 0.76, 0.22),
+		"cream": Color(0.94, 0.91, 0.84),
+		"belt": Color(0.18, 0.14, 0.12),
+		"buckle": Color(0.95, 0.78, 0.24),
+		"pants": Color(0.80, 0.78, 0.73),
+		"pad": Color(0.22, 0.26, 0.34),
+		"boot": Color(0.15, 0.16, 0.20),
+		"sole": Color(0.92, 0.40, 0.14),
+		"helmet": Color(0.14, 0.24, 0.40),
+		"helmet_stripe": Color(0.98, 0.80, 0.24),
+		"skin": Color(0.86, 0.69, 0.54),
+		"wrap": Color(0.92, 0.90, 0.86),
+		"glove": Color(0.18, 0.19, 0.24),
+		"steel": Color(0.58, 0.62, 0.68),
+		"pipe": Color(0.42, 0.46, 0.52),
+		"brass": Color(0.92, 0.72, 0.24),
+	}
 
-	# 1. Pelvis
 	_pelvis = Node3D.new()
 	_pelvis.name = "PelvisPivot"
 	_pelvis.position = Vector3(0.0, 0.76, 0.0)
 	add_child(_pelvis)
 
-	# 2. Layered Varsity / Demolition Jacket Torso (0.085 u sub-voxels)
+	_build_torso_and_armor(pal)
+	_build_head_and_visor(pal)
+	_build_backpack_and_charge_bars(pal)
+	_build_legs(pal)
+	_build_arms_and_bat(pal)
+
+	# Rising golden-cyan octagonal power aura ring while holding LMB Cataclysm Charge
+	var ch_torus := TorusMesh.new()
+	ch_torus.inner_radius = 0.72
+	ch_torus.outer_radius = 0.88
+	ch_torus.rings = 8
+	ch_torus.ring_segments = 4
+	_charge_ring = MeshInstance3D.new()
+	_charge_ring.name = "ChargeAuraRing"
+	_charge_ring.mesh = ch_torus
+	_charge_ring.material_override = _charge_ring_mat
+	_charge_ring.position = Vector3(0.0, 0.12, 0.0)
+	_charge_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_charge_ring.visible = false
+	add_child(_charge_ring)
+
+
+func _build_torso_and_armor(pal: Dictionary) -> void:
+	var col_jacket: Color = pal["jacket"]
+	var col_jacket_dark: Color = pal["jacket_dark"]
+	var col_jacket_trim: Color = pal["jacket_trim"]
+	var col_cream: Color = pal["cream"]
+	var col_belt: Color = pal["belt"]
+	var col_buckle: Color = pal["buckle"]
+	var col_pad: Color = pal["pad"]
+	var col_brass: Color = pal["brass"]
+
 	_torso = Node3D.new()
 	_torso.name = "TorsoPivot"
 	_torso.position = Vector3(0.0, 0.04, 0.0)
 	_pelvis.add_child(_torso)
 
 	var torso_cells: Array = []
-	# Utility belt (y=0) with gold front buckle + side pouches
 	for x: int in range(-3, 4):
 		for z: int in range(-1, 2):
 			if abs(x) == 3 and abs(z) == 1:
@@ -200,7 +227,6 @@ func _build_skeleton_and_meshes() -> void:
 			elif abs(x) == 3 and z == 0:
 				c = col_pad
 			torso_cells.append([x, 0, z, c, st, 0])
-	# Layered varsity jacket torso (y=1..6) with cream/gold chest emblem, armored shoulders & back #7 badge
 	for y: int in range(1, 7):
 		for x: int in range(-3, 4):
 			for z: int in range(-1, 2):
@@ -211,27 +237,22 @@ func _build_skeleton_and_meshes() -> void:
 				var c: Color = col_jacket
 				var st: int = 15
 				if abs(x) == 3 and y >= 5:
-					# Sculpted armored shoulder pauldrons
 					c = col_pad if y == 5 else col_jacket_trim
 					st = 3
 				elif y == 6 and abs(x) <= 2:
 					c = col_jacket_dark
 				elif z == -1 and y >= 2 and y <= 5 and abs(x) <= 1:
-					# Front varsity chest vest & emblem
 					c = col_jacket_dark
 					if y == 5 or (y == 4 and x == -1) or (y == 3 and x == 0) or (y == 2 and x == 1):
 						c = col_cream
 				elif z == 1 and y >= 2 and y <= 5 and abs(x) <= 1:
-					# Back-of-jacket gold varsity stripe visible over-the-shoulder
 					c = col_jacket_trim if (y == 5 or (x == 0 and y >= 2)) else col_jacket_dark
 				elif abs(x) == 2 and z == 0:
 					c = col_cream if (y == 3 or y == 4) else col_jacket
 				torso_cells.append([x, y, z, c, st, 0])
-	# Raised harness straps frame the jersey number.
 	for side: int in [-2, 2]:
 		for y: int in range(2, 6):
 			torso_cells.append([side, y, -2, col_brass if y == 4 else col_belt, 3 if y == 4 else 15, 0])
-	# Raised varsity collar (y=7)
 	for x: int in range(-1, 2):
 		for z: int in range(-1, 2):
 			if x == 0 and z == 0:
@@ -239,7 +260,6 @@ func _build_skeleton_and_meshes() -> void:
 			torso_cells.append([x, 7, z, col_cream if z == -1 else col_jacket_dark, 15, 0])
 	_add_voxel_limb(_torso, "TorsoMesh", torso_cells, Vector3(0.0, 0.01, 0.0))
 
-	# Pre-built escalating armor pauldron addon meshes (Tiers 0..5, swapped O(1) on upgrade milestones)
 	_armor_tier_meshes.clear()
 	for t: int in range(6):
 		var a_cells: Array = UpgradeTierVisualsScript.build_player_armor_addon_cells(t)
@@ -254,7 +274,16 @@ func _build_skeleton_and_meshes() -> void:
 	_armor_addon_inst.visible = false
 	_torso.add_child(_armor_addon_inst)
 
-	# 3. Sculpted Batting Helmet (curved crown, front brim, left ear-flap, gold crown stripe, glowing visor)
+
+func _build_head_and_visor(pal: Dictionary) -> void:
+	var col_helmet: Color = pal["helmet"]
+	var col_helmet_stripe: Color = pal["helmet_stripe"]
+	var col_skin: Color = pal["skin"]
+	var col_jacket_dark: Color = pal["jacket_dark"]
+	var col_glove: Color = pal["glove"]
+	var col_cream: Color = pal["cream"]
+	var col_brass: Color = pal["brass"]
+
 	_head = Node3D.new()
 	_head.name = "HeadPivot"
 	_head.position = Vector3(0.0, 0.66, 0.0)
@@ -264,7 +293,6 @@ func _build_skeleton_and_meshes() -> void:
 	for y: int in range(0, 5):
 		for x: int in range(-2, 3):
 			for z: int in range(-2, 3):
-				# Round top crown corners so helmet silhouette feels genuinely crafted
 				if y == 4 and (abs(x) == 2 or abs(z) == 2):
 					continue
 				if y == 3 and abs(x) == 2 and abs(z) == 2:
@@ -273,7 +301,6 @@ func _build_skeleton_and_meshes() -> void:
 					continue
 				var is_helmet: bool = (y >= 1) or (z >= 1) or (x == -2 and y == 1 and z >= -1)
 				var c: Color = col_helmet if is_helmet else col_skin
-				var st: int = 15
 				if is_helmet and x == 0 and (y >= 3 or z == 2):
 					c = col_helmet_stripe
 				elif y == 0 and z == 2:
@@ -281,24 +308,20 @@ func _build_skeleton_and_meshes() -> void:
 				elif y == 1 and z < 0:
 					c = col_glove
 				elif x == -2 and y == 0 and z == 0:
-					# Classic batter's protective left ear-flap guard
 					c = col_helmet
 				elif y == 1 and z == 2 and abs(x) <= 1:
 					c = col_cream
-				head_cells.append([x, y, z, c, st, 0])
-	# Ear guards with brass pivots, inset below the crown.
+				head_cells.append([x, y, z, c, 15, 0])
 	for side: int in [-1, 1]:
 		for y: int in range(1, 3):
 			head_cells.append([3 * side, y, 0, col_brass if y == 1 else col_jacket_dark, 3, 0])
 		head_cells.append([3 * side, 1, 1, col_helmet, 15, 0])
-	# Curved front helmet brim (-Z)
 	for x: int in range(-2, 3):
 		head_cells.append([x, 2, -3, col_helmet, 15, 0])
 		if abs(x) <= 1:
 			head_cells.append([x, 2, -4, col_helmet_stripe if x == 0 else col_helmet, 15, 0])
 	_add_voxel_limb(_head, "HelmetMesh", head_cells, Vector3(0.0, 0.02, 0.0))
 
-	# Glowing curved visor slit right beneath the helmet brim
 	var visor_mi := MeshInstance3D.new()
 	visor_mi.name = "HelmetVisor"
 	var visor_box := BoxMesh.new()
@@ -309,7 +332,6 @@ func _build_skeleton_and_meshes() -> void:
 	visor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_head.add_child(visor_mi)
 
-	# Escalating tier helmet crest fin (visible at visual tier >= 2)
 	_helmet_crest_mat = StandardMaterial3D.new()
 	_helmet_crest_mat.albedo_color = UpgradeTierVisualsScript.get_tier_accent(2)
 	_helmet_crest_mat.metallic = 0.65
@@ -328,22 +350,26 @@ func _build_skeleton_and_meshes() -> void:
 	_helmet_crest_inst.visible = false
 	_head.add_child(_helmet_crest_inst)
 
-	# 4. Detailed Glass-Tube Elemental Canister Backpack (brass caps, side pipes, glowing core + 3 bars)
+
+func _build_backpack_and_charge_bars(pal: Dictionary) -> void:
+	var col_brass: Color = pal["brass"]
+	var col_jacket_dark: Color = pal["jacket_dark"]
+	var col_steel: Color = pal["steel"]
+	var col_pipe: Color = pal["pipe"]
+	var col_sole: Color = pal["sole"]
+
 	_pack_pivot = Node3D.new()
 	_pack_pivot.name = "ElementalPack"
 	_pack_pivot.position = Vector3(0.0, 0.34, 0.20)
 	_torso.add_child(_pack_pivot)
 
 	var pack_cells: Array = []
-	# Top & bottom octagonal brass pressure end-caps
 	for y_cap: int in [-3, 3]:
 		for x: int in range(-2, 3):
 			for z: int in range(0, 3):
 				if abs(x) == 2 and z == 2:
 					continue
-				var rim: Color = col_brass if abs(x) < 2 else col_jacket_dark
-				pack_cells.append([x, y_cap, z, rim, 3, 0])
-	# Steel canister cage rails + twin side shoulder conduit pipes
+				pack_cells.append([x, y_cap, z, col_brass if abs(x) < 2 else col_jacket_dark, 3, 0])
 	for y: int in range(-2, 3):
 		pack_cells.append([-2, y, 0, col_steel, 3, 0])
 		pack_cells.append([2, y, 0, col_steel, 3, 0])
@@ -353,13 +379,11 @@ func _build_skeleton_and_meshes() -> void:
 			pack_cells.append([side, y, 2, col_brass if abs(y) == 2 else col_jacket_dark, 3, 0])
 			if abs(y) < 2:
 				pack_cells.append([side + signi(side), y, 1, col_sole if y == 0 else col_pipe, 3, 0])
-	# Twin conduit pipes curving forward over shoulders
 	for s: int in [-2, 2]:
 		pack_cells.append([s, 3, -1, col_pipe, 3, 0])
 		pack_cells.append([s, 2, -1, col_pipe, 3, 0])
 	_add_voxel_limb(_pack_pivot, "PackFrameMesh", pack_cells, Vector3.ZERO)
 
-	# Glowing central glass-voxel elemental core cylinder inside the brass caps
 	var core_mi := MeshInstance3D.new()
 	core_mi.name = "PackElementCore"
 	var core_box := BoxMesh.new()
@@ -370,7 +394,6 @@ func _build_skeleton_and_meshes() -> void:
 	core_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_pack_pivot.add_child(core_mi)
 
-	# 3 recessed horizontal charge-segment indicator bars on the back face
 	var bar_box := BoxMesh.new()
 	bar_box.size = Vector3(SUB_VOXEL * 2.5, SUB_VOXEL * 0.55, SUB_VOXEL * 0.34)
 	for b: int in range(3):
@@ -382,39 +405,35 @@ func _build_skeleton_and_meshes() -> void:
 		bar_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_pack_pivot.add_child(bar_mi)
 
-	# 5. Sculpted Legs & Cleat Boots (knee pads, ankle cuffs, contrast orange cleat soles)
+
+func _build_legs(pal: Dictionary) -> void:
+	var col_pad: Color = pal["pad"]
+	var col_pants: Color = pal["pants"]
+	var col_cream: Color = pal["cream"]
+	var col_boot: Color = pal["boot"]
+	var col_sole: Color = pal["sole"]
+
 	var thigh_cells: Array = []
 	for y: int in range(-4, 1):
 		for x: int in range(0, 2):
 			for z: int in range(0, 2):
-				var c: Color = col_pad if (y == -4 and z == 0) else col_pants
-				thigh_cells.append([x, y, z, c, 15, 0])
+				thigh_cells.append([x, y, z, col_pad if (y == -4 and z == 0) else col_pants, 15, 0])
 
 	var shin_cells: Array = []
 	for y: int in range(-4, 1):
 		for x: int in range(0, 2):
 			for z: int in range(0, 2):
-				var c: Color = col_pants
-				if y == -2:
-					c = col_cream # Ankle cuff
-				elif y == -3:
-					c = col_boot
-				elif y == -4:
-					c = col_sole
+				var c: Color = col_cream if y == -2 else (col_boot if y == -3 else (col_sole if y == -4 else col_pants))
 				shin_cells.append([x, y, z, c, 15, 0])
-	# Wraparound shin protection and reinforced toe boxes.
 	for x: int in range(2):
 		shin_cells.append([x, -1, -1, col_pad, 3, 0])
 		shin_cells.append([x, -3, -2, col_boot, 15, 0])
 		shin_cells.append([x, -3, 2, col_boot, 15, 0])
-	# Sculpted boot toe-cap extending forward (-Z)
-	for x: int in range(0, 2):
 		shin_cells.append([x, -3, -1, col_boot, 15, 0])
 		shin_cells.append([x, -4, -1, col_sole, 15, 0])
 		shin_cells.append([x, -4, -2, col_sole, 15, 0])
 
 	var leg_mesh_off := Vector3(-SUB_VOXEL * 0.5, 0.0, -SUB_VOXEL * 0.5)
-
 	_l_hip = Node3D.new()
 	_l_hip.name = "LeftHipPivot"
 	_l_hip.position = Vector3(-0.15, -0.02, 0.0)
@@ -439,7 +458,15 @@ func _build_skeleton_and_meshes() -> void:
 	_r_hip.add_child(_r_knee)
 	_add_voxel_limb(_r_knee, "RightShinBoot", shin_cells, leg_mesh_off)
 
-	# 6. Articulated Arms (varsity sleeves, wrist wraps, batting gloves)
+
+func _build_arms_and_bat(pal: Dictionary) -> void:
+	var col_jacket: Color = pal["jacket"]
+	var col_jacket_trim: Color = pal["jacket_trim"]
+	var col_cream: Color = pal["cream"]
+	var col_skin: Color = pal["skin"]
+	var col_wrap: Color = pal["wrap"]
+	var col_glove: Color = pal["glove"]
+
 	var upper_arm_cells: Array = []
 	for y: int in range(-3, 1):
 		for x: int in range(0, 2):
@@ -451,15 +478,10 @@ func _build_skeleton_and_meshes() -> void:
 	for y: int in range(-4, 0):
 		for x: int in range(0, 2):
 			for z: int in range(0, 2):
-				var c: Color = col_skin
-				if y == -2:
-					c = col_wrap
-				elif y <= -3:
-					c = col_glove
+				var c: Color = col_wrap if y == -2 else (col_glove if y <= -3 else col_skin)
 				forearm_cells.append([x, y, z, c, 15, 0])
 
 	var arm_off := Vector3(-SUB_VOXEL * 0.5, 0.0, -SUB_VOXEL * 0.5)
-
 	_r_shoulder = Node3D.new()
 	_r_shoulder.name = "RightShoulderPivot"
 	_r_shoulder.position = Vector3(0.34, 0.50, 0.0)
@@ -484,7 +506,6 @@ func _build_skeleton_and_meshes() -> void:
 	_l_shoulder.add_child(_l_elbow)
 	_add_voxel_limb(_l_elbow, "LeftForearm", forearm_cells, arm_off)
 
-	# 7. Pre-built 6-Tier Physical Slugger Bat Meshes (wood -> alloy -> hydraulic maul -> plasma buster -> quantum breaker)
 	_bat_arm_pivot = Node3D.new()
 	_bat_arm_pivot.name = "BatArmPivot"
 	_bat_arm_pivot.position = Vector3(0.28, 0.36, -0.18)
@@ -501,7 +522,6 @@ func _build_skeleton_and_meshes() -> void:
 	_bat_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_bat_arm_pivot.add_child(_bat_mesh_inst)
 
-	# Glowing recessed Sweet-Spot / Elemental Shock-Ring Band (x = 16..18)
 	var band_mi := MeshInstance3D.new()
 	band_mi.name = "BatSweetSpotBand"
 	var band_box := BoxMesh.new()
@@ -512,7 +532,6 @@ func _build_skeleton_and_meshes() -> void:
 	band_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_bat_arm_pivot.add_child(band_mi)
 
-	# Glowing longitudinal elemental barrel inlay strips (shows Fire/Frost/Lightning/Poison clearly)
 	var inlay_box_y := BoxMesh.new()
 	inlay_box_y.size = Vector3(SUB_VOXEL * 8.4, SUB_VOXEL * 3.22, SUB_VOXEL * 0.62)
 	var inlay_y := MeshInstance3D.new()
@@ -538,7 +557,6 @@ func _build_skeleton_and_meshes() -> void:
 	_bat_tip_marker.position = Vector3(SUB_VOXEL * 21.0, 0.0, 0.0)
 	_bat_arm_pivot.add_child(_bat_tip_marker)
 
-	# Bunt translucent guard barrier along barrel
 	_bunt_barrier = MeshInstance3D.new()
 	_bunt_barrier.name = "BuntGuardBarrier"
 	var bunt_box := BoxMesh.new()
@@ -550,7 +568,6 @@ func _build_skeleton_and_meshes() -> void:
 	_bunt_barrier.visible = false
 	_torso.add_child(_bunt_barrier)
 
-	# Stepped-voxel swing smear ribbons (horizontal normal swing + vertical Air-Slam)
 	_smear_horiz = MeshInstance3D.new()
 	_smear_horiz.name = "SwingSmearHoriz"
 	_smear_horiz.mesh = _create_stepped_smear_mesh(0.95, 2.25, deg_to_rad(-25.0), deg_to_rad(145.0), 14)
@@ -569,21 +586,6 @@ func _build_skeleton_and_meshes() -> void:
 	_smear_vert.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_smear_vert.visible = false
 	_torso.add_child(_smear_vert)
-
-	# Rising golden-cyan octagonal power aura ring while holding LMB Cataclysm Charge
-	var ch_torus := TorusMesh.new()
-	ch_torus.inner_radius = 0.72
-	ch_torus.outer_radius = 0.88
-	ch_torus.rings = 8
-	ch_torus.ring_segments = 4
-	_charge_ring = MeshInstance3D.new()
-	_charge_ring.name = "ChargeAuraRing"
-	_charge_ring.mesh = ch_torus
-	_charge_ring.material_override = _charge_ring_mat
-	_charge_ring.position = Vector3(0.0, 0.12, 0.0)
-	_charge_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_charge_ring.visible = false
-	add_child(_charge_ring)
 
 
 func reset_pose(world_pos: Vector3, yaw: float) -> void:
@@ -729,40 +731,45 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 	_lean_pitch = lerpf(_lean_pitch, target_pitch, lean_t)
 	_lean_roll = lerpf(_lean_roll, target_roll, lean_t)
 
-	# Legs & Pelvis animation (Run / Dash / Jump / Idle crouch)
+	_sync_lower_body_pose(p, vis_pos, horiz_speed, move_ratio, dt, debris_vfx)
+	_sync_upper_body_swing(sim, p)
+	_sync_charge_aura()
+
+
+func _sync_lower_body_pose(
+	p: VoxelTypes.PlayerState,
+	vis_pos: Vector3,
+	horiz_speed: float,
+	move_ratio: float,
+	dt: float,
+	debris_vfx: DebrisVfx
+) -> void:
 	var pelvis_y: float = 0.76
 	if p.grounded:
 		if horiz_speed > 0.45:
 			var prev_sin: float = sin(_stride_phase)
 			_stride_phase += horiz_speed * dt * 1.18
 			var cur_sin: float = sin(_stride_phase)
-			# Subtle running footstep dust on stride crossings
 			if debris_vfx != null and ((prev_sin <= 0.0 and cur_sin > 0.0) or (prev_sin >= 0.0 and cur_sin < 0.0)):
 				if horiz_speed > 7.5:
 					_step_dust_side = 1 - _step_dust_side
 					var foot_off := Vector3(-0.15 if _step_dust_side == 0 else 0.15, 0.0, 0.0)
 					debris_vfx.spawn_boot_dust(vis_pos + global_basis * foot_off, Vector3.ZERO, 2, false)
-
 			var stride_amp: float = clampf(move_ratio, 0.25, 1.15) * 0.74
-			var l_ang: float = cur_sin * stride_amp
-			var r_ang: float = -cur_sin * stride_amp
-			_l_hip.rotation = Vector3(l_ang, 0.0, 0.0)
-			_r_hip.rotation = Vector3(r_ang, 0.0, 0.0)
+			_l_hip.rotation = Vector3(cur_sin * stride_amp, 0.0, 0.0)
+			_r_hip.rotation = Vector3(-cur_sin * stride_amp, 0.0, 0.0)
 			_l_knee.rotation = Vector3(maxf(0.0, -cur_sin) * 1.05 + 0.14, 0.0, 0.0)
 			_r_knee.rotation = Vector3(maxf(0.0, cur_sin) * 1.05 + 0.14, 0.0, 0.0)
 			pelvis_y = 0.75 + absf(cur_sin) * 0.085 * minf(move_ratio, 1.0)
 		else:
-			# Athletic ready crouch
 			var breath: float = sin(_time * 3.0) * 0.015
-			var crouch_drop: float = 0.10 if p.bunt_held else 0.03
-			pelvis_y = 0.74 - crouch_drop + breath
+			pelvis_y = 0.74 - (0.10 if p.bunt_held else 0.03) + breath
 			var knee_bend: float = 0.46 if p.bunt_held else 0.24
 			_l_hip.rotation = Vector3(-knee_bend * 0.55, 0.08, -0.06)
 			_r_hip.rotation = Vector3(-knee_bend * 0.55, -0.08, 0.06)
 			_l_knee.rotation = Vector3(knee_bend, 0.0, 0.0)
 			_r_knee.rotation = Vector3(knee_bend, 0.0, 0.0)
 	else:
-		# Airborne knee tuck
 		var tuck: float = clampf(0.55 + p.vel.y * 0.03, 0.28, 0.92)
 		_l_hip.rotation = Vector3(-tuck * 0.75, 0.0, -0.08)
 		_r_hip.rotation = Vector3(-tuck * 0.45, 0.0, 0.08)
@@ -773,7 +780,8 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 	_pelvis.position.y = pelvis_y
 	_pelvis.rotation = Vector3(_lean_pitch * 0.45, 0.0, _lean_roll * 0.5)
 
-	# Upper-body Batting Swing / Air-Slam / Bunt / Idle Choreography
+
+func _sync_upper_body_swing(sim: GameSim, p: VoxelTypes.PlayerState) -> void:
 	var swing_prog: float = clampf(sim.swing_progress, 0.0, 1.0)
 	var torso_yaw_deg: float = -26.0
 	var bat_yaw_deg: float = -78.0
@@ -796,24 +804,15 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 			VoxelTypes.SwingPhase.WINDUP:
 				var e: float = swing_prog * swing_prog
 				torso_yaw_deg = lerpf(-26.0, -52.0, e)
-				if is_air_slam:
-					bat_yaw_deg = lerpf(-78.0, -10.0, e)
-					bat_roll_deg = lerpf(32.0, 115.0, e)
-				else:
-					bat_yaw_deg = lerpf(-78.0, -112.0, e)
-					bat_roll_deg = lerpf(32.0, 48.0, e)
+				bat_yaw_deg = lerpf(-78.0, -10.0 if is_air_slam else -112.0, e)
+				bat_roll_deg = lerpf(32.0, 115.0 if is_air_slam else 48.0, e)
 			VoxelTypes.SwingPhase.ACTIVE:
 				var inv: float = 1.0 - swing_prog
 				var whip: float = 1.0 - inv * inv * inv
 				torso_yaw_deg = lerpf(-52.0, 82.0, whip)
-				if is_air_slam:
-					bat_yaw_deg = lerpf(-10.0, 35.0, whip)
-					bat_roll_deg = lerpf(115.0, -58.0, whip)
-					bat_pitch_deg = lerpf(-12.0, 26.0, whip)
-				else:
-					bat_yaw_deg = lerpf(-112.0, 88.0, whip)
-					bat_roll_deg = lerpf(48.0, -14.0, whip)
-					bat_pitch_deg = lerpf(12.0, -8.0, whip)
+				bat_yaw_deg = lerpf(-10.0 if is_air_slam else -112.0, 35.0 if is_air_slam else 88.0, whip)
+				bat_roll_deg = lerpf(115.0 if is_air_slam else 48.0, -58.0 if is_air_slam else -14.0, whip)
+				bat_pitch_deg = lerpf(-12.0 if is_air_slam else 12.0, 26.0 if is_air_slam else -8.0, whip)
 				smear_alpha = sin(swing_prog * PI) * 0.92
 			VoxelTypes.SwingPhase.RECOVERY:
 				var inv: float = 1.0 - swing_prog
@@ -826,7 +825,6 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 			_:
 				var sway: float = sin(_time * 3.2) * 3.5
 				if _charge_ratio > 0.02:
-					# Deep coiled Cataclysm Charge stance + rising tremor as charge approaches 1.0
 					var cr: float = _charge_ratio
 					var vib: float = sin(_time * 65.0) * 2.8 * cr
 					torso_yaw_deg = lerpf(-26.0, -68.0, cr) + vib
@@ -839,22 +837,13 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 					bat_roll_deg = 32.0 + sway * 0.5
 					bat_pitch_deg = 10.0 + (12.0 if not p.grounded else 0.0)
 
-	# Hitstop impact contact tremor
-	var tremor_x: float = 0.0
-	var tremor_y: float = 0.0
-	if sim.hitstop_timer > 0.0:
-		tremor_x = sin(_time * 185.0) * 0.035
-		tremor_y = cos(_time * 210.0) * 0.035
-
+	var tremor_x: float = sin(_time * 185.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0
+	var tremor_y: float = cos(_time * 210.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0
 	_torso.rotation = Vector3(_lean_pitch * 0.55 + tremor_x, deg_to_rad(torso_yaw_deg), _lean_roll * 0.5 + tremor_y)
 	_bat_arm_pivot.rotation_degrees = Vector3(bat_pitch_deg, bat_yaw_deg, bat_roll_deg)
 
-	# Head tracks crosshair pitch & counter-rotates against torso twist so batter watches the ball!
-	var head_yaw: float = clampf(-deg_to_rad(torso_yaw_deg) * 0.68, -0.85, 0.85)
-	var head_pitch: float = clampf(p.aim_pitch * 0.65, -0.35, 0.50)
-	_head.rotation = Vector3(head_pitch, head_yaw, 0.0)
+	_head.rotation = Vector3(clampf(p.aim_pitch * 0.65, -0.35, 0.50), clampf(-deg_to_rad(torso_yaw_deg) * 0.68, -0.85, 0.85), 0.0)
 
-	# Position shoulders/elbows dynamically for crisp two-handed batting silhouette
 	if p.bunt_held and sim.swing_phase == VoxelTypes.SwingPhase.IDLE:
 		_r_shoulder.rotation_degrees = Vector3(72.0, -18.0, 12.0)
 		_r_elbow.rotation_degrees = Vector3(32.0, 0.0, 0.0)
@@ -867,9 +856,7 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 		_l_shoulder.rotation_degrees = Vector3(lerpf(56.0, 74.0, swing_arm_f), lerpf(42.0, -12.0, swing_arm_f), 22.0)
 		_l_elbow.rotation_degrees = Vector3(lerpf(52.0, 24.0, swing_arm_f), 0.0, 0.0)
 
-	# Update Diegetic Backpack Element Core + Charge Bars + Bat Band + Smear Color
 	_sync_elemental_visuals(sim, p, smear_alpha, is_air_slam)
-	_sync_charge_aura()
 
 
 func _sync_charge_aura() -> void:

@@ -366,3 +366,482 @@ pub fn step_rubble_batch(
 
     res
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT_60HZ: f32 = 1.0 / 60.0;
+    const VOXEL_SIZE: f32 = 0.46875;
+    const APRON_Y: f32 = 0.9375;
+
+    struct RubbleTestWorld {
+        w: usize,
+        h: usize,
+        d: usize,
+        origin: Vector3,
+        court_min: Vector3,
+        court_max: Vector3,
+        materials: Vec<u8>,
+        pile_height: Vec<u8>,
+        pos: Vec<Vector3>,
+        vel: Vec<Vector3>,
+        axis: Vec<Vector3>,
+        angle: Vec<f32>,
+        spin: Vec<f32>,
+        scale: Vec<f32>,
+        color: Vec<Color>,
+        sleep_timer: Vec<f32>,
+        state: Vec<u8>,
+        settled_cell: Vec<i32>,
+        mm_buffer: Vec<f32>,
+        cursor: usize,
+    }
+
+    impl RubbleTestWorld {
+        fn new(capacity: usize) -> Self {
+            let (w, h, d) = (32, 24, 32);
+            let origin = Vector3::new(-7.5, 0.0, -18.0);
+            let court_min = origin;
+            let court_max = Vector3::new(7.5, 16.0, 6.0);
+            let mut materials = vec![0u8; w * h * d];
+            let stride_z = w * h;
+            for z in 0..d {
+                for x in 0..w {
+                    materials[x + stride_z * z] = 1; // y = 0 bedrock
+                }
+            }
+            Self {
+                w,
+                h,
+                d,
+                origin,
+                court_min,
+                court_max,
+                materials,
+                pile_height: vec![0u8; w * d],
+                pos: vec![Vector3::ZERO; capacity],
+                vel: vec![Vector3::ZERO; capacity],
+                axis: vec![Vector3::UP; capacity],
+                angle: vec![0.0; capacity],
+                spin: vec![0.0; capacity],
+                scale: vec![1.0; capacity],
+                color: vec![Color::WHITE; capacity],
+                sleep_timer: vec![0.0; capacity],
+                state: vec![STATE_DEAD; capacity],
+                settled_cell: vec![-1; capacity],
+                mm_buffer: vec![0.0; capacity * 16],
+                cursor: 0,
+            }
+        }
+
+        fn idx(&self, x: usize, y: usize, z: usize) -> usize {
+            x + self.w * y + (self.w * self.h) * z
+        }
+
+        fn cell_center(&self, x: usize, y: usize, z: usize) -> Vector3 {
+            self.origin
+                + Vector3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5) * VOXEL_SIZE
+        }
+
+        fn spawn_slot(
+            &mut self,
+            pos: Vector3,
+            vel: Vector3,
+            axis: Vector3,
+            spin: f32,
+            scale: f32,
+            color: Color,
+        ) -> usize {
+            let cap = self.state.len();
+            let slot = self.cursor % cap;
+            self.cursor = self.cursor.wrapping_add(1);
+            if self.state[slot] == STATE_SLEEPING && self.settled_cell[slot] >= 0 {
+                let c_idx = self.settled_cell[slot] as usize;
+                if let Some(h) = self.pile_height.get_mut(c_idx) {
+                    *h = h.saturating_sub(1);
+                }
+            }
+            self.pos[slot] = pos;
+            self.vel[slot] = vel;
+            self.axis[slot] = axis;
+            self.angle[slot] = 0.0;
+            self.spin[slot] = spin;
+            self.scale[slot] = scale;
+            self.color[slot] = color;
+            self.sleep_timer[slot] = 0.0;
+            self.state[slot] = STATE_ACTIVE;
+            self.settled_cell[slot] = -1;
+            slot
+        }
+
+        fn wake_in_sphere(&mut self, center: Vector3, radius: f32, kick_speed: f32) -> usize {
+            let r_sq = radius * radius;
+            let mut woken = 0usize;
+            for i in 0..self.state.len() {
+                if self.state[i] != STATE_SLEEPING {
+                    continue;
+                }
+                let delta = self.pos[i] - center;
+                if delta.length_squared() > r_sq {
+                    continue;
+                }
+                if self.settled_cell[i] >= 0 {
+                    let c_idx = self.settled_cell[i] as usize;
+                    if let Some(h) = self.pile_height.get_mut(c_idx) {
+                        *h = h.saturating_sub(1);
+                    }
+                    self.settled_cell[i] = -1;
+                }
+                let dir = if delta.length_squared() > 1e-6 {
+                    delta.normalized()
+                } else {
+                    Vector3::UP
+                };
+                self.state[i] = STATE_ACTIVE;
+                self.sleep_timer[i] = 0.0;
+                self.vel[i] = Vector3::new(dir.x * kick_speed, kick_speed * 0.65, dir.z * kick_speed);
+                self.spin[i] = 6.0;
+                woken += 1;
+            }
+            woken
+        }
+
+        fn step(&mut self, dt: f32) -> RubbleStepResult {
+            let count = self.state.len();
+            step_rubble_batch(
+                count,
+                dt,
+                self.w,
+                self.h,
+                self.d,
+                self.origin,
+                VOXEL_SIZE,
+                self.court_min,
+                self.court_max,
+                APRON_Y,
+                &self.materials,
+                &mut self.pile_height,
+                &mut self.pos,
+                &mut self.vel,
+                &self.axis,
+                &mut self.angle,
+                &mut self.spin,
+                &self.scale,
+                &self.color,
+                &mut self.sleep_timer,
+                &mut self.state,
+                &mut self.settled_cell,
+                &mut self.mm_buffer,
+            )
+        }
+    }
+
+    #[test]
+    fn spawn_burst_integrates_gravity_and_packs_multimesh_buffer() {
+        let mut world = RubbleTestWorld::new(24);
+        let center = world.cell_center(16, 12, 16);
+        let shard_col = Color::from_rgba(0.75, 0.35, 0.2, 1.0);
+
+        for i in 0..24 {
+            let ang = (i as f32) * (std::f32::consts::TAU / 24.0);
+            let vel = Vector3::new(ang.cos() * 4.0, 2.5, ang.sin() * 4.0);
+            let axis = Vector3::new(1.0, 0.5, -0.25);
+            world.spawn_slot(center, vel, axis, 5.0, 0.9, shard_col);
+        }
+
+        let start_y = world.pos[0].y;
+        let start_vy = world.vel[0].y;
+        let res = world.step(DT_60HZ);
+
+        assert_eq!(res.active_count, 24);
+        assert_eq!(res.sleeping_count, 0);
+
+        let expected_vy = start_vy - GRAVITY * DT_60HZ;
+        let expected_y = start_y + expected_vy * DT_60HZ;
+        assert!((world.vel[0].y - expected_vy).abs() < 1e-4);
+        assert!((world.pos[0].y - expected_y).abs() < 1e-4);
+
+        for i in 0..24 {
+            let base = i * 16;
+            for f in &world.mm_buffer[base..base + 16] {
+                assert!(f.is_finite(), "mm_buffer contains non-finite float at slot {i}");
+            }
+            assert!((world.mm_buffer[base + 3] - world.pos[i].x).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 7] - world.pos[i].y).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 11] - world.pos[i].z).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 12] - shard_col.r).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 13] - shard_col.g).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 14] - shard_col.b).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 15] - shard_col.a).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn voxel_grid_wall_and_ground_collision_damps_velocity_and_caps_bounces() {
+        let mut world = RubbleTestWorld::new(24);
+        // Solid masonry wall along X = 18, Y = 1..10, Z = 10..22.
+        for z in 10..22 {
+            for y in 1..10 {
+                let idx = world.idx(18, y, z);
+                world.materials[idx] = 2;
+            }
+        }
+        // Solid voxel shelf at (10, 4, 16).
+        let shelf_idx = world.idx(10, 4, 16);
+        world.materials[shelf_idx] = 2;
+
+        // Slot 0: fire +X directly into the voxel wall at x = 18.
+        let wall_start = world.cell_center(17, 5, 16);
+        let init_spin = 8.0f32;
+        world.spawn_slot(
+            wall_start,
+            Vector3::new(14.0, 0.0, 3.0),
+            Vector3::UP,
+            init_spin,
+            1.0,
+            Color::WHITE,
+        );
+
+        // Slot 1: drop downward onto the solid voxel shelf at (10, 4, 16).
+        let shelf_drop = world.cell_center(10, 5, 16);
+        world.spawn_slot(
+            shelf_drop,
+            Vector3::new(4.0, -12.0, -2.0),
+            Vector3::UP,
+            6.0,
+            1.0,
+            Color::WHITE,
+        );
+
+        // Slots 2..22: 20 high-speed shards slamming the apron floor (p.z > grid_max_z = -3.0)
+        // to verify bounce audio sample cap <= 12.
+        for k in 0..20 {
+            world.spawn_slot(
+                Vector3::new(-4.0 + k as f32 * 0.4, APRON_Y + 0.25, 1.0),
+                Vector3::new(0.0, -14.0, 0.0),
+                Vector3::UP,
+                4.0,
+                1.0,
+                Color::WHITE,
+            );
+        }
+
+        let res = world.step(DT_60HZ);
+
+        // Slot 0 reflected -X with RESTITUTION and damped spin & tangential Z velocity.
+        assert!(world.vel[0].x < 0.0, "shard must bounce off +X voxel wall");
+        assert!(
+            (world.vel[0].x - (-14.0 * RESTITUTION)).abs() < 1e-3,
+            "expected damped rebound {}, got {}",
+            -14.0 * RESTITUTION,
+            world.vel[0].x
+        );
+        assert!((world.vel[0].z - 3.0 * 0.85).abs() < 1e-3);
+        assert!((world.spin[0] - init_spin * SPIN_DAMPING).abs() < 1e-3);
+
+        // Slot 1 bounced upward off the voxel shelf with FLOOR_FRICTION on X/Z.
+        assert!(world.vel[1].y > 0.0, "shard must rebound off solid voxel top");
+        assert!((world.vel[1].x - 4.0 * FLOOR_FRICTION).abs() < 1e-3);
+        assert!((world.vel[1].z - (-2.0 * FLOOR_FRICTION)).abs() < 1e-3);
+
+        // Apron shards stayed >= apron_ground_y + r and bounce samples capped at <= 12.
+        assert!(world.pos[2].y >= APRON_Y + 0.05);
+        assert!(
+            res.bounces.len() <= 12 && !res.bounces.is_empty(),
+            "bounce sample list must be non-empty and capped at 12 (got {})",
+            res.bounces.len()
+        );
+    }
+
+    #[test]
+    fn shards_settle_into_sleep_and_cap_crater_pile_height() {
+        let mut world = RubbleTestWorld::new(10);
+        let drop_pos = world.cell_center(12, 2, 12);
+        for _ in 0..10 {
+            world.spawn_slot(drop_pos, Vector3::new(0.0, -0.5, 0.0), Vector3::UP, 1.0, 1.0, Color::WHITE);
+        }
+
+        let mut last = RubbleStepResult::default();
+        for _ in 0..90 {
+            last = world.step(DT_60HZ);
+            if last.sleeping_count == 10 {
+                break;
+            }
+        }
+
+        assert_eq!(last.sleeping_count, 10, "all 10 shards must settle to sleep");
+        assert_eq!(last.active_count, 0);
+        let col_idx = 12 + world.w * 12;
+        assert_eq!(
+            world.pile_height[col_idx], MAX_PILE_PER_CELL,
+            "pile height must clamp at MAX_PILE_PER_CELL ({MAX_PILE_PER_CELL})"
+        );
+        for i in 0..10 {
+            assert_eq!(world.state[i], STATE_SLEEPING);
+            assert_eq!(world.vel[i], Vector3::ZERO);
+            assert_eq!(world.spin[i], 0.0);
+            assert_eq!(world.settled_cell[i], col_idx as i32);
+            // Flat yaw basis puts (0, scale, 0) in row 1.
+            let base = i * 16;
+            assert!((world.mm_buffer[base + 4]).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 5] - 1.0).abs() < 1e-5);
+            assert!((world.mm_buffer[base + 6]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn wake_in_sphere_reactivates_sleeping_shards_over_carved_cavity() {
+        let mut world = RubbleTestWorld::new(4);
+        // Build a 3x3 shelf at y = 5 around (16, 5, 16) and a separate control shelf at (4, 5, 4).
+        for dz in 15..=17 {
+            for dx in 15..=17 {
+                let i = world.idx(dx, 5, dz);
+                world.materials[i] = 2;
+            }
+        }
+        let ctrl_idx = world.idx(4, 5, 4);
+        world.materials[ctrl_idx] = 2;
+
+        // Spawn 2 shards on the main shelf and 1 control shard far away.
+        let shelf_top = world.cell_center(16, 6, 16);
+        let ctrl_top = world.cell_center(4, 6, 4);
+        world.spawn_slot(shelf_top, Vector3::new(0.0, -0.2, 0.0), Vector3::UP, 0.5, 1.0, Color::WHITE);
+        world.spawn_slot(shelf_top, Vector3::new(0.0, -0.2, 0.0), Vector3::UP, 0.5, 1.0, Color::WHITE);
+        world.spawn_slot(ctrl_top, Vector3::new(0.0, -0.2, 0.0), Vector3::UP, 0.5, 1.0, Color::WHITE);
+
+        for _ in 0..90 {
+            let res = world.step(DT_60HZ);
+            if res.sleeping_count == 3 {
+                break;
+            }
+        }
+        assert_eq!(world.state[0], STATE_SLEEPING);
+        assert_eq!(world.state[1], STATE_SLEEPING);
+        assert_eq!(world.state[2], STATE_SLEEPING);
+        let settled_y_on_shelf = world.pos[0].y;
+
+        // Carve away the main shelf and wake sleeping shards in a 2.5u sphere.
+        for dz in 15..=17 {
+            for dx in 15..=17 {
+                let i = world.idx(dx, 5, dz);
+                world.materials[i] = 0;
+            }
+        }
+        let woken = world.wake_in_sphere(world.cell_center(16, 5, 16), 2.5, 1.5);
+        assert_eq!(woken, 2, "only the 2 shards inside wake sphere should reactivate");
+        assert_eq!(world.state[0], STATE_ACTIVE);
+        assert_eq!(world.state[1], STATE_ACTIVE);
+        assert_eq!(world.state[2], STATE_SLEEPING, "distant shard must stay asleep");
+
+        // Step until the woken shards fall through the cavity and re-settle on bedrock below.
+        for _ in 0..120 {
+            let _ = world.step(DT_60HZ);
+        }
+        assert!(
+            world.pos[0].y < settled_y_on_shelf - 1.5,
+            "woken shard must drop onto lower floor (was {settled_y_on_shelf}, now {})",
+            world.pos[0].y
+        );
+        assert_eq!(world.state[2], STATE_SLEEPING);
+    }
+
+    #[test]
+    fn ring_buffer_overwrite_cap_maintains_bounded_pool_without_oob() {
+        const CAP: usize = 16;
+        let mut world = RubbleTestWorld::new(CAP);
+        let center = world.cell_center(16, 3, 16);
+
+        for wave in 0..5 {
+            for k in 0..8 {
+                let vx = ((k as f32) - 3.5) * 1.2;
+                let vz = ((wave as f32) - 2.0) * 1.1;
+                world.spawn_slot(center, Vector3::new(vx, 3.0, vz), Vector3::UP, 4.0, 0.85, Color::WHITE);
+            }
+            for _ in 0..20 {
+                let res = world.step(DT_60HZ);
+                assert!(
+                    res.active_count + res.sleeping_count <= CAP,
+                    "pool exceeded ring-buffer cap {CAP}: active={}, sleeping={}",
+                    res.active_count,
+                    res.sleeping_count
+                );
+            }
+        }
+
+        assert!(world.pile_height.iter().all(|&h| h <= MAX_PILE_PER_CELL));
+        assert!(world.mm_buffer.iter().all(|f| f.is_finite()));
+    }
+
+    #[test]
+    fn edge_cases_zero_axis_out_of_bounds_and_short_slices_produce_zero_nan() {
+        let mut world = RubbleTestWorld::new(4);
+
+        // Zero-length spin axis + out-of-bounds starting position + zero/huge scale + unknown state.
+        world.spawn_slot(
+            Vector3::new(-500.0, 500.0, -500.0),
+            Vector3::new(-40.0, 20.0, -40.0),
+            Vector3::ZERO,
+            10.0,
+            0.0,
+            Color::WHITE,
+        );
+        world.spawn_slot(
+            Vector3::new(500.0, -100.0, 500.0),
+            Vector3::new(40.0, -20.0, 40.0),
+            Vector3::ZERO,
+            -10.0,
+            999.0,
+            Color::WHITE,
+        );
+        world.state[2] = 99; // invalid state byte must be ignored safely
+
+        // Zero / negative dt and tiny voxel_size early-exit cleanly.
+        let r0 = world.step(0.0);
+        assert_eq!(r0.active_count, 0);
+        let r_neg = world.step(-0.05);
+        assert_eq!(r_neg.active_count, 0);
+
+        // Normal step clamps out-of-bounds positions into court and produces zero NaN/Inf.
+        let r_ok = world.step(DT_60HZ);
+        assert_eq!(r_ok.active_count, 2);
+        for i in 0..2 {
+            assert!(world.pos[i].x.is_finite() && world.pos[i].y.is_finite() && world.pos[i].z.is_finite());
+            assert!(world.vel[i].x.is_finite() && world.vel[i].y.is_finite() && world.vel[i].z.is_finite());
+            assert!(world.pos[i].x >= world.court_min.x && world.pos[i].x <= world.court_max.x);
+            assert!(world.pos[i].z >= world.court_min.z && world.pos[i].z <= world.court_max.z);
+        }
+        assert!(world.mm_buffer.iter().all(|f| f.is_finite()));
+
+        // Short mm_buffer (only room for 1 instance) and empty pile_height must never panic.
+        let mut short_mm = vec![0.0f32; 16];
+        let mut empty_pile: Vec<u8> = Vec::new();
+        let r_short = step_rubble_batch(
+            4,
+            DT_60HZ,
+            world.w,
+            world.h,
+            world.d,
+            world.origin,
+            VOXEL_SIZE,
+            world.court_min,
+            world.court_max,
+            APRON_Y,
+            &world.materials,
+            &mut empty_pile,
+            &mut world.pos,
+            &mut world.vel,
+            &world.axis,
+            &mut world.angle,
+            &mut world.spin,
+            &world.scale,
+            &world.color,
+            &mut world.sleep_timer,
+            &mut world.state,
+            &mut world.settled_cell,
+            &mut short_mm,
+        );
+        assert_eq!(r_short.active_count, 1);
+        assert!(short_mm.iter().all(|f| f.is_finite()));
+    }
+}

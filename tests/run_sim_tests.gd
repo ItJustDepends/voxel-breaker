@@ -14,7 +14,7 @@ extends SceneTree
 ##   Split-Gates + >50 Overcharge, spatial crater & 80ms collapse coalescing
 ## - WorkerSim (10 crew + PLAYER_RESERVED + dive-save), Charge Swings, Bunt 0.65x, Golden Piñata, Zero Game Over
 ## - Anti-tunneling (120 vox/s + forecourt-outside-grid fat-ray DDA), ghost-edge, crater step-up + airborne no-snap
-## - Elements + 3 Reactions, Tactical Bricks, Monumental Incremental Stages 0..8 + Legacy 0..4 + .vox
+## - Elements + 3 Reactions, Tactical Bricks, Monumental Incremental Stages 0..8 + .vox
 ## - 50-Ball Storm Peak Benchmark on Tier 3 Megaplot (96x64x128, 192 Chunks)
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
@@ -71,6 +71,7 @@ func _init() -> void:
 	_test_high_impact_teardown_destruction_suite()
 	_test_milestone4_core_analytics_preview_records_and_tiers()
 	_test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray()
+	_test_p1_5_rust_vs_gdscript_parity()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -723,7 +724,7 @@ func _test_workers_charge_swing_bunt_pinata_and_zero_gameover() -> void:
 
 
 # ==============================================================================
-# 8. Monumental Incremental Stages 0..8, Plot Tier Non-Bypass, Legacy 0..4 & .vox
+# 8. Monumental Incremental Stages 0..8, Plot Tier Non-Bypass & .vox
 # ==============================================================================
 func _test_incremental_stages_plot_tier_gate_and_vox_importer() -> void:
 	var grid := VoxelGrid.new()
@@ -773,12 +774,13 @@ func _test_incremental_stages_plot_tier_gate_and_vox_importer() -> void:
 		sim.step(DT)
 	_assert(sim.stage_number == start_stage_num, "Farm Current Tier rebuilds same stage without forced jump")
 
-	# Legacy 5 Stages backward compatibility
+	# Incremental Stages 0..4 rapid rebuild check via StageBuilder.build_incremental_stage()
 	grid.set_plot_tier(2)
-	for s: int in range(StageBuilder.get_stage_count()):
-		var title: String = StageBuilder.build_stage(s, grid)
+	for s: int in range(5):
+		var meta_inc: VoxelTypes.StageMetadata = StageBuilder.build_incremental_stage(s, 2, 1, grid)
+		var title: String = meta_inc.name if meta_inc != null else ""
 		_assert(not title.is_empty() and grid.total_cores >= 4 and grid.solid_count > 10000,
-			"Legacy Stage %d (%s): valid (%d voxels, %d cores)" % [s, title, grid.solid_count, grid.total_cores])
+			"Incremental Stage %d (%s): valid (%d voxels, %d cores)" % [s, title, grid.solid_count, grid.total_cores])
 
 	# MagicaVoxel .vox binary round-trip
 	var vox_list: Array[Vector4i] = [
@@ -906,7 +908,7 @@ func _test_3d_batting_ballistic_returns_and_1hop_rule() -> void:
 	_assert(saw_double_bounce and not b.active, "1-Hop Tennis Rule: 2nd forecourt bounce emits double_bounce miss")
 
 	var sim := GameSim.new()
-	sim.load_stage(0)
+	sim.load_incremental_stage(0, 0, 1, false)
 	sim.launch_serve()
 	_assert(sim.time_to_impact < 0.0 and sim.return_arc_points.is_empty(), "Return-only telegraph: inactive on outbound serve")
 
@@ -945,7 +947,7 @@ func _test_3d_batting_ballistic_returns_and_1hop_rule() -> void:
 # ==============================================================================
 func _test_live_tempo_presets_abc() -> void:
 	var sim := GameSim.new()
-	sim.load_stage(0)
+	sim.load_incremental_stage(0, 0, 1, false)
 	sim.launch_serve()
 	_assert(sim.tempo_preset == VoxelTypes.TempoPreset.BALANCED and sim.tempo.code == "B", "Tempo defaults to Preset B")
 
@@ -1156,11 +1158,12 @@ func _test_tactical_bricks_multiball_turret_and_parry() -> void:
 	_assert(not grid.is_solid(34, 6, 40), "Breaking LOCK_NODE unlocks & shatters VAULT_GATE")
 
 	var sim := GameSim.new()
-	sim.load_stage(0)
+	sim.load_incremental_stage(0, 0, 1, false)
 	sim.launch_serve()
 	sim.grid.clear()
 	sim.grid.fill_box(0, 0, 0, sim.grid.width - 1, 0, sim.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
-	sim.grid.set_voxel(10, 1, 20, VoxelPalettes.MAT_BRICK_RED)
+	sim.grid.set_voxel(10, 1, 20, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim.load_incremental_stage(0, 2, 1, false); sim.launch_serve(); sim.grid.clear(); sim.grid.fill_box(0, 0, 0, sim.grid.width - 1, 0, sim.grid.depth - 1, VoxelPalettes.MAT_BEDROCK); sim.grid.set_voxel(10, 1, 20, VoxelPalettes.MAT_CORE_MAGENTA)
 	sim.grid.set_voxel(sim.grid.width / 2, 8, 50, VoxelPalettes.MAT_TURRET)
 	var saw_tfire: bool = false
 	for _i: int in range(360):
@@ -2248,4 +2251,186 @@ func _test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray() -> void:
 		and xr_hash_before == xr_hash_after,
 		"F4 Rust Structural X-Ray: %d pillar cells, %d keystone hotspots, 0 grid mutation"
 		% [p_cells.size(), h_cells.size()]
+	)
+
+
+# ==============================================================================
+# 22. P1-5: Rust VoxelKernel vs GDScript Fallback Parity Suite
+# ==============================================================================
+func _test_p1_5_rust_vs_gdscript_parity() -> void:
+	print("--- P1-5 Rust VoxelKernel vs GDScript Fallback Parity ---")
+	var saved_kernel: Object = VoxelGrid._shared_kernel
+	var saved_checked: bool = VoxelGrid._kernel_checked
+
+	# Ensure Rust kernel is initialized before benchmarking parity
+	var probe_grid := VoxelGrid.new()
+	var rust_kernel: Object = probe_grid.get_kernel()
+	_assert(rust_kernel != null, "P1-5 Parity: Native Rust VoxelKernel available for dual-path comparison")
+	if rust_kernel == null:
+		return
+
+	var tempo := VoxelTypes.TempoConfig.for_preset(VoxelTypes.TempoPreset.BALANCED)
+	var player_pos: Vector3 = BalanceConfigScript.PLAYER_SPAWN_POS
+	var empty_gates: Array[VoxelTypes.SplitGateState] = []
+
+	# 1) Wall bounce parity (Rust step_balls_batch vs GDScript fallback)
+	var gw_r := VoxelGrid.new()
+	gw_r.set_plot_tier(0)
+	gw_r.clear()
+	var gw_g := VoxelGrid.new()
+	gw_g.set_plot_tier(0)
+	gw_g.clear()
+
+	var bw_r := VoxelTypes.BallState.new()
+	bw_r.active = true
+	bw_r.pos = Vector3(gw_r.court_min.x + 0.65, 4.5, -14.0)
+	bw_r.prev_pos = bw_r.pos
+	bw_r.speed = 24.0
+	bw_r.vel = Vector3(-18.0, 1.0, -15.8).normalized() * 24.0
+	bw_r.return_gravity = tempo.return_gravity
+
+	var bw_g := VoxelTypes.BallState.new()
+	bw_g.active = true
+	bw_g.pos = bw_r.pos
+	bw_g.prev_pos = bw_r.prev_pos
+	bw_g.speed = bw_r.speed
+	bw_g.vel = bw_r.vel
+	bw_g.return_gravity = bw_r.return_gravity
+
+	var wall_hits_r: int = 0
+	for _t: int in range(8):
+		for ev: Dictionary in SweptPhysics.step_balls([bw_r], gw_r, DT, player_pos, tempo, empty_gates):
+			if str(ev.get("type", "")) == "wall_bounce":
+				wall_hits_r += 1
+
+	VoxelGrid._shared_kernel = null
+	VoxelGrid._kernel_checked = true
+	var wall_hits_g: int = 0
+	for _t: int in range(8):
+		for ev: Dictionary in SweptPhysics.step_balls([bw_g], gw_g, DT, player_pos, tempo, empty_gates):
+			if str(ev.get("type", "")) == "wall_bounce":
+				wall_hits_g += 1
+	VoxelGrid._shared_kernel = saved_kernel if saved_kernel != null else rust_kernel
+	VoxelGrid._kernel_checked = true
+
+	var wall_pos_err: float = bw_r.pos.distance_to(bw_g.pos)
+	var wall_vel_err: float = bw_r.vel.distance_to(bw_g.vel)
+	_assert(
+		wall_hits_r == 1
+		and wall_hits_g == 1
+		and bw_r.vel.x > 0.0
+		and bw_g.vel.x > 0.0
+		and wall_pos_err < 0.05
+		and wall_vel_err < 0.10,
+		"P1-5 Parity (Wall Bounce): Rust vs GDScript match (hits=%d/%d, pos_err=%.4f, vel_err=%.4f)"
+		% [wall_hits_r, wall_hits_g, wall_pos_err, wall_vel_err]
+	)
+
+	# 2) Voxel wall impact, bounce & destruction parity (Rust vs GDScript fallback)
+	var gv_r := VoxelGrid.new()
+	gv_r.set_plot_tier(0)
+	gv_r.clear()
+	gv_r.fill_box(0, 0, 0, gv_r.width - 1, 0, gv_r.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	gv_r.fill_box(24, 1, 36, 40, 12, 38, VoxelPalettes.MAT_BRICK_RED)
+
+	var gv_g := VoxelGrid.new()
+	gv_g.set_plot_tier(0)
+	gv_g.clear()
+	gv_g.fill_box(0, 0, 0, gv_g.width - 1, 0, gv_g.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	gv_g.fill_box(24, 1, 36, 40, 12, 38, VoxelPalettes.MAT_BRICK_RED)
+
+	var target_w: Vector3 = gv_r.cell_to_world_center(Vector3i(32, 6, 38))
+	var bv_r := VoxelTypes.BallState.new()
+	bv_r.active = true
+	bv_r.pos = target_w + Vector3(0.0, 0.0, 2.5)
+	bv_r.prev_pos = bv_r.pos
+	bv_r.speed = 24.0
+	bv_r.vel = Vector3(0.0, 0.0, -24.0)
+	bv_r.return_gravity = tempo.return_gravity
+
+	var bv_g := VoxelTypes.BallState.new()
+	bv_g.active = true
+	bv_g.pos = bv_r.pos
+	bv_g.prev_pos = bv_r.prev_pos
+	bv_g.speed = bv_r.speed
+	bv_g.vel = bv_r.vel
+	bv_g.return_gravity = bv_r.return_gravity
+
+	var vox_breaks_r: int = 0
+	var vox_cell_r := Vector3i(-1, -1, -1)
+	for _t: int in range(24):
+		for ev: Dictionary in SweptPhysics.step_balls([bv_r], gv_r, DT, player_pos, tempo, empty_gates):
+			if str(ev.get("type", "")) == "brick_break":
+				vox_breaks_r += 1
+				if vox_cell_r.x < 0:
+					vox_cell_r = ev.get("cell", Vector3i(-1, -1, -1))
+
+	VoxelGrid._shared_kernel = null
+	VoxelGrid._kernel_checked = true
+	var vox_breaks_g: int = 0
+	var vox_cell_g := Vector3i(-1, -1, -1)
+	for _t: int in range(24):
+		for ev: Dictionary in SweptPhysics.step_balls([bv_g], gv_g, DT, player_pos, tempo, empty_gates):
+			if str(ev.get("type", "")) == "brick_break":
+				vox_breaks_g += 1
+				if vox_cell_g.x < 0:
+					vox_cell_g = ev.get("cell", Vector3i(-1, -1, -1))
+	VoxelGrid._shared_kernel = saved_kernel if saved_kernel != null else rust_kernel
+	VoxelGrid._kernel_checked = true
+
+	var vox_pos_err: float = bv_r.pos.distance_to(bv_g.pos)
+	var vox_rem_diff: int = absi(gv_r.remaining_destructible - gv_g.remaining_destructible)
+	_assert(
+		vox_breaks_r >= 1
+		and vox_breaks_g >= 1
+		and vox_cell_r == vox_cell_g
+		and bv_r.vel.z > 0.0
+		and bv_g.vel.z > 0.0
+		and vox_pos_err < 0.25
+		and vox_rem_diff <= 2,
+		"P1-5 Parity (Voxel Hit & Bounce): Rust vs GDScript hit cell=%s/%s, rem=%d/%d, pos_err=%.4f"
+		% [str(vox_cell_r), str(vox_cell_g), gv_r.remaining_destructible, gv_g.remaining_destructible, vox_pos_err]
+	)
+
+	# 3) Crater carving parity (Rust VoxelKernel.carve_crater vs GDScript _carve_crater_gdscript)
+	var gc_r := VoxelGrid.new()
+	gc_r.set_plot_tier(0)
+	gc_r.clear()
+	gc_r.fill_box(0, 0, 0, gc_r.width - 1, 0, gc_r.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	gc_r.fill_box(22, 1, 30, 42, 14, 46, VoxelPalettes.MAT_TIMBER_OAK)
+	gc_r.fill_box(26, 4, 34, 38, 10, 42, VoxelPalettes.MAT_STONE_MASONRY)
+
+	var gc_g := VoxelGrid.new()
+	gc_g.set_plot_tier(0)
+	gc_g.clear()
+	gc_g.fill_box(0, 0, 0, gc_g.width - 1, 0, gc_g.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	gc_g.fill_box(22, 1, 30, 42, 14, 46, VoxelPalettes.MAT_TIMBER_OAK)
+	gc_g.fill_box(26, 4, 34, 38, 10, 42, VoxelPalettes.MAT_STONE_MASONRY)
+
+	var crater_w: Vector3 = gc_r.cell_to_world_center(Vector3i(32, 7, 38))
+	var cres_r: Dictionary = gc_r.carve_crater(crater_w, 4.0, 26.0, VoxelTypes.Element.FIRE, 4242)
+
+	VoxelGrid._shared_kernel = null
+	VoxelGrid._kernel_checked = true
+	var cres_g: Dictionary = gc_g.carve_crater(crater_w, 4.0, 26.0, VoxelTypes.Element.FIRE, 4242)
+	VoxelGrid._shared_kernel = saved_kernel if saved_kernel != null else rust_kernel
+	VoxelGrid._kernel_checked = saved_checked if saved_kernel != null else true
+
+	var d_r: int = int(cres_r.get("destroyed_count", 0))
+	var d_g: int = int(cres_g.get("destroyed_count", 0))
+	var s_r: int = int(cres_r.get("soot_count", 0))
+	var s_g: int = int(cres_g.get("soot_count", 0))
+	var diff_pct: float = float(absi(d_r - d_g)) / float(maxi(1, maxi(d_r, d_g)))
+	_assert(
+		d_r > 50
+		and d_g > 50
+		and diff_pct <= 0.15
+		and not gc_r.is_solid(32, 7, 38)
+		and not gc_g.is_solid(32, 7, 38)
+		and s_r > 0
+		and s_g > 0
+		and gc_r.get_mat(32, 0, 38) == VoxelPalettes.MAT_BEDROCK
+		and gc_g.get_mat(32, 0, 38) == VoxelPalettes.MAT_BEDROCK,
+		"P1-5 Parity (Crater Carve): Rust destroyed=%d (soot=%d) vs GDScript destroyed=%d (soot=%d), delta=%.2f%%"
+		% [d_r, s_r, d_g, s_g, diff_pct * 100.0]
 	)

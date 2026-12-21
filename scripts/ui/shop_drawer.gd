@@ -260,7 +260,12 @@ func refresh(econ: EconomyStateScript) -> void:
 	for t: String in EconomyCatalogScript.TABS:
 		tab_has_afford[t] = false
 
-	# Update every pre-built card in place
+	_refresh_cards(econ, tab_has_afford)
+	_refresh_ascension_preview(econ, tab_has_afford)
+	_refresh_tab_buttons(econ, ess_on, tab_has_afford)
+
+
+func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> void:
 	for entry: Dictionary in EconomyCatalogScript.get_all_entries():
 		var id: String = str(entry["id"])
 		if not _cards.has(id):
@@ -332,41 +337,44 @@ func refresh(econ: EconomyStateScript) -> void:
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
 			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
 
-	# Ascension preview card (active when ASCEND tab is shown)
+
+func _refresh_ascension_preview(econ: EconomyStateScript, tab_has_afford: Dictionary) -> void:
 	var pending: int = econ.calc_pending_permits()
 	if pending > 0:
 		tab_has_afford["ASCEND"] = true
-	if _active_tab == "ASCEND":
-		var div_lv: int = econ.get_level("asc_permit_dividends")
-		var div_mult: float = 1.0 + 0.25 * float(div_lv)
-		var next_target_total: int = econ.total_permits_earned + pending + 1
-		var next_threshold: float = maxf(
-			EconomyStateScript.PERMIT_DIVISOR,
-			pow(float(next_target_total) / div_mult, 3.0) * EconomyStateScript.PERMIT_DIVISOR
-		)
-		var basis: float = maxf(econ.lifetime_scrap, econ.run_scrap)
-		var remaining: float = maxf(0.0, next_threshold - basis)
-		_asc_status_lbl.text = "LIFETIME: %s / %s NEXT PERMIT   ·   ASCENSIONS: %d" % [
-			BigNumScript.fmt(basis), BigNumScript.fmt(next_threshold), econ.total_ascensions
+	if _active_tab != "ASCEND":
+		return
+	var div_lv: int = econ.get_level("asc_permit_dividends")
+	var div_mult: float = 1.0 + 0.25 * float(div_lv)
+	var next_target_total: int = econ.total_permits_earned + pending + 1
+	var next_threshold: float = maxf(
+		EconomyStateScript.PERMIT_DIVISOR,
+		pow(float(next_target_total) / div_mult, 3.0) * EconomyStateScript.PERMIT_DIVISOR
+	)
+	var basis: float = maxf(econ.lifetime_scrap, econ.run_scrap)
+	var remaining: float = maxf(0.0, next_threshold - basis)
+	_asc_status_lbl.text = "LIFETIME: %s / %s NEXT PERMIT   ·   ASCENSIONS: %d" % [
+		BigNumScript.fmt(basis), BigNumScript.fmt(next_threshold), econ.total_ascensions
+	]
+	var cur_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned) - 1.0) * 100.0))
+	var next_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned + pending) - 1.0) * 100.0))
+	_asc_bonus_lbl.text = "PERMANENT PERMIT BONUS: +%d%% -> +%d%% GLOBAL SCRAP" % [cur_bonus_pct, next_bonus_pct]
+	if pending > 0:
+		_asc_btn.text = "ASCEND FOR +%d PERMIT%s! (NEXT AT %s)" % [
+			pending, "S" if pending > 1 else "", BigNumScript.fmt(next_threshold)
 		]
-		var cur_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned) - 1.0) * 100.0))
-		var next_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned + pending) - 1.0) * 100.0))
-		_asc_bonus_lbl.text = "PERMANENT PERMIT BONUS: +%d%% -> +%d%% GLOBAL SCRAP" % [cur_bonus_pct, next_bonus_pct]
-		if pending > 0:
-			_asc_btn.text = "ASCEND FOR +%d PERMIT%s! (NEXT AT %s)" % [
-				pending, "S" if pending > 1 else "", BigNumScript.fmt(next_threshold)
-			]
-			_asc_btn.disabled = false
-			_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
-		else:
-			_asc_btn.text = "NEED %s MORE SCRAP (NEXT PERMIT AT %s)" % [
-				BigNumScript.fmt(remaining), BigNumScript.fmt(next_threshold)
-			]
-			_asc_btn.disabled = true
-			_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_no)
-			_asc_btn.add_theme_stylebox_override("disabled", _sb_asc_btn_no)
+		_asc_btn.disabled = false
+		_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
+	else:
+		_asc_btn.text = "NEED %s MORE SCRAP (NEXT PERMIT AT %s)" % [
+			BigNumScript.fmt(remaining), BigNumScript.fmt(next_threshold)
+		]
+		_asc_btn.disabled = true
+		_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_no)
+		_asc_btn.add_theme_stylebox_override("disabled", _sb_asc_btn_no)
 
-	# Update 6 tab buttons (active vs affordable vs locked vs default)
+
+func _refresh_tab_buttons(econ: EconomyStateScript, ess_on: bool, tab_has_afford: Dictionary) -> void:
 	for t: String in EconomyCatalogScript.TABS:
 		var tb: Button = _tab_btns[t]
 		var lbl_txt: String = str(EconomyCatalogScript.TAB_LABELS.get(t, t))
@@ -682,18 +690,33 @@ func _build_ui() -> void:
 	main_v.add_theme_constant_override("separation", 7)
 	_panel.add_child(main_v)
 
-	# --- HEADER ROW ---
+	_build_header_and_currencies(main_v)
+	_build_controls_and_tabs(main_v)
+	_build_scroll_catalog(main_v)
+
+	for child: Node in _panel.find_children("*", "Button", true, false):
+		var btn := child as Button
+		Club.dress(btn, false, true)
+		btn.add_theme_font_size_override("font_size", 14)
+		if not btn.has_theme_stylebox_override("hover"):
+			btn.add_theme_stylebox_override("hover", Club.box(Club.PANEL, Club.GOLD, 6, 4, 2))
+
+	_select_buy_mode(EconomyStateScript.BUY_MODE_ONE)
+	_select_tab("CREW")
+	_build_preview_tooltip()
+	_build_ascension_confirm_modal()
+
+
+func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	var hdr_row := HBoxContainer.new()
 	hdr_row.add_theme_constant_override("separation", 8)
 	main_v.add_child(hdr_row)
-
 	hdr_row.add_child(_make_icon("scrap", 26))
 
 	var title_v := VBoxContainer.new()
 	title_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_v.add_theme_constant_override("separation", 1)
 	hdr_row.add_child(title_v)
-
 	title_v.add_child(_make_label("DEMOLITION WORKSHOP", 22, Club.GOLD))
 	title_v.add_child(_make_label("Live arena   •   Crew still working", 13, COL_GREEN))
 
@@ -708,7 +731,6 @@ func _build_ui() -> void:
 	close_btn.pressed.connect(close_drawer)
 	hdr_row.add_child(close_btn)
 
-	# --- PROGRESSIVE 5-CURRENCY ICON STRIP (WITH HOVER TOOLTIPS) ---
 	var cur_panel := PanelContainer.new()
 	cur_panel.add_theme_stylebox_override("panel", _make_style(Color(0.024, 0.036, 0.072, 0.94), COL_BORDER, 9, 1, 9, 5, 0))
 	main_v.add_child(cur_panel)
@@ -749,7 +771,8 @@ func _build_ui() -> void:
 	_relics_lbl = _relics_box.get_child(1) as Label
 	_relics_box.visible = false
 
-	# --- BUY MODE + AUTO-ADVANCE / FARM TIER ROW ---
+
+func _build_controls_and_tabs(main_v: VBoxContainer) -> void:
 	var ctrl_row := HBoxContainer.new()
 	ctrl_row.add_theme_constant_override("separation", 6)
 	main_v.add_child(ctrl_row)
@@ -791,7 +814,6 @@ func _build_ui() -> void:
 	_farm_btn.pressed.connect(_on_farm_toggle_pressed)
 	ctrl_row.add_child(_farm_btn)
 
-	# --- 6 CRISP 1-ROW SHOP TABS ---
 	var tab_row := HBoxContainer.new()
 	tab_row.add_theme_constant_override("separation", 3)
 	main_v.add_child(tab_row)
@@ -807,7 +829,8 @@ func _build_ui() -> void:
 		tab_row.add_child(tb)
 		_tab_btns[tab_key] = tb
 
-	# --- SCROLLABLE LIST OF PRE-ALLOCATED TAB CONTAINERS ---
+
+func _build_scroll_catalog(main_v: VBoxContainer) -> void:
 	var scroll := ScrollContainer.new()
 	_scroll = scroll
 	scroll.follow_focus = true
@@ -851,18 +874,6 @@ func _build_ui() -> void:
 			if tv.get_child(-1) != cards_grid:
 				cards_grid = _card_grid(tv)
 			_build_entry_card(cards_grid, entry)
-
-	for child: Node in _panel.find_children("*", "Button", true, false):
-		var btn := child as Button
-		Club.dress(btn, false, true)
-		btn.add_theme_font_size_override("font_size", 14)
-		if not btn.has_theme_stylebox_override("hover"):
-			btn.add_theme_stylebox_override("hover", Club.box(Club.PANEL, Club.GOLD, 6, 4, 2))
-
-	_select_buy_mode(EconomyStateScript.BUY_MODE_ONE)
-	_select_tab("CREW")
-	_build_preview_tooltip()
-	_build_ascension_confirm_modal()
 
 
 func _build_preview_tooltip() -> void:
