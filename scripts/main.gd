@@ -9,6 +9,7 @@ const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
 const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
+const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
@@ -32,6 +33,7 @@ var hud: HudController
 var shop_drawer: ShopDrawerScript
 var foreman_report: ForemanReportScript
 var evolution_panel: EvolutionPanelScript
+var prestige_panel: PrestigeTreePanelScript
 var settings_menu: SettingsMenu
 
 var _paused: bool = false
@@ -152,6 +154,12 @@ func _ready() -> void:
 		evolution_panel.name = "EvolutionPanel"
 		add_child(evolution_panel)
 
+	prestige_panel = get_node_or_null("PrestigeTreePanel") as PrestigeTreePanelScript
+	if prestige_panel == null:
+		prestige_panel = PrestigeTreePanelScript.new()
+		prestige_panel.name = "PrestigeTreePanel"
+		add_child(prestige_panel)
+
 	_connect_signals()
 	_apply_m4_economy_settings()
 	if foreman_report != null and not sim.last_away_report.is_empty():
@@ -219,6 +227,7 @@ func _connect_signals() -> void:
 		shop_drawer.ascend_requested.connect(_on_ascend_requested)
 		shop_drawer.farm_tier_toggled.connect(_on_farm_tier_toggled)
 		shop_drawer.evolution_panel_requested.connect(_toggle_evolution_panel)
+		shop_drawer.prestige_panel_requested.connect(_toggle_prestige_panel)
 		shop_drawer.closed.connect(_on_shop_closed)
 
 	if foreman_report != null:
@@ -228,6 +237,12 @@ func _connect_signals() -> void:
 		evolution_panel.evolution_unlock_requested.connect(_on_evolution_unlock_requested)
 		evolution_panel.evolution_select_requested.connect(_on_evolution_select_requested)
 		evolution_panel.closed.connect(_on_evolution_closed)
+
+	if prestige_panel != null:
+		prestige_panel.prestige_node_buy_requested.connect(_on_prestige_node_buy_requested)
+		prestige_panel.prestige_respec_requested.connect(_on_prestige_respec_requested)
+		prestige_panel.foreman_config_changed.connect(_on_foreman_config_changed)
+		prestige_panel.closed.connect(_on_prestige_closed)
 
 	if settings_menu != null:
 		settings_menu.resume_requested.connect(_on_resume_requested)
@@ -277,8 +292,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		return
-	if (_paused or _is_evolution_open() or _is_foreman_open() or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
-		if _is_evolution_open():
+	if (_paused or _is_prestige_open() or _is_evolution_open() or _is_foreman_open() or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
+		if _is_prestige_open():
+			prestige_panel.close_panel()
+		elif _is_evolution_open():
 			evolution_panel.close_panel()
 		elif _is_foreman_open():
 			foreman_report.close_report()
@@ -289,7 +306,9 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _is_action_just_pressed_event(event, "pause"):
-		if _is_evolution_open():
+		if _is_prestige_open():
+			prestige_panel.close_panel()
+		elif _is_evolution_open():
 			evolution_panel.close_panel()
 		elif _is_foreman_open():
 			foreman_report.close_report()
@@ -311,7 +330,7 @@ func _input(event: InputEvent) -> void:
 			return
 
 	# Pointer-lock mouse look during active play when overlay panels are closed
-	if event is InputEventMouseMotion and not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open():
+	if event is InputEventMouseMotion and not _is_any_panel_open():
 		if _is_live_play_phase(sim.phase):
 			var mm := event as InputEventMouseMotion
 			_aim_yaw = clampf(_aim_yaw - mm.relative.x * _look_sensitivity, -AIM_YAW_MAX_RAD, AIM_YAW_MAX_RAD)
@@ -329,12 +348,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if _is_action_just_pressed_event(event, "restart"):
-		if sim.phase != VoxelTypes.GamePhase.TITLE and not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open():
+		if sim.phase != VoxelTypes.GamePhase.TITLE and not _is_any_panel_open():
 			_on_restart_requested()
 			get_viewport().set_input_as_handled()
 			return
 
-	# Live Tempo (F1-F3), Report (F4), X-Ray (F5), Replay (F6), Evolve (F7), Photo (P), Contracts (C/V/X)
+	# Live Tempo (F1-F3), Report (F4), X-Ray (F5), Replay (F6), Evolve (F7), Prestige (F8), Photo (P)
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -370,15 +389,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_evolution_panel()
 					get_viewport().set_input_as_handled()
 					return
+			elif ke.keycode == KEY_F8:
+				if sim.phase != VoxelTypes.GamePhase.TITLE:
+					_toggle_prestige_panel()
+					get_viewport().set_input_as_handled()
+					return
 			elif ke.keycode == KEY_P:
-				if _is_live_play_phase(sim.phase) and not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open():
+				if _is_live_play_phase(sim.phase) and not _is_any_panel_open():
 					_set_photo_mode(not _photo_mode)
 					get_viewport().set_input_as_handled()
 					return
 			elif _is_live_play_phase(sim.phase) and _handle_contract_key(ke.keycode):
 				get_viewport().set_input_as_handled()
 				return
-			elif _is_live_play_phase(sim.phase) and not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open():
+			elif _is_live_play_phase(sim.phase) and not _is_any_panel_open():
 				if ke.keycode == KEY_Q or ke.keycode == KEY_F:
 					_request_echo_clone()
 					get_viewport().set_input_as_handled()
@@ -395,17 +419,17 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Gamepad non-pausing Contract (D-Pad Up/Down/Left/Right) & Echo Clone (LB)
 	if event is InputEventJoypadButton:
 		var jb := event as InputEventJoypadButton
-		if jb.pressed and _is_live_play_phase(sim.phase):
-			if not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open() and _handle_contract_joypad(jb.button_index):
+		if jb.pressed and _is_live_play_phase(sim.phase) and not _is_any_panel_open():
+			if _handle_contract_joypad(jb.button_index):
 				get_viewport().set_input_as_handled()
 				return
-			if not _is_shop_open() and not _is_foreman_open() and not _is_evolution_open() and jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
+			if jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
 				_request_echo_clone()
 				get_viewport().set_input_as_handled()
 				return
 
-	# While Shop Drawer, Foreman Report, or Evolution Panel is open, clicks go to UI while arena runs live!
-	if _is_shop_open() or _is_foreman_open() or _is_evolution_open():
+	# While any non-pausing overlay panel is open, clicks go to UI while 3D arena keeps running live!
+	if _is_any_panel_open():
 		return
 
 	if _is_live_play_phase(sim.phase) and _is_action_just_pressed_event(event, "deploy_echo_clone"):
@@ -521,9 +545,7 @@ func _process(delta: float) -> void:
 func start_new_run() -> void:
 	if sim == null:
 		return
-	_close_shop_silent()
-	_close_foreman_silent()
-	_close_evolution_silent()
+	_close_all_panels_silent()
 	_cancel_charge_input()
 	sim.high_score = maxi(sim.high_score, _steam_load_high_score())
 	sim.start_new_run()
@@ -608,7 +630,7 @@ func _poll_movement_look_and_bunt(delta: float) -> void:
 		or sim.phase == VoxelTypes.GamePhase.EXPANDING
 	)
 	var is_serve: bool = (sim.phase == VoxelTypes.GamePhase.SERVE)
-	if (not is_playing and not is_serve) or _is_shop_open() or _is_foreman_open() or _is_evolution_open():
+	if (not is_playing and not is_serve) or _is_any_panel_open():
 		sim.set_move_input(Vector2.ZERO)
 		if sim.bunt_held:
 			sim.set_bunt(false)
@@ -696,9 +718,7 @@ func _update_mouse_capture() -> void:
 		return
 	var should_capture: bool = (
 		not _paused
-		and not _is_shop_open()
-		and not _is_foreman_open()
-		and not _is_evolution_open()
+		and not _is_any_panel_open()
 		and (_photo_mode or _is_live_play_phase(sim.phase))
 	)
 	if should_capture != _mouse_captured:
@@ -732,7 +752,7 @@ func _on_shop_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.set_shop_open_state(false)
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open())
+		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
 	if arena != null:
 		arena.set_shop_open(false)
 
@@ -758,7 +778,7 @@ func _close_foreman_silent() -> void:
 func _on_foreman_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open())
+		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
 
 
 func _is_evolution_open() -> bool:
@@ -773,7 +793,33 @@ func _close_evolution_silent() -> void:
 func _on_evolution_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open())
+		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+
+
+func _is_prestige_open() -> bool:
+	return prestige_panel != null and prestige_panel.is_open()
+
+
+func _close_prestige_silent() -> void:
+	if prestige_panel != null and prestige_panel.is_open():
+		prestige_panel.close_panel()
+
+
+func _on_prestige_closed() -> void:
+	_update_mouse_capture()
+	if hud != null:
+		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
+
+
+func _is_any_panel_open() -> bool:
+	return _is_shop_open() or _is_foreman_open() or _is_evolution_open() or _is_prestige_open()
+
+
+func _close_all_panels_silent() -> void:
+	_close_shop_silent()
+	_close_foreman_silent()
+	_close_evolution_silent()
+	_close_prestige_silent()
 
 
 func _refresh_shop_drawer() -> void:
@@ -1055,12 +1101,8 @@ func _on_quit_requested() -> void:
 
 
 func _set_paused(paused: bool) -> void:
-	if paused and _is_shop_open():
-		shop_drawer.close_drawer()
-	if paused and _is_foreman_open():
-		foreman_report.close_report()
-	if paused and _is_evolution_open():
-		evolution_panel.close_panel()
+	if paused:
+		_close_all_panels_silent()
 	_paused = paused
 	_pause_synced = false
 	if _paused:
@@ -1068,7 +1110,7 @@ func _set_paused(paused: bool) -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.visible = not _paused
-		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open())
+		hud.set_focus_blocked(_paused or _is_foreman_open() or _is_evolution_open() or _is_prestige_open())
 	if settings_menu != null:
 		if _paused:
 			if sim != null and "economy" in sim and sim.get("economy") != null:
@@ -1204,13 +1246,62 @@ func _on_evolution_select_requested(evo_id: String) -> void:
 	_save_incremental_state()
 
 
+func _toggle_prestige_panel() -> void:
+	if prestige_panel == null or sim == null:
+		return
+	if prestige_panel.is_open():
+		prestige_panel.close_panel()
+	else:
+		_cancel_charge_input()
+		_close_shop_silent()
+		_close_foreman_silent()
+		_close_evolution_silent()
+		prestige_panel.open_panel(sim.economy)
+		_update_mouse_capture()
+		if hud != null:
+			hud.set_focus_blocked(true)
+
+
+func _on_prestige_node_buy_requested(node_id: String) -> void:
+	if sim == null or not sim.try_buy_prestige_node(node_id):
+		return
+	if arena != null and arena.audio != null:
+		arena.audio.play_evolution_unlock()
+	_steam_rumble(0.32, 0.58, 0.12, 2)
+	if prestige_panel != null:
+		prestige_panel.refresh(sim.economy)
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_prestige_respec_requested() -> void:
+	if sim == null:
+		return
+	var refunded: int = sim.respec_prestige_tree()
+	if refunded <= 0:
+		return
+	if hud != null:
+		hud.trigger_callout("RESPEC COMPLETE: +%d PERMITS REFUNDED!" % refunded, Color(1.0, 0.82, 0.24), 5, 1.8)
+	if prestige_panel != null:
+		prestige_panel.refresh(sim.economy)
+	_refresh_shop_drawer()
+	_save_incremental_state()
+
+
+func _on_foreman_config_changed(cfg: Dictionary) -> void:
+	if sim == null:
+		return
+	sim.set_foreman_config(cfg)
+	if prestige_panel != null:
+		prestige_panel.refresh(sim.economy)
+	_save_incremental_state()
+
+
 func _start_daily_challenge() -> void:
 	if sim == null:
 		return
 	_set_paused(false)
-	_close_shop_silent()
-	_close_foreman_silent()
-	_close_evolution_silent()
+	_close_all_panels_silent()
 	var info: Dictionary = sim.start_daily_challenge()
 	_aim_yaw = 0.0
 	_aim_pitch = 0.08
@@ -1288,9 +1379,7 @@ func _set_photo_mode(enabled: bool) -> void:
 	_photo_look_delta = Vector2.ZERO
 	if _photo_mode:
 		_cancel_charge_input()
-		_close_shop_silent()
-		_close_foreman_silent()
-		_close_evolution_silent()
+		_close_all_panels_silent()
 	arena.set_photo_mode(_photo_mode)
 	if hud != null:
 		hud.set_photo_mode(_photo_mode)

@@ -609,6 +609,37 @@ func _run_all() -> void:
 		% main.hud._overlays._mod_lbl.text
 	)
 
+	# Milestone 7 Integration: PrestigeTreePanel [F8] (Tree + Foreman subtabs, 1280x800, buy/respec/config/close) & crit_demolition HUD
+	_check(main.prestige_panel != null, "M7 Integration: MainController.prestige_panel initialized")
+	main.sim.economy.demolition_permits = 50
+	main.sim.economy.total_permits_earned = 50
+	var prev_vp_m7: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	main.prestige_panel.open_panel(main.sim.economy, 0)
+	await process_frame
+	var pt_open_ok: bool = main.prestige_panel.is_open() and main.prestige_panel._node_cards.size() == 12
+	var pt_fits_1280: bool = true
+	for sub_idx: int in [0, 1]:
+		main.prestige_panel.select_subtab(sub_idx)
+		await process_frame
+		if main.prestige_panel._panel != null:
+			var pr_m7: Rect2 = main.prestige_panel._panel.get_global_rect()
+			if pr_m7.position.x < -1.0 or pr_m7.position.y < -1.0 or pr_m7.end.x > 1281.0 or pr_m7.end.y > 801.0:
+				pt_fits_1280 = false
+	root.size = prev_vp_m7
+	main.call("_on_prestige_node_buy_requested", "pt_auto_foreman")
+	var bought_fm: bool = main.sim.economy.get_prestige_rank("pt_auto_foreman") == 1
+	main.call("_on_foreman_config_changed", {"enabled": true, "priority": "balls", "min_reserve_pct": 0.35})
+	var fm_cfg_ok: bool = str(main.sim.get_foreman_config().get("priority", "")) == "balls"
+	main.call("_on_prestige_respec_requested")
+	var respec_ok: bool = main.sim.economy.demolition_permits == 50 and main.sim.economy.get_prestige_rank("pt_auto_foreman") == 0
+	main.prestige_panel.close_panel()
+	main.hud.update_from_sim(main.sim, [{"type": "crit_demolition", "pos": Vector3(0.0, 5.0, -16.0)}])
+	_check(
+		pt_open_ok and pt_fits_1280 and bought_fm and fm_cfg_ok and respec_ok and not main.prestige_panel.is_open(),
+		"M7 Integration: PrestigeTreePanel (12 nodes + Foreman tab) fits 1280x800, buy/config/100%% respec/close & crit_demolition verified"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

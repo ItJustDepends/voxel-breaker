@@ -132,7 +132,7 @@ func ingest_physics_events(
 				_ingest_phys_brick_break(sim, ev, has_called_target, called_cell, out_events)
 			"brick_hit":
 				_ingest_phys_brick_hit(sim, ev, has_called_target, called_cell, out_events)
-			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby":
+			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby", "crit_demolition":
 				out_events.append(ev)
 			"ball_missed":
 				var missed_b: VoxelTypes.BallState = sim._get_ball_by_id(int(ev.get("ball_id", 0)))
@@ -270,7 +270,8 @@ func handle_special_brick_impact(
 			ingest_secondary_events(sim, void_evs, out_events, true)
 		elif hit_elem == BalanceConfigScript.ELEM_POISON:
 			var p_rad: float = BalanceConfigScript.POISON_SPLASH_RADIUS * (1.25 if overcharged else 1.0)
-			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * sim.economy.get_poison_dps_mult()
+			var p_elem_m: float = float(sim.economy.get_prestige_bonuses().get("elem_dmg_mult", 1.0)) if sim.economy != null else 1.0
+			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * sim.economy.get_poison_dps_mult() * p_elem_m
 			var p_cnt: int = sim.grid.apply_poison_splash(
 				cell.x, cell.y, cell.z, p_rad, p_dps, BalanceConfigScript.POISON_BASE_DURATION
 			)
@@ -309,7 +310,8 @@ func _apply_evolution_impact_special(
 	var elem: int = int(spec.get("element", 0))
 	var special: String = str(spec.get("special", ""))
 	var c_mult: float = maxf(1.0, float(spec.get("crater_mult", 1.0))) * sim._get_effective_crater_mult()
-	var d_mult: float = maxf(1.0, float(spec.get("dmg_mult", 1.0)))
+	var p_elem_mult: float = float(sim.economy.get_prestige_bonuses().get("elem_dmg_mult", 1.0)) if (elem != VoxelTypes.Element.NONE and sim.economy != null) else 1.0
+	var d_mult: float = maxf(1.0, float(spec.get("dmg_mult", 1.0))) * p_elem_mult
 	var grid: VoxelGrid = sim.grid
 	var vs: float = grid.voxel_size
 
@@ -1396,3 +1398,62 @@ func launch_initial_cannon_volley(sim: Variant) -> void:
 		b.forecourt_bounces = 0
 		b.split_gen = 0
 	sim.active_ball_count = sim._count_active_balls()
+
+
+func apply_prestige_starting_infusion(sim: Variant) -> void:
+	if sim.economy == null or sim.player == null or sim.is_daily_challenge_active():
+		return
+	var start_rk: int = int(sim.economy.get_prestige_bonuses().get("starting_elem_charge", 0))
+	if start_rk <= 0:
+		return
+	if sim.player.state.bat_element == VoxelTypes.Element.NONE or sim.player.state.bat_elem_swings <= 0:
+		sim.player.state.bat_element = VoxelTypes.Element.FIRE
+		sim.player.state.bat_elem_swings = maxi(
+			sim.player.state.bat_elem_swings,
+			start_rk * 2 + sim.economy.cached_elem_bat_charge_bonus
+		)
+
+
+func try_buy_prestige_node(sim: Variant, node_id: String) -> bool:
+	if sim.economy == null or not sim.economy.try_buy_prestige_node(node_id):
+		return false
+	sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	if node_id == "pt_elem_infusion":
+		apply_prestige_starting_infusion(sim)
+	sim._pending_events.append({
+		"type": "prestige_node_bought",
+		"node_id": node_id,
+		"rank": sim.economy.get_prestige_rank(node_id),
+	})
+	return true
+
+
+func respec_prestige_tree(sim: Variant) -> int:
+	if sim.economy == null:
+		return 0
+	var refunded: int = sim.economy.respec_prestige_tree()
+	sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	if refunded > 0:
+		sim._pending_events.append({
+			"type": "prestige_respec",
+			"permits_refunded": refunded,
+		})
+	return refunded
+
+
+func step_auto_foreman(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	if sim.auto_foreman == null or sim.economy == null or sim.is_daily_challenge_active():
+		return
+	var fevs: Array[Dictionary] = sim.auto_foreman.step(sim.economy, dt)
+	if fevs.is_empty():
+		return
+	var bought_any: bool = false
+	for fev: Dictionary in fevs:
+		if str(fev.get("type", "")) == "foreman_auto_buy":
+			bought_any = true
+		out_events.append(fev)
+	if bought_any:
+		sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+		if sim.phase == VoxelTypes.GamePhase.SERVE and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0:
+			sim.phase = VoxelTypes.GamePhase.PLAYING
+			launch_initial_cannon_volley(sim)

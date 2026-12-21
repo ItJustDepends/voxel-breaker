@@ -43,6 +43,7 @@ const ProceduralStageBuilderScript := preload("res://scripts/levels/procedural_s
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
+const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -77,6 +78,7 @@ func _init() -> void:
 	_test_p1_5_rust_vs_gdscript_parity()
 	_test_milestone5_projectile_evolution_trees()
 	_test_milestone6_boss_megastructures_and_modifiers()
+	_test_milestone7_prestige_tree_and_auto_foreman()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -2810,4 +2812,176 @@ func _test_milestone6_boss_megastructures_and_modifiers() -> void:
 		and saw_eq,
 		"M6 Live Modifiers: gravity_flux=%.2f, overcharged(turret=%.2fx, scrap=%.2fx), ball_frenzy(+%d -> %d balls), earthquake_tremor=%s"
 		% [grav_m, ov_turret, ov_scrap, bf_bonus, bf_active_balls, str(saw_eq)]
+	)
+
+
+# ==============================================================================
+# 25. Milestone 7: 3-Branch Prestige Skill Tree & Programmable Auto-Foreman
+# ==============================================================================
+func _test_milestone7_prestige_tree_and_auto_foreman() -> void:
+	print("--- Milestone 7: 3-Branch Prestige Skill Tree & Programmable Foreman ---")
+
+	# 1) 12 Prestige Tree nodes across 3 branches
+	var all_pt: Array[Dictionary] = PrestigeTreeScript.get_all_nodes()
+	var n_demo: int = PrestigeTreeScript.get_branch_nodes("demolition").size()
+	var n_auto: int = PrestigeTreeScript.get_branch_nodes("automation").size()
+	var n_elem: int = PrestigeTreeScript.get_branch_nodes("elemental").size()
+	_assert(
+		all_pt.size() == 12
+		and n_demo == 4 and n_auto == 4 and n_elem == 4
+		and PrestigeTreeScript.is_valid_id("pt_demo_crit")
+		and PrestigeTreeScript.is_valid_id("pt_auto_foreman")
+		and PrestigeTreeScript.is_valid_id("pt_elem_infusion")
+		and not PrestigeTreeScript.is_valid_id("pt_invalid"),
+		"M7 PrestigeTree JSON: Loaded all 12 nodes across 3 branches (Demo=%d Auto=%d Elem=%d)" % [n_demo, n_auto, n_elem]
+	)
+
+	# 2) Prereq gating, Permit spend, Evolution discount & 100% Free Respec refund
+	var sim := GameSim.new()
+	sim.load_incremental_stage(0, 0, 1, false)
+	sim.economy.demolition_permits = 200
+	sim.economy.total_permits_earned = 200
+	var start_permits: int = sim.economy.demolition_permits
+	var start_earned: int = sim.economy.total_permits_earned
+
+	var blocked_child: bool = not sim.economy.can_buy_prestige_node("pt_demo_collapse") and not sim.try_buy_prestige_node("pt_demo_collapse")
+	var bought_chain: bool = (
+		sim.try_buy_prestige_node("pt_demo_craters")
+		and sim.try_buy_prestige_node("pt_demo_collapse")
+		and sim.try_buy_prestige_node("pt_demo_armor")
+		and sim.try_buy_prestige_node("pt_demo_crit")
+		and sim.try_buy_prestige_node("pt_elem_charges")
+		and sim.try_buy_prestige_node("pt_elem_compound")
+		and sim.try_buy_prestige_node("pt_elem_evo_disc")
+		and sim.try_buy_prestige_node("pt_elem_infusion")
+	)
+	var spent_permits: int = start_permits - sim.economy.demolition_permits
+	var bonuses: Dictionary = sim.economy.get_prestige_bonuses()
+	var refunded: int = sim.respec_prestige_tree()
+	_assert(
+		blocked_child
+		and bought_chain
+		and spent_permits > 0
+		and float(bonuses.get("armor_dmg_mult", 1.0)) > 1.15
+		and float(bonuses.get("crit_chance", 0.0)) >= 0.10
+		and float(bonuses.get("evo_cost_mult", 1.0)) <= 0.91
+		and refunded == spent_permits
+		and sim.economy.demolition_permits == start_permits
+		and sim.economy.total_permits_earned == start_earned
+		and sim.economy.get_prestige_rank("pt_demo_crit") == 0,
+		"M7 PrestigeTree Spend & Free Respec: Prereq gated, spent %d -> refunded %d (100%% exact, earned unchanged)" % [spent_permits, refunded]
+	)
+
+	# 3) AutoForeman: reserve %, priority, auto-refinery, live worker sync & strict Daily isolation
+	var sim_f := GameSim.new()
+	sim_f.load_incremental_stage(0, 0, 1, false)
+	sim_f.economy.demolition_permits = 200
+	sim_f.economy.total_permits_earned = 200
+	sim_f.try_buy_prestige_node("pt_auto_foreman")
+	sim_f.try_buy_prestige_node("pt_auto_targeting")
+	sim_f.try_buy_prestige_node("pt_auto_offline")
+	sim_f.try_buy_prestige_node("pt_auto_refinery")
+	sim_f.economy.scrap = 1e9
+	sim_f.economy.run_scrap = 1e9
+	sim_f.economy.lifetime_scrap = 1e9
+	sim_f.economy.record_stage_clear(2, 0)
+	sim_f.economy.add_core_shards(100)
+	sim_f.set_foreman_config({
+		"enabled": true,
+		"priority": "crew",
+		"min_reserve_pct": 0.20,
+		"buy_milestones_only": false,
+		"preferred_crew": "batters",
+		"auto_stage_advance": true,
+		"auto_refinery_enabled": true,
+		"refinery_scrap_threshold": 100000.0,
+	})
+	var crew_before: int = sim_f.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER)
+	var saw_auto_buy: bool = false
+	var saw_auto_ref: bool = false
+	for _t: int in range(620): # 5.16s -> 5 AutoForeman 1Hz ticks (clears cheap starters + hires batters)
+		for ev: Dictionary in sim_f.step(DT):
+			var et: String = str(ev.get("type", ""))
+			if et == "foreman_auto_buy":
+				saw_auto_buy = true
+			elif et == "foreman_auto_refine":
+				saw_auto_ref = true
+	var crew_after: int = sim_f.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER)
+	var workers_synced: bool = sim_f.workers.crew.size() > 0
+
+	# Reserve % guard: with 80% reserve & scrap=100, a cost > 20 must NOT be purchased
+	var sim_res := GameSim.new()
+	sim_res.load_incremental_stage(0, 0, 1, false)
+	sim_res.economy.demolition_permits = 10
+	sim_res.try_buy_prestige_node("pt_auto_foreman")
+	sim_res.economy.scrap = 30.0
+	sim_res.economy.run_scrap = 30.0
+	sim_res.set_foreman_config({"enabled": true, "priority": "crew", "min_reserve_pct": 0.80})
+	var res_buys: int = 0
+	for _t: int in range(135):
+		for ev: Dictionary in sim_res.step(DT):
+			if str(ev.get("type", "")) == "foreman_auto_buy":
+				res_buys += 1
+
+	# Strict Daily isolation: AutoForeman must NOT fire during Daily Challenge, and restores config on exit
+	sim_f.start_daily_challenge("2026-12-20")
+	sim_f.economy.scrap = 1e9
+	var daily_buys: int = 0
+	for _t: int in range(135):
+		for ev: Dictionary in sim_f.step(DT):
+			if str(ev.get("type", "")) == "foreman_auto_buy" or str(ev.get("type", "")) == "foreman_auto_refine":
+				daily_buys += 1
+	sim_f.exit_daily_challenge()
+	var cfg_restored: bool = bool(sim_f.get_foreman_config().get("enabled", false)) and str(sim_f.get_foreman_config().get("preferred_crew", "")) == "batters"
+	_assert(
+		saw_auto_buy and saw_auto_ref and crew_after > crew_before and workers_synced
+		and res_buys == 0 and daily_buys == 0 and cfg_restored,
+		"M7 AutoForeman: 1Hz buy (%d->%d batters) & auto-refine, worker sync, 80%% reserve guard & 0 Daily leakage" % [crew_before, crew_after]
+	)
+
+	# 4) Live Combat Prestige Bonuses: pt_elem_infusion starting charge, pt_demo_armor pen & pt_demo_crit 2.5x
+	var sim_c := GameSim.new()
+	sim_c.economy.demolition_permits = 300
+	sim_c.economy.total_permits_earned = 300
+	for _r: int in range(5):
+		sim_c.try_buy_prestige_node("pt_demo_craters")
+	for _r: int in range(5):
+		sim_c.try_buy_prestige_node("pt_demo_collapse")
+	for _r: int in range(5):
+		sim_c.try_buy_prestige_node("pt_demo_armor")
+	for _r: int in range(3):
+		sim_c.try_buy_prestige_node("pt_demo_crit")
+	sim_c.try_buy_prestige_node("pt_elem_charges")
+	sim_c.try_buy_prestige_node("pt_elem_compound")
+	sim_c.try_buy_prestige_node("pt_elem_evo_disc")
+	sim_c.try_buy_prestige_node("pt_elem_infusion")
+	sim_c.load_incremental_stage(0, 0, 1, false)
+	var infused_start: bool = sim_c.player.state.bat_element != VoxelTypes.Element.NONE and sim_c.player.state.bat_elem_swings > 0
+
+	# Fire multiple armored-wall impacts to verify deterministic crit_demolition & armor penetration
+	sim_c.grid.clear()
+	sim_c.grid.fill_box(0, 0, 0, sim_c.grid.width - 1, 0, sim_c.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_c.grid.fill_box(16, 1, 28, 48, 16, 40, VoxelPalettes.MAT_ARMORED_STEEL)
+	sim_c.grid.set_voxel(4, 1, 10, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_c.phase = VoxelTypes.GamePhase.PLAYING
+	for bi: int in range(10):
+		var b: VoxelTypes.BallState = sim_c.balls[bi]
+		b.active = true
+		var tw: Vector3 = sim_c.grid.cell_to_world_center(Vector3i(22 + bi * 2, 7, 40))
+		b.pos = tw + Vector3(0.0, 0.0, 2.0)
+		b.prev_pos = b.pos
+		b.speed = 26.0
+		b.vel = Vector3(0.0, 0.0, -26.0)
+	var armor_rem_before: int = sim_c.grid.remaining_destructible
+	var saw_crit: bool = false
+	for _t: int in range(35):
+		sim_c.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_c.step(DT):
+			if str(ev.get("type", "")) == "crit_demolition":
+				saw_crit = true
+	var armor_broken: int = maxi(0, armor_rem_before - sim_c.grid.remaining_destructible)
+	_assert(
+		infused_start and saw_crit and armor_broken > 0,
+		"M7 Live Combat Prestige: pt_elem_infusion start charge, pt_demo_armor (%d armored vox broken) & crit_demolition=%s"
+		% [armor_broken, str(saw_crit)]
 	)

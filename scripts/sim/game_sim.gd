@@ -19,6 +19,7 @@ const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
+const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -49,6 +50,7 @@ var contracts: ContractStateScript
 var daily: DailyChallengeStateScript
 var replay: ReplayRecorderScript
 var boss: BossControllerScript
+var auto_foreman: AutoForemanScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -170,6 +172,8 @@ func _init() -> void:
 	daily = DailyChallengeStateScript.new()
 	replay = ReplayRecorderScript.new()
 	boss = BossControllerScript.new()
+	auto_foreman = AutoForemanScript.new()
+	auto_foreman.from_dict(economy.foreman_config)
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -274,6 +278,7 @@ func load_incremental_stage(
 	workers.reset_timers()
 	_sync_weapon_fields()
 	_reset_ball_for_serve()
+	_ingestor.apply_prestige_starting_infusion(self)
 	_begin_stage_contracts()
 
 	if trigger_expand_ev:
@@ -296,6 +301,7 @@ func load_incremental_stage(
 
 func sync_after_load() -> void:
 	economy.recompute_stats()
+	auto_foreman.from_dict(economy.foreman_config)
 	plot_tier = clampi(economy.plot_tier_unlocked, 0, 3)
 	stage_number = maxi(1, stage_number)
 	material_tier = maxi(1, material_tier)
@@ -633,12 +639,13 @@ func step(dt: float) -> Array[Dictionary]:
 	var phys_events: Array[Dictionary] = SweptPhysics.step_balls(
 		balls, grid, dt, player.state.pos, tempo, workers.split_gates,
 		_get_superconduct_grid_mult(), _get_effective_crater_mult(),
-		get_active_modifier_gravity_mult(), boss
+		get_active_modifier_gravity_mult(), boss, _get_prestige_combat_vec()
 	)
 	_ingestor.ingest_physics_events(self, phys_events, events)
 
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
+	_ingestor.step_auto_foreman(self, dt, events)
 	_step_world_destruction_and_hazards(dt, events)
 	active_ball_count = _count_active_balls()
 
@@ -667,6 +674,7 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 		if not p_evs.is_empty():
 			events.append_array(p_evs)
 		workers.step_idle_income(self, dt, events)
+		_ingestor.step_auto_foreman(self, dt, events)
 		_sync_weapon_fields()
 		_serve_bob_time += dt
 		var sp: Vector3 = player.get_serve_ball_pos()
@@ -821,6 +829,8 @@ func start_daily_challenge(utc_date_str: String = "") -> Dictionary:
 
 func exit_daily_challenge() -> void:
 	daily.exit(self)
+	if auto_foreman != null and economy != null:
+		auto_foreman.from_dict(economy.foreman_config)
 
 
 func is_daily_challenge_active() -> bool:
@@ -863,6 +873,40 @@ func try_unlock_evolution(evo_id: String) -> bool:
 
 func select_evolution(evo_id: String) -> bool:
 	return economy != null and economy.select_evolution(evo_id)
+
+
+func try_buy_prestige_node(node_id: String) -> bool:
+	return _ingestor.try_buy_prestige_node(self, node_id)
+
+
+func respec_prestige_tree() -> int:
+	return _ingestor.respec_prestige_tree(self)
+
+
+func set_foreman_config(cfg: Dictionary) -> void:
+	var clean: Dictionary = AutoForemanScript.sanitize_config(cfg)
+	if auto_foreman != null:
+		auto_foreman.from_dict(clean)
+	if economy != null:
+		economy.foreman_config = clean
+		if auto_foreman != null and auto_foreman.enabled and auto_foreman.is_unlocked(economy):
+			economy.auto_advance_enabled = auto_foreman.auto_stage_advance
+
+
+func get_foreman_config() -> Dictionary:
+	return auto_foreman.to_dict() if auto_foreman != null else AutoForemanScript.default_config()
+
+
+func _get_prestige_combat_vec() -> Vector4:
+	if economy == null:
+		return Vector4(1.0, 0.0, 2.5, 1.0)
+	var b: Dictionary = economy.get_prestige_bonuses()
+	return Vector4(
+		float(b.get("armor_dmg_mult", 1.0)),
+		float(b.get("crit_chance", 0.0)),
+		float(b.get("crit_mult", 2.5)),
+		float(b.get("elem_dmg_mult", 1.0))
+	)
 
 
 func request_echo_clone() -> bool:

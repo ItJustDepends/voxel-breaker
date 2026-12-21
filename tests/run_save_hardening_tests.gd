@@ -23,7 +23,9 @@ extends SceneTree
 ##  (k) Milestone 5 Projectile Evolution Tree persistence, pre-M5 v2 backward compatibility,
 ##      and toxic/locked/cross-element evolution sanitization
 ##  (l) Milestone 6 Boss Megastructure persistence (bosses_defeated & boss_records),
-##      pre-M6 v2 backward compatibility, and toxic/unknown-boss sanitization.
+##      pre-M6 v2 backward compatibility, and toxic/unknown-boss sanitization
+##  (m) Milestone 7 Prestige Skill Tree (prestige_ranks) & Programmable Foreman
+##      (foreman_config) persistence, pre-M7 backward compatibility, and sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -87,6 +89,7 @@ func _run_all() -> void:
 	_test_j_milestone4_export_import_and_sanitization()
 	_test_k_milestone5_evolutions_save_hardening()
 	_test_l_milestone6_bosses_save_hardening()
+	_test_m_milestone7_prestige_and_foreman_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -1764,6 +1767,206 @@ func _test_l_milestone6_bosses_save_hardening() -> void:
 		and is_equal_approx(float(tb_wb.get("best_sec", 0.0)), 42.5)
 		and int(tb_wb.get("defeats", 0)) == 4,
 		"(l3b) Toxic boss IDs/records allowlisted, deduplicated & clamped (best_sec<=86400, defeats>=0)"
+	)
+
+
+# ==============================================================================
+# (m) Milestone 7 Prestige Skill Tree & Programmable Foreman Save Hardening
+# ==============================================================================
+func _test_m_milestone7_prestige_and_foreman_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (m1) Full M7 prestige_ranks & foreman_config save -> export/import -> disk round-trip ---
+	var sim_m7 := MockSim.new()
+	sim_m7.stage_number = 22
+	sim_m7.economy.scrap = 950000.0
+	sim_m7.economy.lifetime_scrap = 250000000.0
+	sim_m7.economy.total_ascensions = 3
+	var econ_m7: Dictionary = sim_m7.economy.to_dict()
+	econ_m7["prestige_ranks"] = {
+		"pt_demo_craters": 4,
+		"pt_demo_crit": 2,
+		"pt_auto_foreman": 1,
+		"pt_auto_targeting": 3,
+		"pt_auto_refinery": 2,
+		"pt_elem_charges": 5,
+		"pt_elem_infusion": 3,
+	}
+	econ_m7["foreman_config"] = {
+		"enabled": true,
+		"priority": "crew",
+		"min_reserve_pct": 0.35,
+		"buy_milestones_only": true,
+		"preferred_crew": "cannons",
+		"auto_stage_advance": false,
+		"auto_refinery_enabled": true,
+		"refinery_scrap_threshold": 1250000.0,
+	}
+	var payload_m7: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 22,
+		"material_tier": 3,
+		"high_score": 410000,
+		"economy": econ_m7,
+	}
+
+	var exp_m7: String = SaveManagerScript.export_save_string(payload_m7)
+	var imp_m7: Dictionary = SaveManagerScript.import_save_string(exp_m7, null)
+	_assert(
+		bool(imp_m7.get("ok", false)) and FileAccess.file_exists(TEST_SAVE_PATH),
+		"(m1) Milestone 7 prestige & foreman payload exports & imports atomically"
+	)
+
+	var v_m7: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var ve_m7: Dictionary = (v_m7.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var pr_m7: Dictionary = ve_m7.get("prestige_ranks", {}) as Dictionary
+	var fc_m7: Dictionary = ve_m7.get("foreman_config", {}) as Dictionary
+	_assert(
+		bool(v_m7.get("valid", false))
+		and int(pr_m7.get("pt_demo_craters", 0)) == 4
+		and int(pr_m7.get("pt_demo_crit", 0)) == 2
+		and int(pr_m7.get("pt_auto_foreman", 0)) == 1
+		and int(pr_m7.get("pt_auto_refinery", 0)) == 2
+		and int(pr_m7.get("pt_elem_infusion", 0)) == 3
+		and bool(fc_m7.get("enabled", false)) == true
+		and str(fc_m7.get("priority", "")) == "crew"
+		and is_equal_approx(float(fc_m7.get("min_reserve_pct", -1.0)), 0.35)
+		and bool(fc_m7.get("buy_milestones_only", false)) == true
+		and str(fc_m7.get("preferred_crew", "")) == "cannons"
+		and bool(fc_m7.get("auto_stage_advance", true)) == false
+		and bool(fc_m7.get("auto_refinery_enabled", false)) == true
+		and is_equal_approx(float(fc_m7.get("refinery_scrap_threshold", 0.0)), 1250000.0),
+		"(m1) All 3 prestige branches & full AutoForeman config survive SHA-256 disk round-trip"
+	)
+
+	var sim_m7_load := MockSim.new()
+	var load_m7: Dictionary = SaveManagerScript.load_game(sim_m7_load, null)
+	_assert(
+		bool(load_m7.get("loaded", false)) and is_equal_approx(sim_m7_load.economy.scrap, 950000.0),
+		"(m1) load_game restores M7 save cleanly into EconomyState"
+	)
+	if "prestige_ranks" in sim_m7_load.economy and "foreman_config" in sim_m7_load.economy:
+		var live_pr: Dictionary = sim_m7_load.economy.get("prestige_ranks") as Dictionary
+		var live_fc: Dictionary = sim_m7_load.economy.get("foreman_config") as Dictionary
+		_assert(
+			int(live_pr.get("pt_demo_crit", 0)) == 2
+			and int(live_pr.get("pt_auto_foreman", 0)) == 1
+			and str(live_fc.get("priority", "")) == "crew"
+			and str(live_fc.get("preferred_crew", "")) == "cannons",
+			"(m1) Live EconomyState preserves M7 prestige_ranks & foreman_config across load"
+		)
+
+	# --- (m2) Pre-M7 v2 backward compatibility (missing prestige_ranks & foreman_config) ---
+	_reset_isolated()
+	var pre_m7_econ: Dictionary = sim_m7.economy.to_dict()
+	pre_m7_econ.erase("prestige_ranks")
+	pre_m7_econ.erase("foreman_config")
+	var pre_m7_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 10,
+		"material_tier": 2,
+		"high_score": 25000,
+		"economy": pre_m7_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m7_payload, now_i), "", true))
+
+	var pre_m7_v: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var pre_m7_e: Dictionary = (pre_m7_v.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var pre_fc: Dictionary = pre_m7_e.get("foreman_config", {}) as Dictionary
+	var sim_pre_m7 := MockSim.new()
+	var res_pre_m7: Dictionary = SaveManagerScript.load_game(sim_pre_m7, null)
+	_assert(
+		bool(pre_m7_v.get("valid", false))
+		and bool(res_pre_m7.get("loaded", false))
+		and (pre_m7_e.get("prestige_ranks", {"bad": 1}) as Dictionary).is_empty()
+		and bool(pre_fc.get("enabled", true)) == false
+		and str(pre_fc.get("priority", "")) == "balanced"
+		and is_equal_approx(float(pre_fc.get("min_reserve_pct", -1.0)), 0.20)
+		and str(pre_fc.get("preferred_crew", "")) == "all"
+		and bool(pre_fc.get("auto_stage_advance", false)) == true
+		and is_equal_approx(float(pre_fc.get("refinery_scrap_threshold", 0.0)), 500000.0),
+		"(m2) Pre-M7 v2 save (omitting prestige/foreman keys) loads cleanly with safe defaults"
+	)
+
+	# --- (m3) Toxic / wrong-type / over-cap / unknown-node sanitization ---
+	_reset_isolated()
+	var wt_m7_econ: Dictionary = pre_m7_econ.duplicate(true)
+	wt_m7_econ["prestige_ranks"] = "CORRUPT_STRING"
+	wt_m7_econ["foreman_config"] = ["CORRUPT_ARRAY"]
+	var wt_m7_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": wt_m7_econ})
+	)
+	var wt_m7_e: Dictionary = (wt_m7_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_m7_val.get("valid", false))
+		and (wt_m7_e.get("prestige_ranks", {"bad": 1}) as Dictionary).is_empty()
+		and str((wt_m7_e.get("foreman_config", {}) as Dictionary).get("priority", "")) == "balanced",
+		"(m3a) Wrong-type prestige_ranks (String) & foreman_config (Array) sanitize cleanly to safe defaults"
+	)
+
+	var toxic_m7_econ: Dictionary = pre_m7_econ.duplicate(true)
+	toxic_m7_econ["prestige_ranks"] = {
+		"pt_hacked_godmode": 99,
+		"pt_demo_craters": -5,
+		"pt_demo_collapse": "NaN",
+		"pt_auto_foreman": 99,    # max_rank = 1
+		"pt_demo_crit": 12,       # max_rank = 3
+		"pt_elem_charges": 99,    # max_rank = 5
+		" PT_AUTO_TARGETING ": 3, # valid (case/space normalized)
+	}
+	toxic_m7_econ["foreman_config"] = {
+		"enabled": true,
+		"priority": "hacked_mode",
+		"min_reserve_pct": 1.75,
+		"buy_milestones_only": false,
+		"preferred_crew": "god_squad",
+		"auto_stage_advance": true,
+		"auto_refinery_enabled": true,
+		"refinery_scrap_threshold": 50.0,
+	}
+	var tox_m7_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": toxic_m7_econ})
+	)
+	var tm7_e: Dictionary = (tox_m7_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var tm7_pr: Dictionary = tm7_e.get("prestige_ranks", {}) as Dictionary
+	var tm7_fc: Dictionary = tm7_e.get("foreman_config", {}) as Dictionary
+	_assert(
+		bool(tox_m7_val.get("valid", false))
+		and not tm7_pr.has("pt_hacked_godmode")
+		and not tm7_pr.has("pt_demo_craters")
+		and not tm7_pr.has("pt_demo_collapse")
+		and int(tm7_pr.get("pt_auto_foreman", 0)) == 1
+		and int(tm7_pr.get("pt_demo_crit", 0)) == 3
+		and int(tm7_pr.get("pt_elem_charges", 0)) == 5
+		and int(tm7_pr.get("pt_auto_targeting", 0)) == 3
+		and str(tm7_fc.get("priority", "")) == "balanced"
+		and str(tm7_fc.get("preferred_crew", "")) == "all"
+		and is_equal_approx(float(tm7_fc.get("min_reserve_pct", -1.0)), 0.80)
+		and is_equal_approx(float(tm7_fc.get("refinery_scrap_threshold", 0.0)), 1000.0),
+		"(m3b) Toxic prestige_ranks allowlisted & clamped to max_rank; foreman_config allowlisted & clamped"
+	)
+
+	var nan_fc_econ: Dictionary = pre_m7_econ.duplicate(true)
+	nan_fc_econ["foreman_config"] = {
+		"priority": "expansion",
+		"preferred_crew": "specialists",
+		"min_reserve_pct": "NaN",
+		"refinery_scrap_threshold": "Inf",
+	}
+	var nan_fc_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": nan_fc_econ})
+	)
+	var nan_fc: Dictionary = ((nan_fc_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary).get("foreman_config", {}) as Dictionary
+	_assert(
+		bool(nan_fc_val.get("valid", false))
+		and str(nan_fc.get("priority", "")) == "expansion"
+		and str(nan_fc.get("preferred_crew", "")) == "specialists"
+		and is_equal_approx(float(nan_fc.get("min_reserve_pct", -1.0)), 0.20)
+		and is_equal_approx(float(nan_fc.get("refinery_scrap_threshold", 0.0)), 500000.0),
+		"(m3c) NaN/Inf foreman_config numeric fields fall back cleanly to safe defaults (0.20, 500000)"
 	)
 
 

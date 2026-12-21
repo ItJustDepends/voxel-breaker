@@ -1,0 +1,142 @@
+{
+	"version": 1,
+	"branches": [
+		{"id": "demolition", "name": "Demolition", "color": [1.0, 0.44, 0.20, 1.0]},
+		{"id": "automation", "name": "Automation", "color": [0.28, 0.82, 1.0, 1.0]},
+		{"id": "elemental", "name": "Elemental", "color": [0.76, 0.44, 1.0, 1.0]}
+	],
+	"nodes": [
+		{
+			"id": "pt_demo_craters",
+			"name": "Seismic Craters",
+			"branch": "demolition",
+			"tier": 1,
+			"parent_id": "",
+			"max_rank": 5,
+			"base_cost": 1,
+			"cost_step": 1,
+			"desc": "+10% Crater Radius per rank across all strikes, blasts, and artillery."
+		},
+		{
+			"id": "pt_demo_collapse",
+			"name": "Avalanche Salvage",
+			"branch": "demolition",
+			"tier": 2,
+			"parent_id": "pt_demo_craters",
+			"max_rank": 5,
+			"base_cost": 1,
+			"cost_step": 1,
+			"desc": "+25% Structural Collapse Scrap multiplier per rank when towers topple."
+		},
+		{
+			"id": "pt_demo_armor",
+			"name": "Armor Piercer",
+			"branch": "demolition",
+			"tier": 3,
+			"parent_id": "pt_demo_collapse",
+			"max_rank": 5,
+			"base_cost": 2,
+			"cost_step": 1,
+			"desc": "+20% armor-piercing Ball Damage per rank against armored and reinforced masonry."
+		},
+		{
+			"id": "pt_demo_crit",
+			"name": "Critical Demolition",
+			"branch": "demolition",
+			"tier": 4,
+			"parent_id": "pt_demo_armor",
+			"max_rank": 3,
+			"base_cost": 3,
+			"cost_step": 2,
+			"desc": "+12% chance per rank (up to 36%) for devastating 2.5x Critical Demolition hits!"
+		},
+		{
+			"id": "pt_auto_foreman",
+			"name": "Programmable Foreman",
+			"branch": "automation",
+			"tier": 1,
+			"parent_id": "",
+			"max_rank": 1,
+			"base_cost": 1,
+			"cost_step": 0,
+			"desc": "Unlocks the Programmable Auto-Foreman with custom upgrade priority & Scrap reserve rules."
+		},
+		{
+			"id": "pt_auto_targeting",
+			"name": "Smart Crew Targeting",
+			"branch": "automation",
+			"tier": 2,
+			"parent_id": "pt_auto_foreman",
+			"max_rank": 5,
+			"base_cost": 1,
+			"cost_step": 1,
+			"desc": "+15% Crew speed efficiency and live idle Scrap/s output per rank."
+		},
+		{
+			"id": "pt_auto_offline",
+			"name": "Night Shift Logistics",
+			"branch": "automation",
+			"tier": 3,
+			"parent_id": "pt_auto_targeting",
+			"max_rank": 5,
+			"base_cost": 2,
+			"cost_step": 1,
+			"desc": "+20% offline earnings rate and +2h max offline cap per rank."
+		},
+		{
+			"id": "pt_auto_refinery",
+			"name": "Automated Refinery",
+			"branch": "automation",
+			"tier": 4,
+			"parent_id": "pt_auto_offline",
+			"max_rank": 3,
+			"base_cost": 3,
+			"cost_step": 2,
+			"desc": "Unlocks Auto-Refinery transmutation and +15% Refinery yield per rank."
+		},
+		{
+			"id": "pt_elem_charges",
+			"name": "Arc Capacitor",
+			"branch": "elemental",
+			"tier": 1,
+			"parent_id": "",
+			"max_rank": 5,
+			"base_cost": 1,
+			"cost_step": 1,
+			"desc": "+1 max Elemental Bat Charge per rank for longer elemental barrages."
+		},
+		{
+			"id": "pt_elem_compound",
+			"name": "Compound Catalyst",
+			"branch": "elemental",
+			"tier": 2,
+			"parent_id": "pt_elem_charges",
+			"max_rank": 5,
+			"base_cost": 1,
+			"cost_step": 1,
+			"desc": "+25% Elemental Reaction Scrap & Essence yield per rank."
+		},
+		{
+			"id": "pt_elem_evo_disc",
+			"name": "Evolution Blueprints",
+			"branch": "elemental",
+			"tier": 3,
+			"parent_id": "pt_elem_compound",
+			"max_rank": 5,
+			"base_cost": 2,
+			"cost_step": 1,
+			"desc": "-10% Projectile Evolution unlock costs per rank (up to -50% off)."
+		},
+		{
+			"id": "pt_elem_infusion",
+			"name": "Primal Infusion",
+			"branch": "elemental",
+			"tier": 4,
+			"parent_id": "pt_elem_evo_disc",
+			"max_rank": 3,
+			"base_cost": 3,
+			"cost_step": 2,
+			"desc": "Start every stage with permanent Elemental Charge plus +20% elemental damage per rank."
+		}
+	]
+}

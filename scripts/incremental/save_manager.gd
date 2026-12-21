@@ -71,6 +71,34 @@ const VALID_BOSS_IDS: PackedStringArray = [
 	"clockwork_colossus",
 	"worldbreaker",
 ]
+const PRESTIGE_NODE_MAX_RANKS: Dictionary = {
+	"pt_demo_craters": 5,
+	"pt_demo_collapse": 5,
+	"pt_demo_armor": 5,
+	"pt_demo_crit": 3,
+	"pt_auto_foreman": 1,
+	"pt_auto_targeting": 5,
+	"pt_auto_offline": 5,
+	"pt_auto_refinery": 3,
+	"pt_elem_charges": 5,
+	"pt_elem_compound": 5,
+	"pt_elem_evo_disc": 5,
+	"pt_elem_infusion": 3,
+}
+const VALID_FOREMAN_PRIORITIES: PackedStringArray = [
+	"balanced",
+	"crew",
+	"balls",
+	"elemental",
+	"expansion",
+]
+const VALID_FOREMAN_CREW: PackedStringArray = [
+	"all",
+	"batters",
+	"cannons",
+	"drones",
+	"specialists",
+]
 
 static var _save_path_override: String = ""
 
@@ -178,6 +206,10 @@ static func _build_raw_payload_from_sim(
 		raw_payload["bosses_defeated"] = econ_dict["bosses_defeated"]
 	if econ_dict.has("boss_records"):
 		raw_payload["boss_records"] = econ_dict["boss_records"]
+	if econ_dict.has("prestige_ranks"):
+		raw_payload["prestige_ranks"] = econ_dict["prestige_ranks"]
+	if econ_dict.has("foreman_config"):
+		raw_payload["foreman_config"] = econ_dict["foreman_config"]
 
 	if not settings_override.is_empty():
 		raw_payload["settings"] = settings_override
@@ -1025,6 +1057,13 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 	var clean_boss_records: Dictionary = _sanitize_boss_records(
 		raw_econ.get("boss_records", src.get("boss_records", {}))
 	)
+	# Sanitize Milestone 7 Prestige Skill Tree & Programmable Foreman (100% backward-compatible)
+	var clean_prestige_ranks: Dictionary = _sanitize_prestige_ranks(
+		raw_econ.get("prestige_ranks", src.get("prestige_ranks", {}))
+	)
+	var clean_foreman_config: Dictionary = _sanitize_foreman_config(
+		raw_econ.get("foreman_config", src.get("foreman_config", {}))
+	)
 
 	var clean_econ: Dictionary = {
 		"version": 3,
@@ -1058,6 +1097,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"active_evolutions": clean_active_evolutions,
 		"bosses_defeated": clean_bosses_defeated,
 		"boss_records": clean_boss_records,
+		"prestige_ranks": clean_prestige_ranks,
+		"foreman_config": clean_foreman_config,
 		"levels": clean_levels,
 	}
 
@@ -1082,6 +1123,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"active_evolutions": clean_active_evolutions.duplicate(true),
 		"bosses_defeated": clean_bosses_defeated.duplicate(),
 		"boss_records": clean_boss_records.duplicate(true),
+		"prestige_ranks": clean_prestige_ranks.duplicate(true),
+		"foreman_config": clean_foreman_config.duplicate(true),
 		"settings": clean_m4_settings,
 		"economy": clean_econ,
 	}
@@ -1268,6 +1311,66 @@ static func _sanitize_boss_records(val: Variant) -> Dictionary:
 				"defeats": defs,
 			}
 	return out
+
+
+static func _sanitize_prestige_ranks(val: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if not (val is Dictionary):
+		return out
+	for k: Variant in (val as Dictionary).keys():
+		if k == null:
+			continue
+		var nid: String = str(k).strip_edges().to_lower()
+		if not PRESTIGE_NODE_MAX_RANKS.has(nid):
+			continue
+		var max_rk: int = int(PRESTIGE_NODE_MAX_RANKS[nid])
+		var rk: int = _sanitize_int((val as Dictionary)[k], 0, max_rk, 0)
+		if rk > 0:
+			out[nid] = rk
+	return out
+
+
+static func _sanitize_foreman_config(val: Variant) -> Dictionary:
+	var src: Dictionary = (val as Dictionary) if val is Dictionary else {}
+	var prio: String = str(src.get("priority", "balanced")).strip_edges().to_lower()
+	if not VALID_FOREMAN_PRIORITIES.has(prio):
+		prio = "balanced"
+	var crew: String = str(src.get("preferred_crew", "all")).strip_edges().to_lower()
+	if not VALID_FOREMAN_CREW.has(crew):
+		crew = "all"
+
+	var reserve: float = 0.20
+	var res_raw: Variant = src.get("min_reserve_pct", 0.20)
+	if res_raw is float or res_raw is int:
+		var rf: float = float(res_raw)
+		reserve = 0.20 if (is_nan(rf) or is_inf(rf)) else clampf(rf, 0.0, 0.80)
+	elif res_raw is String:
+		var rs: String = (res_raw as String).strip_edges().to_lower()
+		if rs.is_valid_float() and rs != "nan" and rs != "inf" and rs != "-inf":
+			var rsf: float = rs.to_float()
+			reserve = 0.20 if (is_nan(rsf) or is_inf(rsf)) else clampf(rsf, 0.0, 0.80)
+
+	var thresh: float = 500000.0
+	var th_raw: Variant = src.get("refinery_scrap_threshold", 500000.0)
+	if th_raw is float or th_raw is int:
+		var tf: float = float(th_raw)
+		thresh = 500000.0 if (is_nan(tf) or is_inf(tf)) else clampf(tf, 1000.0, MAX_CURRENCY_VALUE)
+	elif th_raw is String:
+		var ts: String = (th_raw as String).strip_edges().to_lower()
+		if ts.is_valid_float() and ts != "nan" and ts != "inf" and ts != "-inf":
+			var tsf: float = ts.to_float()
+			thresh = 500000.0 if (is_nan(tsf) or is_inf(tsf)) else clampf(tsf, 1000.0, MAX_CURRENCY_VALUE)
+
+	return {
+		"enabled": bool(src.get("enabled", false)),
+		"priority": prio,
+		"min_reserve_pct": reserve,
+		"buy_milestones_only": bool(src.get("buy_milestones_only", false)),
+		"preferred_crew": crew,
+		"auto_stage_advance": bool(src.get("auto_stage_advance", true)),
+		"auto_refinery_enabled": bool(src.get("auto_refinery_enabled", false)),
+		"refinery_scrap_threshold": thresh,
+	}
 
 
 static func _sanitize_m4_settings(val: Variant) -> Dictionary:

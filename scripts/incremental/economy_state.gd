@@ -12,6 +12,8 @@ const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
+const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -133,6 +135,9 @@ var active_evolutions: Dictionary = {} # str(elem_id) -> evo_id
 # Milestone 6: Boss Megastructures (permanent across Ascensions)
 var bosses_defeated: Array[String] = []
 var boss_records: Dictionary = {} # boss_id -> {"best_sec": float, "defeats": int}
+# Milestone 7: 3-Branch Prestige Skill Tree & Programmable Foreman (permanent across Ascensions)
+var prestige_ranks: Dictionary = {} # node_id -> rank (int)
+var foreman_config: Dictionary = AutoForemanScript.default_config()
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
 var colorblind_mode: bool = false
@@ -194,6 +199,12 @@ var cached_relic_essence_retain: float = 0.0
 var cached_relic_auto_refine_lv: int = 0
 var cached_relic_split_bonus: int = 0
 var cached_relic_all_yield_mult: float = 1.0
+var cached_prestige_crit_chance: float = 0.0
+var cached_prestige_crit_mult: float = 2.5
+var cached_prestige_elem_dmg_mult: float = 1.0
+var cached_prestige_starting_charge: int = 0
+var cached_prestige_refinery_mult: float = 1.0
+var cached_prestige_evo_discount: float = 1.0
 
 # O(1) affordability thresholds updated in recompute_stats()
 var _min_scrap_upgrade_cost: float = INF
@@ -282,6 +293,8 @@ func reset_all() -> void:
 	active_evolutions.clear()
 	bosses_defeated.clear()
 	boss_records.clear()
+	prestige_ranks.clear()
+	foreman_config = AutoForemanScript.default_config()
 	damage_number_density = 2
 	camera_shake_scale = 1.0
 	colorblind_mode = false
@@ -797,7 +810,7 @@ func try_buy_refinery(id: String) -> Dictionary:
 	var credited: Dictionary = {}
 	for k: Variant in grants.keys():
 		var out_cur: String = str(k)
-		var out_amt: float = float(grants[k])
+		var out_amt: float = float(grants[k]) * cached_prestige_refinery_mult
 		credited[out_cur] = ledger.grant_raw(out_cur, out_amt, "refinery")
 
 	refinery_counts[id] = int(refinery_counts.get(id, 0)) + 1
@@ -974,15 +987,16 @@ func has_any_affordable_upgrade() -> bool:
 
 func _evolution_cost_map(node: Dictionary) -> Dictionary:
 	var cost_map: Dictionary = {}
+	var disc: float = clampf(cached_prestige_evo_discount, 0.50, 1.0)
 	var c_scrap: float = float(node.get("cost_scrap", 0.0))
 	var c_essence: float = float(node.get("cost_essence", 0.0))
 	var c_shards: int = int(node.get("cost_shards", 0))
 	if c_scrap > 0.0:
-		cost_map["scrap"] = c_scrap
+		cost_map["scrap"] = floor(c_scrap * disc)
 	if c_essence > 0.0:
-		cost_map["essence"] = c_essence
+		cost_map["essence"] = floor(c_essence * disc)
 	if c_shards > 0:
-		cost_map["shards"] = float(c_shards)
+		cost_map["shards"] = float(maxi(1, int(round(float(c_shards) * disc))))
 	return cost_map
 
 
@@ -1096,6 +1110,91 @@ func get_boss_unlock_bonuses() -> Dictionary:
 	}
 
 
+# --- Milestone 7: 3-Branch Prestige Skill Tree ---
+
+func get_prestige_rank(id: String) -> int:
+	if id.is_empty():
+		return 0
+	return maxi(0, int(prestige_ranks.get(id, 0)))
+
+
+func can_buy_prestige_node(id: String) -> bool:
+	var node: Dictionary = PrestigeTreeScript.get_node(id)
+	if node.is_empty():
+		return false
+	var cur_rk: int = get_prestige_rank(id)
+	if cur_rk >= int(node.get("max_rank", 1)):
+		return false
+	var parent_id: String = str(node.get("parent_id", ""))
+	if not parent_id.is_empty() and get_prestige_rank(parent_id) <= 0:
+		return false
+	var cost: int = PrestigeTreeScript.get_node_cost(id, cur_rk)
+	return cost > 0 and ledger.can_afford({"permits": float(cost)})
+
+
+func try_buy_prestige_node(id: String) -> bool:
+	if not can_buy_prestige_node(id):
+		return false
+	var cur_rk: int = get_prestige_rank(id)
+	var cost: int = PrestigeTreeScript.get_node_cost(id, cur_rk)
+	if not ledger.spend({"permits": float(cost)}):
+		return false
+	prestige_ranks[id] = cur_rk + 1
+	recompute_stats()
+	return true
+
+
+func respec_prestige_tree() -> int:
+	var refunded: int = 0
+	for k: Variant in prestige_ranks.keys():
+		var nid: String = str(k)
+		refunded += PrestigeTreeScript.get_total_invested_cost(nid, int(prestige_ranks[k]))
+	prestige_ranks.clear()
+	if refunded > 0:
+		var acct := ledger.get_account("permits")
+		acct.current += float(refunded)
+		if acct.current > acct.peak_balance:
+			acct.peak_balance = acct.current
+		acct.unlocked = true
+		acct.discovered = true
+	recompute_stats()
+	return refunded
+
+
+func get_prestige_bonuses() -> Dictionary:
+	var r_crater: int = get_prestige_rank("pt_demo_craters")
+	var r_coll: int = get_prestige_rank("pt_demo_collapse")
+	var r_armor: int = get_prestige_rank("pt_demo_armor")
+	var r_crit: int = get_prestige_rank("pt_demo_crit")
+	var r_fore: int = get_prestige_rank("pt_auto_foreman")
+	var r_targ: int = get_prestige_rank("pt_auto_targeting")
+	var r_off: int = get_prestige_rank("pt_auto_offline")
+	var r_ref: int = get_prestige_rank("pt_auto_refinery")
+	var r_chg: int = get_prestige_rank("pt_elem_charges")
+	var r_comp: int = get_prestige_rank("pt_elem_compound")
+	var r_disc: int = get_prestige_rank("pt_elem_evo_disc")
+	var r_inf: int = get_prestige_rank("pt_elem_infusion")
+	return {
+		"crater_mult": 1.0 + 0.10 * float(r_crater),
+		"collapse_scrap_mult": 1.0 + 0.25 * float(r_coll),
+		"armor_dmg_mult": 1.0 + 0.20 * float(r_armor),
+		"crit_chance": clampf(0.12 * float(r_crit), 0.0, 0.75),
+		"crit_mult": 2.5,
+		"foreman_unlocked": (total_ascensions >= 1 or r_fore > 0),
+		"crew_efficiency_mult": 1.0 + 0.15 * float(r_targ),
+		"offline_rate_mult": 1.0 + 0.20 * float(r_off),
+		"offline_cap_hours_bonus": 2.0 * float(r_off),
+		"auto_refinery_unlocked": (r_ref > 0),
+		"refinery_yield_mult": 1.0 + 0.15 * float(r_ref),
+		"bat_charge_bonus": r_chg,
+		"reaction_mult": 1.0 + 0.25 * float(r_comp),
+		"evo_cost_mult": clampf(1.0 - 0.10 * float(r_disc), 0.50, 1.0),
+		"starting_elem_charge": r_inf,
+		"elem_dmg_mult": 1.0 + 0.20 * float(r_inf),
+		"total_ranks": r_crater + r_coll + r_armor + r_crit + r_fore + r_targ + r_off + r_ref + r_chg + r_comp + r_disc + r_inf,
+	}
+
+
 func calc_pending_permits() -> int:
 	var div_lv: int = get_level("asc_permit_dividends")
 	var div_mult: float = 1.0 + 0.25 * float(div_lv)
@@ -1194,8 +1293,18 @@ func recompute_stats() -> void:
 	cached_relic_all_yield_mult = 1.0 + 1.0 * float(get_level("rel_mythic_armory"))
 
 	var boss_bonuses: Dictionary = get_boss_unlock_bonuses()
+	var pt_bonuses: Dictionary = get_prestige_bonuses()
+	cached_prestige_crit_chance = float(pt_bonuses["crit_chance"])
+	cached_prestige_crit_mult = float(pt_bonuses["crit_mult"])
+	cached_prestige_elem_dmg_mult = float(pt_bonuses["elem_dmg_mult"])
+	cached_prestige_starting_charge = int(pt_bonuses["starting_elem_charge"])
+	cached_prestige_refinery_mult = float(pt_bonuses["refinery_yield_mult"])
+	cached_prestige_evo_discount = float(pt_bonuses["evo_cost_mult"])
+	cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"])
+
 	var elem_surge_lv: int = get_level("elem_reaction_surge")
-	cached_elem_essence_mult = (1.0 + 0.50 * float(elem_surge_lv)) * cached_relic_all_yield_mult * float(boss_bonuses["reaction_mult"])
+	var react_meta_mult: float = float(boss_bonuses["reaction_mult"]) * float(pt_bonuses["reaction_mult"])
+	cached_elem_essence_mult = (1.0 + 0.50 * float(elem_surge_lv)) * cached_relic_all_yield_mult * react_meta_mult
 
 	var upg_balls: int = get_level("upg_max_balls")
 	var asc_balls: int = get_level("asc_starter_balls") * 2
@@ -1209,7 +1318,7 @@ func recompute_stats() -> void:
 		if total_permits_earned <= PERMIT_SOFTCAP
 		else 1.0 + 15.0 + 0.75 * log(1.0 + float(total_permits_earned - PERMIT_SOFTCAP))
 	)
-	cached_ball_dmg = pow(1.30, float(dmg_lv)) * dmg_ms * permit_dmg_mult
+	cached_ball_dmg = pow(1.30, float(dmg_lv)) * dmg_ms * permit_dmg_mult * float(pt_bonuses["armor_dmg_mult"])
 
 	var bat_lv: int = get_level("upg_charge_swing")
 	var bat_ms: float = float(milestone_info(bat_lv)["mult"])
@@ -1217,7 +1326,7 @@ func recompute_stats() -> void:
 	cached_player_swing_mult = pow(1.40, float(bat_lv)) * bat_ms * (1.0 + 0.40 * float(asc_bat)) * float(boss_bonuses["sweet_spot_mult"])
 
 	var crater_lv: int = get_level("upg_crater_radius")
-	cached_crater_mult = (1.0 + 0.12 * float(crater_lv)) * (1.0 + 0.08 * float(asc_bat))
+	cached_crater_mult = (1.0 + 0.12 * float(crater_lv)) * (1.0 + 0.08 * float(asc_bat)) * float(pt_bonuses["crater_mult"])
 
 	var ref_lv: int = mini(get_level("upg_scrap_magnet"), 25)
 	var ref_ms: float = float(milestone_info(ref_lv)["mult"])
@@ -1247,12 +1356,23 @@ func recompute_stats() -> void:
 		"base": 1.0,
 		"upgrades": 1.0 + 0.50 * float(elem_surge_lv),
 		"relics": cached_relic_all_yield_mult,
-		"bosses": float(boss_bonuses["reaction_mult"]),
+		"bosses": react_meta_mult,
 		"total": cached_elem_essence_mult,
 	})
 	ledger.set_multiplier_breakdown("permits", {"base": 1.0, "total": 1.0})
 	ledger.set_multiplier_breakdown("relics", {"base": 1.0, "total": 1.0})
 
+	_recompute_secondary_stats(boss_bonuses, pt_bonuses, lab_lv, elem_surge_lv)
+	_recompute_frenzy_bonuses()
+	_recompute_min_upgrade_costs()
+
+
+func _recompute_secondary_stats(
+	boss_bonuses: Dictionary,
+	pt_bonuses: Dictionary,
+	lab_lv: int,
+	elem_surge_lv: int
+) -> void:
 	var rcy_lv: int = get_level("upg_recycle_speed")
 	var asc_rcy: int = get_level("asc_rapid_recycle")
 	cached_recycle_cd = clampf(1.5 * pow(0.80, float(rcy_lv)) * pow(0.80, float(asc_rcy)), 0.12, 1.5)
@@ -1260,22 +1380,27 @@ func recompute_stats() -> void:
 	var asc_trn: int = get_level("asc_crew_training")
 	var syn_drill: int = get_level("syn_twin_cannons")
 	var rookie_bonus: float = 1.0 + 0.05 * float(syn_drill) * float(mini(50, unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER]))
-	cached_worker_speed_mult = (1.0 + 0.25 * float(asc_trn)) * rookie_bonus * float(boss_bonuses["crew_output_mult"])
+	cached_worker_speed_mult = (
+		(1.0 + 0.25 * float(asc_trn))
+		* rookie_bonus
+		* float(boss_bonuses["crew_output_mult"])
+		* float(pt_bonuses["crew_efficiency_mult"])
+	)
 
 	var off_lv: int = get_level("exp_offline_foreman")
-	cached_offline_hours = clampf(4.0 + 2.5 * float(off_lv), 4.0, 24.0)
-	cached_offline_eff = clampf(0.60 + 0.05 * float(off_lv), 0.60, 1.0)
+	cached_offline_hours = clampf(4.0 + 2.5 * float(off_lv) + float(pt_bonuses["offline_cap_hours_bonus"]), 4.0, 34.0)
+	cached_offline_eff = clampf((0.60 + 0.05 * float(off_lv)) * float(pt_bonuses["offline_rate_mult"]), 0.60, 2.0)
 
 	var syn_avl: int = get_level("syn_avalanche_bonus")
 	cached_collapse_scrap_mult = (
 		BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE
 		+ float(syn_avl) * BalanceConfigScript.COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV
-	) * float(boss_bonuses["collapse_scrap_mult"])
+	) * float(boss_bonuses["collapse_scrap_mult"]) * float(pt_bonuses["collapse_scrap_mult"])
 
 	var syn_thm: int = get_level("syn_thermal_forge")
 	cached_reaction_scrap_mult = (
 		2.5 + float(syn_thm) * 0.75 + float(lab_lv) * 0.25 + float(elem_surge_lv) * 0.5
-	) * float(boss_bonuses["reaction_mult"])
+	) * float(boss_bonuses["reaction_mult"]) * float(pt_bonuses["reaction_mult"])
 
 	var syn_pin: int = get_level("syn_pinata_luck")
 	var asc_gld: int = get_level("asc_golden_age")
@@ -1302,9 +1427,6 @@ func recompute_stats() -> void:
 
 	cached_shard_bonus = get_level("asc_shard_harvester")
 	cached_expand_discount = pow(0.65, float(get_level("asc_fast_expand")))
-
-	_recompute_frenzy_bonuses()
-	_recompute_min_upgrade_costs()
 
 
 func _recompute_min_upgrade_costs() -> void:
@@ -1382,6 +1504,8 @@ func to_dict() -> Dictionary:
 		"active_evolutions": active_evolutions.duplicate(true),
 		"bosses_defeated": bosses_defeated.duplicate(),
 		"boss_records": boss_records.duplicate(true),
+		"prestige_ranks": prestige_ranks.duplicate(true),
+		"foreman_config": AutoForemanScript.sanitize_config(foreman_config),
 		"settings": {
 			"damage_number_density": damage_number_density,
 			"camera_shake_scale": camera_shake_scale,
@@ -1554,3 +1678,17 @@ func _load_m5_m6_collections(d: Dictionary) -> void:
 			}
 			if def_cnt > 0 and not bosses_defeated.has(bid):
 				bosses_defeated.append(bid)
+
+	prestige_ranks.clear()
+	var pr_v: Variant = d.get("prestige_ranks", {})
+	if pr_v is Dictionary:
+		for k: Variant in (pr_v as Dictionary).keys():
+			var nid: String = str(k).strip_edges()
+			if not PrestigeTreeScript.is_valid_id(nid):
+				continue
+			var node: Dictionary = PrestigeTreeScript.get_node(nid)
+			var rk: int = clampi(int((pr_v as Dictionary)[k]), 0, int(node.get("max_rank", 1)))
+			if rk > 0:
+				prestige_ranks[nid] = rk
+	var fc_v: Variant = d.get("foreman_config", {})
+	foreman_config = AutoForemanScript.sanitize_config(fc_v as Dictionary if fc_v is Dictionary else {})

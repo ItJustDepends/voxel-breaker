@@ -234,7 +234,8 @@ static func step_balls(
 	overcharge_dmg_mult: float = 1.0,
 	crater_radius_mult: float = 1.0,
 	gravity_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
 ) -> Array[Dictionary]:
 	var all_events: Array[Dictionary] = []
 	if dt <= 0.0 or balls.is_empty():
@@ -252,7 +253,7 @@ static func step_balls(
 		if kernel != null and kernel.has_method(&"step_balls_batch"):
 			return _step_balls_rust_batch(
 				kernel, balls, grid, dt, player_pos, tempo, split_gates,
-				overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl
+				overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl, prestige_combat
 			)
 
 	# GDScript fallback when native kernel is unavailable
@@ -261,7 +262,7 @@ static func step_balls(
 			continue
 		var evs: Array[Dictionary] = step_ball(
 			ball, grid, dt, player_pos, tempo, split_gates, balls,
-			overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl
+			overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl, prestige_combat
 		)
 		if not evs.is_empty():
 			all_events.append_array(evs)
@@ -279,7 +280,8 @@ static func _step_balls_rust_batch(
 	overcharge_dmg_mult: float = 1.0,
 	crater_radius_mult: float = 1.0,
 	gravity_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	var eff_tempo: VoxelTypes.TempoConfig = (
@@ -315,7 +317,7 @@ static func _step_balls_rust_batch(
 	)
 
 	_unpack_rust_kinematics(res, balls, active_count, g_scale)
-	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult, crater_radius_mult, boss_ctrl)
+	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult, crater_radius_mult, boss_ctrl, prestige_combat)
 	for k: int in range(active_count):
 		var b: VoxelTypes.BallState = balls[_rb_idx_map[k]]
 		if b.vel.z > 0.5 and not b.meteor:
@@ -471,7 +473,8 @@ static func _unpack_rust_hits(
 	events: Array[Dictionary],
 	overcharge_dmg_mult: float = 1.0,
 	crater_radius_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
 ) -> void:
 	var hit_ball_idx: PackedInt32Array = res.get("hit_ball_idx", PackedInt32Array())
 	var hit_type: PackedInt32Array = res.get("hit_type", PackedInt32Array())
@@ -539,7 +542,7 @@ static func _unpack_rust_hits(
 						var cz_f: int = fcidx / stride_z
 						var rem_f: int = fcidx - cz_f * stride_z
 						fcell = Vector3i(rem_f % gw, rem_f / gw, cz_f)
-				_apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult, boss_ctrl)
+				_apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult, boss_ctrl, prestige_combat.w)
 			HIT_VOXEL:
 				var cidx: int = hit_cell_idx[hi]
 				if cidx >= 0 and cidx < grid.materials.size():
@@ -558,7 +561,8 @@ static func _unpack_rust_hits(
 						hnorm,
 						in_vel,
 						crater_radius_mult,
-						boss_ctrl
+						boss_ctrl,
+						prestige_combat
 					)
 
 
@@ -577,115 +581,66 @@ static func _get_evolution_impact_mods(ball: VoxelTypes.BallState, grid: VoxelGr
 	return Vector3(d_mult, c_mult, force_flag)
 
 
-static func _apply_voxel_hit_events(
+static func _is_armored_target(grid: VoxelGrid, cell: Vector3i, boss_ctrl: BossControllerScript) -> bool:
+	if boss_ctrl != null and boss_ctrl.is_active():
+		return true
+	if grid == null or not grid.in_bounds(cell.x, cell.y, cell.z):
+		return false
+	var mat_id: int = grid.materials[grid.idx(cell.x, cell.y, cell.z)]
+	if mat_id == 0:
+		return false
+	var kind: int = VoxelPalettes.get_kind(mat_id)
+	if (
+		kind == VoxelTypes.BrickKind.ARMORED
+		or kind == VoxelTypes.BrickKind.REINFORCED
+		or kind == VoxelTypes.BrickKind.SHIELD_GEN
+		or kind == VoxelTypes.BrickKind.LOCK_NODE
+		or kind == VoxelTypes.BrickKind.TURRET
+		or kind == VoxelTypes.BrickKind.MAGMA_SLAG
+		or kind == VoxelTypes.BrickKind.REGEN
+	):
+		return true
+	var mat: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mat_id)
+	return mat != null and (mat.hardness >= 3 or mat.audio_mat == VoxelTypes.AudioMaterial.METAL)
+
+
+static func _compute_prestige_hit_mods(
 	ball: VoxelTypes.BallState,
 	grid: VoxelGrid,
 	best_cell: Vector3i,
 	hit_pos: Vector3,
-	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0,
-	hit_normal: Vector3 = Vector3.ZERO,
-	impact_vel: Vector3 = Vector3.ZERO,
-	crater_radius_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
-) -> Dictionary:
-	var tier: int = clampi(ball.impact_tier, 0, 4)
-	if ball.meteor and tier < 3:
-		tier = 3
-	var evo_mods: Vector3 = _get_evolution_impact_mods(ball, grid, best_cell)
-	var boss_dmg_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
-	var eff_mult: float = ball.dmg_mult * evo_mods.x * boss_dmg_mult
-	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
-		eff_mult *= overcharge_dmg_mult
-	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
-	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
-	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
-	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x * boss_dmg_mult
-	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
-	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
-	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
-	var force_brk: bool = allow_force
-	var pen_vel: Vector3 = _impact_inward_vel(impact_vel, ball.vel, hit_normal)
-	var dmg_res: Dictionary = grid.apply_ball_impact(
-		best_cell, hit_pos, dmg, force_brk, ball.element, ball.overcharged,
-		hit_normal, pen_vel, base_radius, crater_power, crater_bonus
-	)
+	boss_ctrl: BossControllerScript,
+	prestige_combat: Vector4
+) -> Vector2:
+	var p_mult: float = 1.0
+	if prestige_combat.x > 1.0 and _is_armored_target(grid, best_cell, boss_ctrl):
+		p_mult *= prestige_combat.x
+	if prestige_combat.w > 1.0 and ball.element != VoxelTypes.Element.NONE:
+		p_mult *= prestige_combat.w
+	var is_crit: float = 0.0
+	var crit_chance: float = prestige_combat.y
+	if crit_chance > 0.0:
+		var h: int = (
+			(best_cell.x * 73856093)
+			^ (best_cell.y * 19349663)
+			^ (best_cell.z * 83492791)
+			^ (ball.id * 2654435761)
+			^ (int(roundf(hit_pos.x * 31.0)) * 12582917)
+			^ (int(roundf(hit_pos.z * 31.0)) * 4256233)
+		)
+		var roll: float = float(h & 0xFFFF) / 65536.0
+		if roll < crit_chance:
+			is_crit = 1.0
+			p_mult *= maxf(1.0, prestige_combat.z)
+	return Vector2(p_mult, is_crit)
 
-	var broken: bool = bool(dmg_res.get("broken", false))
-	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))
-	var is_shielded: bool = bool(dmg_res.get("shielded", false))
-	var mat_id: int = int(dmg_res.get("mat_id", 0))
-	var extra_broken: int = maxi(0, int(dmg_res.get("extra_broken", 0)))
 
-	if is_shielded:
-		events.append({
-			"type": "shield_deflect",
-			"cell": best_cell,
-			"pos": dmg_res.get("pos", hit_pos),
-			"mat_id": mat_id,
-			"ball_id": ball.id,
-			"hit_source": ball.last_hit_source,
-			"direct": true,
-		})
-	elif broken:
-		var brk_ev: Dictionary = {
-			"type": "brick_break",
-			"cell": best_cell,
-			"pos": dmg_res.get("pos", hit_pos),
-			"mat_id": mat_id,
-			"color": dmg_res.get("color", Color.WHITE),
-			"kind": hit_kind,
-			"score": dmg_res.get("score", 100),
-			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
-			"source": "ball",
-			"hit_source": ball.last_hit_source,
-			"direct": true,
-			"ball_id": ball.id,
-			"element": ball.element,
-			"overcharged": ball.overcharged,
-			"impact_tier": tier,
-			"evolution_id": ball.evolution_id,
-			"dmg_mult": ball.dmg_mult,
-			"worker_shot": ball.worker_shot,
-			"extra_broken": extra_broken,
-			"crater_cells": dmg_res.get("crater_cells", []),
-		}
-		if dmg_res.has("rubble_positions"):
-			brk_ev["rubble_positions"] = dmg_res["rubble_positions"]
-			brk_ev["rubble_colors"] = dmg_res.get("rubble_colors", PackedColorArray())
-		events.append(brk_ev)
-	elif bool(dmg_res.get("hit", false)):
-		var hit_ev: Dictionary = {
-			"type": "brick_hit",
-			"cell": best_cell,
-			"pos": dmg_res.get("pos", hit_pos),
-			"mat_id": mat_id,
-			"kind": hit_kind,
-			"hp_left": dmg_res.get("hp_left", 1),
-			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
-			"hit_source": ball.last_hit_source,
-			"direct": true,
-			"ball_id": ball.id,
-			"element": ball.element,
-			"overcharged": ball.overcharged,
-			"impact_tier": tier,
-			"evolution_id": ball.evolution_id,
-			"extra_broken": extra_broken,
-			"dmg_mult": ball.dmg_mult,
-		}
-		if dmg_res.has("rubble_positions"):
-			hit_ev["rubble_positions"] = dmg_res["rubble_positions"]
-			hit_ev["rubble_colors"] = dmg_res.get("rubble_colors", PackedColorArray())
-		events.append(hit_ev)
-
-	if hit_kind == VoxelTypes.BrickKind.BUMPER:
-		events.append({
-			"type": "bumper_hit",
-			"cell": best_cell,
-			"pos": dmg_res.get("pos", hit_pos),
-			"ball_id": ball.id,
-		})
-
+static func _append_crater_and_unlock_events(
+	dmg_res: Dictionary,
+	ball: VoxelTypes.BallState,
+	hit_pos: Vector3,
+	events: Array[Dictionary]
+) -> void:
 	var unlocks_var: Variant = dmg_res.get("group_unlocks", [])
 	if unlocks_var is Array:
 		for gu_var: Variant in unlocks_var:
@@ -713,6 +668,131 @@ static func _apply_voxel_hit_events(
 						"dmg_mult": ball.dmg_mult,
 					})
 
+
+static func _apply_voxel_hit_events(
+	ball: VoxelTypes.BallState,
+	grid: VoxelGrid,
+	best_cell: Vector3i,
+	hit_pos: Vector3,
+	events: Array[Dictionary],
+	overcharge_dmg_mult: float = 1.0,
+	hit_normal: Vector3 = Vector3.ZERO,
+	impact_vel: Vector3 = Vector3.ZERO,
+	crater_radius_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
+) -> Dictionary:
+	var tier: int = clampi(ball.impact_tier, 0, 4)
+	if ball.meteor and tier < 3:
+		tier = 3
+	var evo_mods: Vector3 = _get_evolution_impact_mods(ball, grid, best_cell)
+	var boss_dmg_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
+	var p_mods: Vector2 = _compute_prestige_hit_mods(ball, grid, best_cell, hit_pos, boss_ctrl, prestige_combat)
+	var is_crit: bool = p_mods.y > 0.5
+	var eff_mult: float = ball.dmg_mult * evo_mods.x * boss_dmg_mult * p_mods.x
+	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
+		eff_mult *= overcharge_dmg_mult
+	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
+	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
+	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
+	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x * boss_dmg_mult * p_mods.x
+	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
+	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
+	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
+	var force_brk: bool = allow_force
+	var pen_vel: Vector3 = _impact_inward_vel(impact_vel, ball.vel, hit_normal)
+	var dmg_res: Dictionary = grid.apply_ball_impact(
+		best_cell, hit_pos, dmg, force_brk, ball.element, ball.overcharged,
+		hit_normal, pen_vel, base_radius, crater_power, crater_bonus
+	)
+
+	var broken: bool = bool(dmg_res.get("broken", false))
+	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))
+	var is_shielded: bool = bool(dmg_res.get("shielded", false))
+	var mat_id: int = int(dmg_res.get("mat_id", 0))
+	var extra_broken: int = maxi(0, int(dmg_res.get("extra_broken", 0)))
+
+	if is_crit and not is_shielded and (broken or bool(dmg_res.get("hit", false))):
+		events.append({
+			"type": "crit_demolition",
+			"pos": dmg_res.get("pos", hit_pos),
+			"cell": best_cell,
+			"mult": maxf(1.0, prestige_combat.z),
+			"ball_id": ball.id,
+		})
+
+	if is_shielded:
+		events.append({
+			"type": "shield_deflect",
+			"cell": best_cell,
+			"pos": dmg_res.get("pos", hit_pos),
+			"mat_id": mat_id,
+			"ball_id": ball.id,
+			"hit_source": ball.last_hit_source,
+			"direct": true,
+		})
+	elif broken:
+		var brk_ev: Dictionary = {
+			"type": "brick_break",
+			"cell": best_cell,
+			"pos": dmg_res.get("pos", hit_pos),
+			"mat_id": mat_id,
+			"color": dmg_res.get("color", Color.WHITE),
+			"kind": hit_kind,
+			"score": dmg_res.get("score", 100),
+			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
+			"source": "ball",
+			"hit_source": ball.last_hit_source,
+			"direct": true,
+			"ball_id": ball.id,
+			"element": ball.element,
+			"overcharged": ball.overcharged,
+			"crit": is_crit,
+			"impact_tier": tier,
+			"evolution_id": ball.evolution_id,
+			"dmg_mult": ball.dmg_mult,
+			"worker_shot": ball.worker_shot,
+			"extra_broken": extra_broken,
+			"crater_cells": dmg_res.get("crater_cells", []),
+		}
+		if dmg_res.has("rubble_positions"):
+			brk_ev["rubble_positions"] = dmg_res["rubble_positions"]
+			brk_ev["rubble_colors"] = dmg_res.get("rubble_colors", PackedColorArray())
+		events.append(brk_ev)
+	elif bool(dmg_res.get("hit", false)):
+		var hit_ev: Dictionary = {
+			"type": "brick_hit",
+			"cell": best_cell,
+			"pos": dmg_res.get("pos", hit_pos),
+			"mat_id": mat_id,
+			"kind": hit_kind,
+			"hp_left": dmg_res.get("hp_left", 1),
+			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
+			"hit_source": ball.last_hit_source,
+			"direct": true,
+			"ball_id": ball.id,
+			"element": ball.element,
+			"overcharged": ball.overcharged,
+			"crit": is_crit,
+			"impact_tier": tier,
+			"evolution_id": ball.evolution_id,
+			"extra_broken": extra_broken,
+			"dmg_mult": ball.dmg_mult,
+		}
+		if dmg_res.has("rubble_positions"):
+			hit_ev["rubble_positions"] = dmg_res["rubble_positions"]
+			hit_ev["rubble_colors"] = dmg_res.get("rubble_colors", PackedColorArray())
+		events.append(hit_ev)
+
+	if hit_kind == VoxelTypes.BrickKind.BUMPER:
+		events.append({
+			"type": "bumper_hit",
+			"cell": best_cell,
+			"pos": dmg_res.get("pos", hit_pos),
+			"ball_id": ball.id,
+		})
+
+	_append_crater_and_unlock_events(dmg_res, ball, hit_pos, events)
 	return dmg_res
 
 
@@ -806,7 +886,8 @@ static func step_ball(
 	overcharge_dmg_mult: float = 1.0,
 	crater_radius_mult: float = 1.0,
 	gravity_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	if not ball.active or dt <= 0.0:
@@ -871,7 +952,7 @@ static func step_ball(
 		if hit.type == HIT_WALL:
 			keep_stepping = _resolve_wall_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, gravity_mult)
 		elif hit.type == HIT_VOXEL:
-			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl)
+			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl, prestige_combat)
 		if not keep_stepping:
 			break
 
@@ -883,7 +964,7 @@ static func step_ball(
 
 	if ball.active:
 		_clamp_and_normalize_ball(ball, cmin, cmax, grid_max_z, any_bounce)
-		_scan_lightning_flyby_gd(ball, grid, dt, events, overcharge_dmg_mult, boss_ctrl)
+		_scan_lightning_flyby_gd(ball, grid, dt, events, overcharge_dmg_mult, boss_ctrl, prestige_combat.w)
 
 	return events
 
@@ -895,7 +976,8 @@ static func _apply_lightning_flyby_shock(
 	hit_pos: Vector3,
 	events: Array[Dictionary],
 	overcharge_dmg_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	elem_dmg_mult: float = 1.0
 ) -> void:
 	if not grid.in_bounds(cell.x, cell.y, cell.z) or not grid.is_solid(cell.x, cell.y, cell.z):
 		return
@@ -907,7 +989,7 @@ static func _apply_lightning_flyby_shock(
 	var boss_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
 	var chip_dmg: int = maxi(
 		1,
-		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult) * evo_flyby_mult * boss_mult))
+		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult) * evo_flyby_mult * boss_mult * maxf(1.0, elem_dmg_mult)))
 	)
 	var dmg_res: Dictionary = grid.damage_cell(cell, chip_dmg, false)
 	var target_pos: Vector3 = dmg_res.get("pos", hit_pos)
@@ -968,7 +1050,8 @@ static func _scan_lightning_flyby_gd(
 	dt: float,
 	events: Array[Dictionary],
 	overcharge_dmg_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	elem_dmg_mult: float = 1.0
 ) -> void:
 	if ball.flyby_cooldown > 0.0:
 		ball.flyby_cooldown = maxf(0.0, ball.flyby_cooldown - dt)
@@ -1026,7 +1109,7 @@ static func _scan_lightning_flyby_gd(
 
 	if found:
 		ball.flyby_cooldown = BalanceConfigScript.LIGHTNING_FLYBY_COOLDOWN
-		_apply_lightning_flyby_shock(ball, grid, best_cell, best_pos, events, overcharge_dmg_mult, boss_ctrl)
+		_apply_lightning_flyby_shock(ball, grid, best_cell, best_pos, events, overcharge_dmg_mult, boss_ctrl, elem_dmg_mult)
 
 
 static func _integrate_return_gravity(
@@ -1577,7 +1660,8 @@ static func _resolve_voxel_bounce(
 	overcharge_dmg_mult: float = 1.0,
 	crater_radius_mult: float = 1.0,
 	gravity_mult: float = 1.0,
-	boss_ctrl: BossControllerScript = null
+	boss_ctrl: BossControllerScript = null,
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
 ) -> bool:
 	var best_cell := Vector3i(hit.cx, hit.cy, hit.cz)
 	var best_normal := Vector3(hit.nx, hit.ny, hit.nz)
@@ -1596,7 +1680,8 @@ static func _resolve_voxel_bounce(
 		best_normal,
 		ball.vel,
 		crater_radius_mult,
-		boss_ctrl
+		boss_ctrl,
+		prestige_combat
 	)
 	var broken: bool = bool(dmg_res.get("broken", false))
 	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))

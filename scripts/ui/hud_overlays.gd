@@ -954,9 +954,7 @@ func _make_ctrl_row(icon_id: String, text: String, col: Color) -> HBoxContainer:
 	return r
 
 
-func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: Object) -> Color:
-	## Routes sim events to callouts, banners & floating popups.
-	## Returns non-transparent hit-confirm Color if crosshair X should flash.
+func _handle_milestone_event_callout(ev: Dictionary, popups: Object) -> Color:
 	var ev_type: String = str(ev.get("type", ""))
 	match ev_type:
 		"boss_intro":
@@ -970,16 +968,30 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			return COL_RED
 		"boss_defeated":
 			var b_unlock: String = str(ev.get("unlock_desc", ""))
-			var b_msg: String = "BOSS DEFEATED! %s" % b_unlock if not b_unlock.is_empty() else "BOSS DEFEATED!"
-			trigger_callout(b_msg, COL_GOLD, 8, 3.2)
+			trigger_callout("BOSS DEFEATED! %s" % b_unlock if not b_unlock.is_empty() else "BOSS DEFEATED!", COL_GOLD, 8, 3.2)
 			return COL_GOLD
 		"earthquake_tremor":
 			trigger_callout("SEISMIC TREMOR!", Color(0.96, 0.56, 0.20), 4, 1.1)
-		"daily_challenge_complete":
-			var d_score: int = int(ev.get("score", 0))
-			var d_sec: float = float(ev.get("clear_sec", 0.0))
-			trigger_callout("DAILY COMPLETE! SCORE %d (%.1fs)" % [d_score, d_sec], COL_GOLD, 6, 3.0)
+			return Color(0.0, 0.0, 0.0, 0.0)
+		"crit_demolition":
+			trigger_callout("2.5x CRITICAL DEMOLITION!", COL_GOLD, 5, 1.1)
+			if popups != null and ev.has("pos"):
+				popups.call("spawn_tagged", ev["pos"], "2.5x CRIT!", COL_GOLD, 24, 1.1, 3)
 			return COL_GOLD
+		"daily_challenge_complete":
+			trigger_callout("DAILY COMPLETE! SCORE %d (%.1fs)" % [int(ev.get("score", 0)), float(ev.get("clear_sec", 0.0))], COL_GOLD, 6, 3.0)
+			return COL_GOLD
+	return Color(-1.0, 0.0, 0.0, 0.0)
+
+
+func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: Object) -> Color:
+	## Routes sim events to callouts, banners & floating popups.
+	## Returns non-transparent hit-confirm Color if crosshair X should flash.
+	var m_col: Color = _handle_milestone_event_callout(ev, popups)
+	if m_col.r >= 0.0:
+		return m_col
+	var ev_type: String = str(ev.get("type", ""))
+	match ev_type:
 		"bat_hit":
 			var grade: int = int(ev.get("grade", 0))
 			var charge_val: float = float(ev.get("charge_ratio", 0.0))
