@@ -7,6 +7,7 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 ## Overlays/callouts live in HudOverlays; zero per-frame allocations.
 
 const BigNum := preload("res://scripts/incremental/big_num.gd")
+const BC := preload("res://scripts/config/balance_config.gd")
 const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
 const IF := preload("res://scripts/ui/icon_factory.gd")
 const HO := preload("res://scripts/ui/hud_overlays.gd")
@@ -18,6 +19,7 @@ signal restart_requested
 signal settings_requested
 signal guide_requested(page: int)
 signal shop_requested
+signal foreman_report_requested
 signal contract_accept_requested(contract_id: String)
 signal contract_skip_requested
 
@@ -47,10 +49,10 @@ var _top_bar: MarginContainer
 var _scrap_box: Control
 var _scrap_val: Label
 var _scrap_rate_val: Label
-var _cur_boxes: Dictionary = {}
-var _cur_vals: Dictionary = {}
-var _cur_last_vis: Dictionary = {}
-var _cur_last_str: Dictionary = {}
+var _cur_boxes := {}
+var _cur_vals := {}
+var _cur_last_vis := {}
+var _cur_last_str := {}
 var _combo_pill: PanelContainer
 var _combo_label: Label
 var _balls_icon: TextureRect
@@ -80,32 +82,33 @@ var _clone_panel: PanelContainer
 var _clone_label: Label
 var _tempo_panel: PanelContainer
 var _tempo_label: Label
-var _crosshair_root: Control
-var _xhair_top: ColorRect
-var _xhair_bottom: ColorRect
-var _xhair_left: ColorRect
-var _xhair_right: ColorRect
-var _xhair_dot: ColorRect
-var _xhair_hit_label: Label
-var _xhair_charge_row: HBoxContainer
-var _xhair_charge_pips: Array[ColorRect] = []
-var _xhair_charge_bg: Panel
-var _xhair_charge_fill: ColorRect
-var _xhair_charge_lbl: Label
-var _xhair_hit_timer: float = 0.0
-var _xhair_hit_active: bool = false
-var _xhair_bloom: float = 0.0
-var _tex: Dictionary = {}
-var _sb: Dictionary = {}
-var _c: Dictionary = {}
-var _cached_stage_upper: String = "ARENA"
-var _tooltip_accum: float = 0.0
-var _pulse_time: float = 0.0
-var _upgrade_ready: bool = false
-var _shop_open_state: bool = false
-var _cores_flash_timer: float = 0.0
-var _cores_flashing: bool = false
-var _focus_blocked: bool = false
+var _xh_root: Control
+var _xh_t: ColorRect
+var _xh_b: ColorRect
+var _xh_l: ColorRect
+var _xh_r: ColorRect
+var _xh_dot: ColorRect
+var _xh_hit: Label
+var _xh_crow: HBoxContainer
+var _xh_cpips: Array[ColorRect] = []
+var _xh_cbg: Panel
+var _xh_cfill: ColorRect
+var _xh_clbl: Label
+var _xh_ht := 0.0
+var _xh_ha := false
+var _xh_blm := 0.0
+var _tex := {}
+var _sb := {}
+var _c := {}
+var _cached_stage_upper := "ARENA"
+var _tooltip_accum := 0.0
+var _pulse_time := 0.0
+var _upgrade_ready := false
+var _shop_open_state := false
+var _cores_flash_timer := 0.0
+var _cores_flashing := false
+var _focus_blocked := false
+var _cb_mode := false
 
 
 func _ready() -> void:
@@ -118,29 +121,33 @@ func _build_cached_styles() -> void:
 	for k: String in ["core_pip_on", "core_pip_off", "ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "ball_meteor", "ball_multi", "bat"]:
 		_tex[k] = IF.get_icon(k)
 	var ms := HO.make_style; var tr := Color.TRANSPARENT
-	_sb = {
-		"wep_n": ms.call(COL_BG, COL_BORDER, 9, 2, 10, 5, 3), "wep_m": ms.call(Color(0.22, 0.09, 0.04, 0.94), COL_ORANGE, 9, 2, 10, 5, 4),
-		"pip_0": ms.call(Color(0.2, 0.25, 0.35, 0.72), tr, 3, 0, 0, 0), "pip_g": ms.call(COL_GOLD, tr, 3, 0, 0, 0), "pip_o": ms.call(COL_ORANGE, tr, 3, 0, 0, 0),
-		"el_0": ms.call(COL_BG, COL_BORDER, 9, 2, 9, 5, 3), "el_f": ms.call(Color(0.22, 0.07, 0.03, 0.94), COL_FIRE, 9, 2, 9, 5, 4),
-		"el_i": ms.call(Color(0.04, 0.16, 0.24, 0.94), COL_FROST, 9, 2, 9, 5, 4), "el_l": ms.call(Color(0.15, 0.06, 0.26, 0.94), COL_LIGHTNING, 9, 2, 9, 5, 4),
-		"el_p": ms.call(Color(0.04, 0.2, 0.08, 0.94), COL_POISON, 9, 2, 9, 5, 4),
-		"ep_f": ms.call(COL_FIRE, tr, 3, 0, 0, 0), "ep_i": ms.call(COL_FROST, tr, 3, 0, 0, 0), "ep_l": ms.call(COL_LIGHTNING, tr, 3, 0, 0, 0), "ep_p": ms.call(COL_POISON, tr, 3, 0, 0, 0),
-		"dsh_1": ms.call(Color(0.05, 0.17, 0.25, 0.92), COL_CYAN, 8, 2, 9, 4, 2), "dsh_0": ms.call(Color(0.06, 0.08, 0.14, 0.8), Color(0.25, 0.32, 0.45, 0.55), 8, 1, 9, 4),
-		"tmp_a": ms.call(Color(0.2, 0.1, 0.04, 0.9), COL_GOLD, 8, 1, 9, 4, 2), "tmp_b": ms.call(Color(0.04, 0.15, 0.16, 0.9), COL_GREEN, 8, 1, 9, 4, 2), "tmp_c": ms.call(Color(0.08, 0.09, 0.22, 0.9), COL_LIGHTNING, 8, 1, 9, 4, 2),
-		"sh_1": ms.call(Color(0.06, 0.3, 0.17, 0.98), COL_GREEN, 9, 2, 10, 5, 4), "sh_1h": ms.call(Color(0.11, 0.44, 0.24, 1.0), Color.WHITE, 9, 2, 10, 5, 5),
-		"sh_0": ms.call(Color(0.06, 0.1, 0.19, 0.94), COL_CYAN, 9, 2, 10, 5, 3), "sh_0h": ms.call(Color(0.1, 0.2, 0.34, 0.98), Color.WHITE, 9, 2, 10, 5, 4),
-		"frnz": ms.call(Color(0.24, 0.16, 0.02, 0.94), COL_GOLD, 10, 2, 14, 5, 5),
-	}
+	for p: Array in [
+		["pip_0", Color(0.2, 0.25, 0.35, 0.72)], ["pip_g", COL_GOLD], ["pip_o", COL_ORANGE],
+		["ep_f", COL_FIRE], ["ep_i", COL_FROST], ["ep_l", COL_LIGHTNING], ["ep_p", COL_POISON],
+	]:
+		_sb[p[0]] = ms.call(p[1], tr, 3, 0, 0, 0)
+	for e: Array in [
+		["wep_n", COL_BG, COL_BORDER, 9, 2, 10, 5, 3], ["wep_m", Color(0.22, 0.09, 0.04, 0.94), COL_ORANGE, 9, 2, 10, 5, 4],
+		["el_0", COL_BG, COL_BORDER, 9, 2, 9, 5, 3], ["el_f", Color(0.22, 0.07, 0.03, 0.94), COL_FIRE, 9, 2, 9, 5, 4],
+		["el_i", Color(0.04, 0.16, 0.24, 0.94), COL_FROST, 9, 2, 9, 5, 4], ["el_l", Color(0.15, 0.06, 0.26, 0.94), COL_LIGHTNING, 9, 2, 9, 5, 4],
+		["el_p", Color(0.04, 0.2, 0.08, 0.94), COL_POISON, 9, 2, 9, 5, 4],
+		["dsh_1", Color(0.05, 0.17, 0.25, 0.92), COL_CYAN, 8, 2, 9, 4, 2], ["dsh_0", Color(0.06, 0.08, 0.14, 0.8), Color(0.25, 0.32, 0.45, 0.55), 8, 1, 9, 4, 0],
+		["tmp_a", Color(0.2, 0.1, 0.04, 0.9), COL_GOLD, 8, 1, 9, 4, 2], ["tmp_b", Color(0.04, 0.15, 0.16, 0.9), COL_GREEN, 8, 1, 9, 4, 2], ["tmp_c", Color(0.08, 0.09, 0.22, 0.9), COL_LIGHTNING, 8, 1, 9, 4, 2],
+		["sh_1", Color(0.06, 0.3, 0.17, 0.98), COL_GREEN, 9, 2, 10, 5, 4], ["sh_1h", Color(0.11, 0.44, 0.24, 1.0), Color.WHITE, 9, 2, 10, 5, 5],
+		["sh_0", Color(0.06, 0.1, 0.19, 0.94), COL_CYAN, 9, 2, 10, 5, 3], ["sh_0h", Color(0.1, 0.2, 0.34, 0.98), Color.WHITE, 9, 2, 10, 5, 4],
+		["frnz", Color(0.24, 0.16, 0.02, 0.94), COL_GOLD, 10, 2, 14, 5, 5],
+	]:
+		_sb[e[0]] = ms.call(e[1], e[2], e[3], e[4], e[5], e[6], e[7])
 
 func _process(delta: float) -> void:
 	_pulse_time += delta; _tooltip_accum += delta
-	if _xhair_hit_timer > 0.0:
-		_xhair_hit_timer = maxf(0.0, _xhair_hit_timer - delta)
-		if not _xhair_hit_active: _xhair_hit_label.visible = true; _xhair_hit_active = true
-		_xhair_hit_label.modulate.a = clampf(_xhair_hit_timer / 0.18, 0.0, 1.0)
-	elif _xhair_hit_active: _xhair_hit_label.visible = false; _xhair_hit_active = false
-	if _xhair_bloom > 0.01:
-		_xhair_bloom = maxf(0.0, _xhair_bloom - delta * 6.5); _apply_crosshair_gap(6.0 + _xhair_bloom * 8.0)
+	if _xh_ht > 0.0:
+		_xh_ht = maxf(0.0, _xh_ht - delta)
+		if not _xh_ha: _xh_hit.visible = true; _xh_ha = true
+		_xh_hit.modulate.a = clampf(_xh_ht / 0.18, 0.0, 1.0)
+	elif _xh_ha: _xh_hit.visible = false; _xh_ha = false
+	if _xh_blm > 0.01:
+		_xh_blm = maxf(0.0, _xh_blm - delta * 6.5); _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	if _shop_btn != null and _upgrade_ready:
 		var g: float = 0.86 + 0.14 * sin(_pulse_time * 6.0); _shop_btn.modulate = Color(g, 1.0, g, 1.0)
 	elif _shop_btn != null and _shop_btn.modulate != Color.WHITE: _shop_btn.modulate = Color.WHITE
@@ -154,13 +161,12 @@ func update_floating_popups(camera: Camera3D, delta: float) -> void:
 
 func set_shop_open_state(open: bool) -> void:
 	_shop_open_state = open
-	if _overlays != null:
-		_overlays.visible = not open
-	if _shop_open_state and _crosshair_root != null: _crosshair_root.visible = false; _c["xh_vis"] = 0
+	if _overlays != null: _overlays.visible = not open
+	if _shop_open_state and _xh_root != null: _xh_root.visible = false; _c["xh_vis"] = 0
 
 func set_focus_blocked(blocked: bool) -> void:
 	_focus_blocked = blocked
-	if _crosshair_root != null and _focus_blocked: _crosshair_root.visible = false; _c["xh_vis"] = 0
+	if _xh_root != null and _focus_blocked: _xh_root.visible = false; _c["xh_vis"] = 0
 	if not _focus_blocked and _overlays != null: _overlays.focus_active_button(int(_c.get("phase", -1)))
 
 func refresh_steam_status() -> void:
@@ -169,8 +175,15 @@ func refresh_steam_status() -> void:
 func show_achievement_toast(achievement_id: String) -> void:
 	if _overlays != null: _overlays.show_achievement_toast(achievement_id)
 
-func show_offline_banner(seconds: float, scrap_earned: float) -> void:
-	if _overlays != null: _overlays.show_offline_banner(seconds, scrap_earned)
+func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
+	if _overlays != null: _overlays.show_offline_banner(seconds, scrap_earned, breakdown)
+
+func set_popup_density(density: int) -> void:
+	if _popups != null: _popups.set_density(density)
+
+func set_colorblind_mode(enabled: bool) -> void:
+	_cb_mode = enabled; _c["el"] = -1
+	if _overlays != null: _overlays.set_colorblind_mode(enabled)
 
 func show_currency_unlock_banner(display_name: String, icon_id: String, desc: String, accent: Color = COL_GOLD) -> void:
 	if _overlays != null: _overlays.show_currency_unlock_banner(display_name, icon_id, desc, accent)
@@ -189,24 +202,20 @@ func get_contract_card() -> ContractCardScript:
 	return _contract_card
 
 func _trigger_hit_confirm(color: Color) -> void:
-	if _xhair_hit_label == null: return
-	_xhair_hit_label.add_theme_color_override("font_color", color)
-	_xhair_hit_timer = 0.22; _xhair_hit_label.visible = true; _xhair_hit_label.modulate.a = 1.0; _xhair_hit_active = true
-
-
-# --- Per-Frame Sim Sync ---
+	if _xh_hit == null: return
+	_fc(_xh_hit, color); _xh_ht = 0.22; _xh_hit.visible = true; _xh_hit.modulate.a = 1.0; _xh_ha = true
 
 func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	if sim == null or _root == null: return
 	var econ: Variant = sim.get("economy") if "economy" in sim else null
 	var rem_cores: int = sim.grid.remaining_cores if sim.grid != null else 0
 	var tot_cores: int = sim.grid.total_cores if sim.grid != null else 0
-	var rem_destr: int = sim.grid.remaining_destructible if sim.grid != null else 0
+	var rem_destr: int = sim.get_remaining_building_voxels()
 	var plot_tier: int = int(sim.grid.get("plot_tier")) if (sim.grid != null and "plot_tier" in sim.grid) else 0
 	if not events.is_empty() and _overlays != null:
 		for ev: Dictionary in events:
 			var et: String = str(ev.get("type", ""))
-			if et == "bat_hit" or et == "hazard_parried": _xhair_bloom = 1.0
+			if et == "bat_hit" or et == "hazard_parried": _xh_blm = 1.0
 			if et == "brick_break" and int(ev.get("kind", 0)) == VoxelTypes.BrickKind.CORE: _cores_flash_timer = 0.35
 			if (et == "contract_settled" or et == "contract_complete") and _contract_card != null:
 				_contract_card.show_payout_banner(str(ev.get("title", "")), float(ev.get("bonus_scrap", 0.0)))
@@ -217,8 +226,8 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	if show_hud_i != int(_c.get("hud_vis", -1)): _c["hud_vis"] = show_hud_i; _top_bar.visible = (show_hud_i == 1)
 	var is_live: bool = (phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING)
 	var show_xh: int = 1 if (not _focus_blocked and not _shop_open_state and is_live) else 0
-	if show_xh != int(_c.get("xh_vis", -1)): _c["xh_vis"] = show_xh; _crosshair_root.visible = (show_xh == 1)
-	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xhair_bloom < 0.75: _xhair_bloom = 0.75; _apply_crosshair_gap(6.0 + _xhair_bloom * 8.0)
+	if show_xh != int(_c.get("xh_vis", -1)): _c["xh_vis"] = show_xh; _xh_root.visible = (show_xh == 1)
+	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xh_blm < 0.75: _xh_blm = 0.75; _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	_sync_charge_meter(sim)
 	var scrap_val_num: float = _sync_currency_bar(sim, econ)
 	_sync_combat_and_stage(sim, econ, rem_cores, tot_cores, rem_destr, plot_tier, phase, is_live, scrap_val_num, int(econ.get("core_shards")) if econ != null else 0)
@@ -228,32 +237,31 @@ func _sync_charge_meter(sim: GameSim) -> void:
 	var pct: int = int(roundf(cr * 100.0))
 	if pct == int(_c.get("chg_pct", -1)): return
 	_c["chg_pct"] = pct; var show_bar: bool = (cr > 0.02)
-	_xhair_charge_bg.visible = show_bar; _xhair_charge_lbl.visible = show_bar
+	_xh_cbg.visible = show_bar; _xh_clbl.visible = show_bar
 	if show_bar:
-		_xhair_charge_fill.size.x = 76.0 * cr
+		_xh_cfill.size.x = 76.0 * cr
 		var col: Color = COL_GOLD if cr >= 0.85 else (COL_ORANGE if cr >= 0.45 else COL_CYAN)
-		_xhair_charge_fill.color = col; _xhair_charge_lbl.text = "CATACLYSM!" if cr >= 0.85 else ("POWER SWING" if cr >= 0.45 else "CHARGING"); _fc(_xhair_charge_lbl, col)
+		_xh_cfill.color = col; _xh_clbl.text = "CATACLYSM!" if cr >= 0.85 else ("POWER SWING" if cr >= 0.45 else "CHARGING"); _fc(_xh_clbl, col)
 
 
 func _sync_currency_bar(sim: GameSim, econ: Variant) -> float:
 	var ledger: Variant = econ.get("ledger") if (econ != null and "ledger" in econ) else null
-	var scrap_val_num: float = float(econ.get("scrap")) if econ != null else float(sim.score)
-	var rate_val_num: float = float(econ.get("ema_scrap_per_sec")) if econ != null else 0.0
-
-	var s_str: String = BigNum.fmt(scrap_val_num)
-	if s_str != str(_c.get("scr_s", "")): _c["scr_s"] = s_str; _scrap_val.text = s_str
-	var r_str: String = BigNum.fmt_rate(rate_val_num)
-	if r_str != str(_c.get("rat_s", "")): _c["rat_s"] = r_str; _scrap_rate_val.text = r_str
-	var refresh_tips: bool = (ledger != null and _tooltip_accum >= 0.5)
-	if refresh_tips: _tooltip_accum = 0.0; _scrap_box.tooltip_text = HO.format_currency_tooltip(ledger, "scrap")
+	var sv: float = float(econ.get("scrap")) if econ != null else float(sim.score)
+	var rv: float = float(econ.get("ema_scrap_per_sec")) if econ != null else 0.0
+	var ss: String = BigNum.fmt(sv)
+	if ss != str(_c.get("scr_s", "")): _c["scr_s"] = ss; _scrap_val.text = ss
+	var rs: String = BigNum.fmt_rate(rv)
+	if rs != str(_c.get("rat_s", "")): _c["rat_s"] = rs; _scrap_rate_val.text = rs
+	var rt: bool = (ledger != null and _tooltip_accum >= 0.5)
+	if rt: _tooltip_accum = 0.0; _scrap_box.tooltip_text = HO.format_currency_tooltip(ledger, "scrap")
 	for cid: String in EXTRA_CUR_IDS:
 		var bal: float = float(ledger.call("get_balance", cid)) if ledger != null else (float(econ.get("core_shards")) if (cid == "shards" and econ != null) else 0.0)
-		var vis_i: int = 1 if ((ledger != null and bool(ledger.call("is_unlocked", cid))) or bal > 0.0) else 0
-		if vis_i != int(_cur_last_vis.get(cid, -1)): _cur_last_vis[cid] = vis_i; (_cur_boxes[cid] as Control).visible = (vis_i == 1)
-		var b_str: String = BigNum.fmt(bal) if cid == "essence" else ("%d" % int(round(bal)))
-		if b_str != str(_cur_last_str.get(cid, "")): _cur_last_str[cid] = b_str; (_cur_vals[cid] as Label).text = b_str
-		if refresh_tips and vis_i == 1: (_cur_boxes[cid] as Control).tooltip_text = HO.format_currency_tooltip(ledger, cid)
-	return scrap_val_num
+		var vi: int = 1 if ((ledger != null and bool(ledger.call("is_unlocked", cid))) or bal > 0.0) else 0
+		if vi != int(_cur_last_vis.get(cid, -1)): _cur_last_vis[cid] = vi; (_cur_boxes[cid] as Control).visible = (vi == 1)
+		var bs: String = BigNum.fmt(bal) if cid == "essence" else ("%d" % int(round(bal)))
+		if bs != str(_cur_last_str.get(cid, "")): _cur_last_str[cid] = bs; (_cur_vals[cid] as Label).text = bs
+		if rt and vi == 1: (_cur_boxes[cid] as Control).tooltip_text = HO.format_currency_tooltip(ledger, cid)
+	return sv
 
 func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cores: int, rem_destr: int, plot_tier: int, phase: int, is_live: bool, scrap_val_num: float, shards_num: int) -> void:
 	if sim.combo != int(_c.get("cmb", -1)):
@@ -302,10 +310,10 @@ func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cor
 		for i: int in range(_core_pips.size()):
 			_core_pips[i].visible = (i < ptot)
 			if i < ptot: _core_pips[i].texture = _tex["core_pip_on"] if i < lit else _tex["core_pip_off"]
-	var idestr: int = maxi(1, sim.initial_destructible)
-	if rem_destr != int(_c.get("rd", -1)) or idestr != int(_c.get("id", -1)):
-		_c["rd"] = rem_destr; _c["id"] = idestr
-		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [clampi(int(roundf((float(rem_destr) / float(idestr)) * 100.0)), 0, 100), BigNum.fmt(float(rem_destr))]
+	var spct: int = clampi(int(roundf(sim.get_structural_integrity() * 100.0)), 0, 100)
+	if rem_destr != int(_c.get("rd", -1)) or spct != int(_c.get("sp", -1)):
+		_c["rd"] = rem_destr; _c["sp"] = spct
+		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [spct, BigNum.fmt(float(rem_destr))]
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
 	if _contract_card != null:
 		var c_obj: Variant = sim.get("contracts") if "contracts" in sim else null
@@ -341,7 +349,7 @@ func _sync_frenzy_and_right(sim: GameSim, econ: Variant, active_elem: int, activ
 	var xk: int = (10 if sim.meteor_active else 0) + active_elem
 	if xk != int(_c.get("xk", -1)):
 		_c["xk"] = xk; var xc: Color = COL_ORANGE if sim.meteor_active else _element_color(active_elem)
-		_xhair_top.color = xc; _xhair_bottom.color = xc; _xhair_left.color = xc; _xhair_right.color = xc; _xhair_dot.color = Color.WHITE
+		_xh_t.color = xc; _xh_b.color = xc; _xh_l.color = xc; _xh_r.color = xc; _xh_dot.color = Color.WHITE
 	var dcd: float = sim.player.state.dash_cooldown if sim.player != null else 0.0
 	var dt: int = 0 if dcd <= 0.001 else int(ceil(dcd * 10.0))
 	if dt != int(_c.get("dt", -2)):
@@ -372,11 +380,12 @@ func _update_element_ui(elem: int, charges: int) -> void:
 	elif elem == VoxelTypes.Element.FROST: tex = _tex["ball_frost"]; txt = "FROST"; col = COL_FROST; pan_k = "el_i"; pip_k = "ep_i"
 	elif elem == VoxelTypes.Element.LIGHTNING: tex = _tex["ball_lightning"]; txt = "SHOCK"; col = COL_LIGHTNING; pan_k = "el_l"; pip_k = "ep_l"
 	elif elem == 4: tex = _tex["poison"]; txt = "POISON"; col = COL_POISON; pan_k = "el_p"; pip_k = "ep_p"
+	if _cb_mode and elem > 0: txt = "%s %s" % [str(BC.get_colorblind_glyph(elem).get("glyph", "")), txt]
 	_elem_icon.texture = tex; _elem_label.text = txt; _fc(_elem_label, col); _psb(_elem_panel, pan_k)
 	var cc: int = clampi(charges, 0, MAX_ELEM_PIPS); var ec: Color = _element_color(elem)
 	for i: int in range(_elem_pips.size()): _psb(_elem_pips[i], pip_k if i < cc else "pip_0")
-	_xhair_charge_row.visible = (elem != VoxelTypes.Element.NONE and cc > 0)
-	for i: int in range(_xhair_charge_pips.size()): _xhair_charge_pips[i].visible = (i < cc); _xhair_charge_pips[i].color = ec
+	_xh_crow.visible = (elem != VoxelTypes.Element.NONE and cc > 0)
+	for i: int in range(_xh_cpips.size()): _xh_cpips[i].visible = (i < cc); _xh_cpips[i].color = ec
 
 func _fc(c: Control, col: Color) -> void:
 	c.add_theme_color_override("font_color", col)
@@ -384,12 +393,8 @@ func _fc(c: Control, col: Color) -> void:
 func _psb(c: Control, key: String) -> void:
 	c.add_theme_stylebox_override("panel", _sb[key])
 
-
-func _apply_crosshair_gap(gap: float) -> void:
-	_xhair_top.position = Vector2(-1.0, -gap - 7.0)
-	_xhair_bottom.position = Vector2(-1.0, gap)
-	_xhair_left.position = Vector2(-gap - 7.0, -1.0)
-	_xhair_right.position = Vector2(gap, -1.0)
+func _apply_xh_gap(gap: float) -> void:
+	_xh_t.position = Vector2(-1, -gap - 7); _xh_b.position = Vector2(-1, gap); _xh_l.position = Vector2(-gap - 7, -1); _xh_r.position = Vector2(gap, -1)
 
 
 # --- UI Construction ---
@@ -413,24 +418,23 @@ func _build_ui() -> void:
 
 func _build_crosshair() -> void:
 	var ign := Control.MOUSE_FILTER_IGNORE
-	_crosshair_root = Control.new(); _crosshair_root.name = "AimCrosshair"
-	_crosshair_root.anchor_left = 0.5; _crosshair_root.anchor_right = 0.5; _crosshair_root.anchor_top = 0.5; _crosshair_root.anchor_bottom = 0.5
-	_crosshair_root.mouse_filter = ign; _crosshair_root.visible = false; _root.add_child(_crosshair_root)
-	_xhair_dot = _make_rect(Vector2(2, 2), Vector2(-1, -1), Color.WHITE, _crosshair_root)
-	_xhair_top = _make_rect(Vector2(2, 7), Vector2.ZERO, COL_CYAN, _crosshair_root)
-	_xhair_bottom = _make_rect(Vector2(2, 7), Vector2.ZERO, COL_CYAN, _crosshair_root)
-	_xhair_left = _make_rect(Vector2(7, 2), Vector2.ZERO, COL_CYAN, _crosshair_root)
-	_xhair_right = _make_rect(Vector2(7, 2), Vector2.ZERO, COL_CYAN, _crosshair_root)
-	_apply_crosshair_gap(6.0)
-	_xhair_hit_label = HO.make_label("x", 26, COL_GOLD); _xhair_hit_label.position = Vector2(-9, -20); _xhair_hit_label.visible = false; _xhair_hit_label.mouse_filter = ign; _crosshair_root.add_child(_xhair_hit_label)
-	_xhair_charge_row = _make_hbox(_crosshair_root, 3); _xhair_charge_row.position = Vector2(-24, 18); _xhair_charge_row.custom_minimum_size = Vector2(48, 6); _xhair_charge_row.alignment = BoxContainer.ALIGNMENT_CENTER; _xhair_charge_row.visible = false
-	_xhair_charge_pips.clear()
+	_xh_root = Control.new(); _xh_root.name = "AimCrosshair"
+	_xh_root.anchor_left = 0.5; _xh_root.anchor_right = 0.5; _xh_root.anchor_top = 0.5; _xh_root.anchor_bottom = 0.5
+	_xh_root.mouse_filter = ign; _xh_root.visible = false; _root.add_child(_xh_root)
+	_xh_dot = _make_rect(Vector2(2, 2), Vector2(-1, -1), Color.WHITE, _xh_root)
+	_xh_t = _make_rect(Vector2(2, 7), Vector2.ZERO, COL_CYAN, _xh_root)
+	_xh_b = _make_rect(Vector2(2, 7), Vector2.ZERO, COL_CYAN, _xh_root)
+	_xh_l = _make_rect(Vector2(7, 2), Vector2.ZERO, COL_CYAN, _xh_root)
+	_xh_r = _make_rect(Vector2(7, 2), Vector2.ZERO, COL_CYAN, _xh_root)
+	_apply_xh_gap(6.0)
+	_xh_hit = HO.make_label("x", 26, COL_GOLD); _xh_hit.position = Vector2(-9, -20); _xh_hit.visible = false; _xh_hit.mouse_filter = ign; _xh_root.add_child(_xh_hit)
+	_xh_crow = _make_hbox(_xh_root, 3); _xh_crow.position = Vector2(-24, 18); _xh_crow.custom_minimum_size = Vector2(48, 6); _xh_crow.alignment = BoxContainer.ALIGNMENT_CENTER; _xh_crow.visible = false; _xh_cpips.clear()
 	for _i: int in range(MAX_ELEM_PIPS):
-		var cr := _make_rect(Vector2(5, 4), Vector2.ZERO, COL_CYAN, _xhair_charge_row); cr.custom_minimum_size = Vector2(5, 4); cr.visible = false; _xhair_charge_pips.append(cr)
-	_xhair_charge_bg = Panel.new(); _xhair_charge_bg.position = Vector2(-40, 28); _xhair_charge_bg.size = Vector2(80, 8)
-	_xhair_charge_bg.add_theme_stylebox_override("panel", HO.make_style(Color(0.03, 0.04, 0.09, 0.88), COL_BORDER, 3, 1, 0, 0)); _xhair_charge_bg.mouse_filter = ign; _xhair_charge_bg.visible = false; _crosshair_root.add_child(_xhair_charge_bg)
-	_xhair_charge_fill = _make_rect(Vector2(0, 4), Vector2(2, 2), COL_CYAN, _xhair_charge_bg)
-	_xhair_charge_lbl = HO.make_label("CHARGING", 10, COL_CYAN); _xhair_charge_lbl.position = Vector2(-44, 38); _xhair_charge_lbl.size = Vector2(88, 14); _xhair_charge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; _xhair_charge_lbl.mouse_filter = ign; _xhair_charge_lbl.visible = false; _crosshair_root.add_child(_xhair_charge_lbl)
+		var cr := _make_rect(Vector2(5, 4), Vector2.ZERO, COL_CYAN, _xh_crow); cr.custom_minimum_size = Vector2(5, 4); cr.visible = false; _xh_cpips.append(cr)
+	_xh_cbg = Panel.new(); _xh_cbg.position = Vector2(-40, 28); _xh_cbg.size = Vector2(80, 8)
+	_xh_cbg.add_theme_stylebox_override("panel", HO.make_style(Color(0.03, 0.04, 0.09, 0.88), COL_BORDER, 3, 1, 0, 0)); _xh_cbg.mouse_filter = ign; _xh_cbg.visible = false; _xh_root.add_child(_xh_cbg)
+	_xh_cfill = _make_rect(Vector2(0, 4), Vector2(2, 2), COL_CYAN, _xh_cbg)
+	_xh_clbl = HO.make_label("CHARGING", 10, COL_CYAN); _xh_clbl.position = Vector2(-44, 38); _xh_clbl.size = Vector2(88, 14); _xh_clbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; _xh_clbl.mouse_filter = ign; _xh_clbl.visible = false; _xh_root.add_child(_xh_clbl)
 
 func _build_top_bar() -> void:
 	_top_bar = MarginContainer.new(); _top_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
@@ -484,9 +488,10 @@ func _build_top_bar() -> void:
 	var ev := _make_vbox(eh, 4); _elem_label = _clbl(ev, "NEUTRAL", 11, COL_MUTED); _elem_pips = _make_pips(ev, MAX_ELEM_PIPS, 3, Vector2(8, 6))
 	_weapon_panel = _make_panel(rrow_top, _sb["wep_n"]); var wh := _make_hbox(_weapon_panel, 6); _weapon_icon = HO.make_icon("bat", 20); wh.add_child(_weapon_icon)
 	var wv := _make_vbox(wh, 4); _weapon_label = _clbl(wv, "SLUGGER", 11, COL_TEXT); _meteor_pips = _make_pips(wv, 3, 4, Vector2(18, 6))
-	var mbtn := HO.make_button("MENU", COL_BORDER, Vector2(80, 44), 14); mbtn.focus_mode = Control.FOCUS_NONE; mbtn.pressed.connect(settings_requested.emit); rrow_top.add_child(mbtn)
+	var mbtn := HO.make_button("MENU", COL_BORDER, Vector2(72, 44), 13); mbtn.focus_mode = Control.FOCUS_NONE; mbtn.pressed.connect(settings_requested.emit); rrow_top.add_child(mbtn)
 	var drow := _make_hbox(right_v, 6); drow.alignment = BoxContainer.ALIGNMENT_END
-	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED [F1-F3]", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]
+	var rbtn := HO.make_button("STATS [F4]", COL_GOLD, Vector2(88, 24), 10); rbtn.focus_mode = Control.FOCUS_NONE; rbtn.pressed.connect(foreman_report_requested.emit); drow.add_child(rbtn)
+	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]
 	var dp: Array = _make_pill(drow, "dsh_1", "dash", "DASH READY", COL_CYAN); _dash_panel = dp[0]; _dash_label = dp[1]
 	var cp: Array = _make_pill(drow, "dsh_1", "echo_clone", "CLONE [Q]", COL_CYAN); _clone_panel = cp[0]; _clone_label = cp[1]; _clone_panel.visible = false
 

@@ -32,6 +32,7 @@ var _kind: PackedInt32Array = PackedInt32Array() # 0=scrap, 1=crit, 2=collapse, 
 var _last_agg_time: PackedFloat64Array = PackedFloat64Array()
 var _clock: float = 0.0
 var _cursor: int = 0
+var _density: int = 2 # 0=Off, 1=Compact (big/core/currency/contract only), 2=Full
 
 
 func _ready() -> void:
@@ -59,8 +60,20 @@ func _ready() -> void:
 		_labels.append(lbl)
 
 
+func set_density(density: int) -> void:
+	_density = clampi(density, 0, 2)
+	if _density == 0:
+		clear_all()
+
+
+func get_density() -> int:
+	return _density
+
+
 func spawn_scrap(pos: Vector3, amount: float, is_crit: bool = false) -> void:
-	if amount <= 0.0 or _labels.is_empty():
+	if _density == 0 or amount <= 0.0 or _labels.is_empty():
+		return
+	if _density == 1 and not is_crit:
 		return
 	var target_kind: int = 1 if is_crit else 0
 
@@ -94,7 +107,7 @@ func spawn_scrap(pos: Vector3, amount: float, is_crit: bool = false) -> void:
 
 
 func spawn_currency(pos: Vector3, currency_id: String, amount: float) -> void:
-	if amount <= 0.0 or _labels.is_empty():
+	if _density == 0 or amount <= 0.0 or _labels.is_empty():
 		return
 	match currency_id:
 		"scrap":
@@ -112,7 +125,7 @@ func spawn_currency(pos: Vector3, currency_id: String, amount: float) -> void:
 
 
 func spawn_tagged(pos: Vector3, text: String, color: Color, font_size: int = 24, duration: float = 1.25, kind_id: int = 2) -> void:
-	if _labels.is_empty():
+	if _density == 0 or _labels.is_empty():
 		return
 	var slot: int = _alloc_slot()
 	_active[slot] = 1
@@ -132,7 +145,7 @@ func spawn_tagged(pos: Vector3, text: String, color: Color, font_size: int = 24,
 
 
 func clear_all() -> void:
-	for i: int in range(POOL_SIZE):
+	for i: int in range(mini(POOL_SIZE, _active.size())):
 		_active[i] = 0
 		if i < _labels.size():
 			_labels[i].visible = false

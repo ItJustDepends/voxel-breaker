@@ -57,7 +57,12 @@ const CD_POISON: int = 11
 const CD_ECHO_DEPLOY: int = 12
 const CD_ECHO_SWING: int = 13
 const CD_COMBO_BREAK: int = 14
-const CD_COUNT: int = 15
+const CD_CASCADE_BASS: int = 15
+const CD_FINAL_SLOWMO: int = 16
+const CD_TIER_EVO: int = 17
+const CD_RECORD: int = 18
+const CD_SHOCKWAVE: int = 19
+const CD_COUNT: int = 20
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
 const GRAVITY_REF: float = 28.0
@@ -674,6 +679,39 @@ func play_contract_progress() -> void:
 func play_contract_complete() -> void:
 	if _ready_to_play():
 		_play_impact(&"contract_complete", -1.2, 1.0)
+
+
+func play_cascade_bass(mass_voxels: int, pos: Vector3 = Vector3.ZERO) -> void:
+	if not _try_cooldown_slot(CD_CASCADE_BASS, 240):
+		return
+	var mass_t: float = clampf(float(maxi(1, mass_voxels)) / 350.0, 0.0, 1.0)
+	var vol_db: float = lerpf(-7.5, -0.6, mass_t)
+	var pitch: float = lerpf(1.12, 0.76, mass_t) * _rng.randf_range(0.96, 1.04)
+	_play_world(&"cascade_bass", _world_pos(pos), vol_db, pitch)
+
+
+func play_final_core_slowmo() -> void:
+	if _try_cooldown_slot(CD_FINAL_SLOWMO, 350):
+		_play_impact(&"final_core_slowmo", -0.8, 1.0)
+
+
+func play_tier_evolution(tier: int) -> void:
+	if not _try_cooldown_slot(CD_TIER_EVO, 120):
+		return
+	var t: int = clampi(tier, 0, 5)
+	_play_impact(&"tier_evolution", -1.4 + float(t) * 0.16, 0.94 + float(t) * 0.055)
+
+
+func play_record_fanfare() -> void:
+	if _try_cooldown_slot(CD_RECORD, 250):
+		_play_impact(&"record_fanfare", -1.2, 1.0)
+
+
+func play_shockwave_ripple(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
+	if not _try_cooldown_slot(CD_SHOCKWAVE, 95):
+		return
+	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.0)
+	_play_world(&"shockwave_ripple", _world_pos(pos), -3.2 + gain_db, _rng.randf_range(0.92, 1.12))
 
 
 func play_dash() -> void:

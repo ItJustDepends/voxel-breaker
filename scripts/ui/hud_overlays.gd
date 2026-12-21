@@ -10,6 +10,7 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 ## Zero per-frame StyleBox or Node allocations.
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal play_requested
@@ -73,6 +74,14 @@ var _unlock_title: Label
 var _unlock_sub: Label
 var _unlock_timer: float = 0.0
 var _unlock_active: bool = false
+
+var _summary_wrap: CenterContainer
+var _summary_panel: PanelContainer
+var _summary_title: Label
+var _summary_sub: Label
+var _summary_timer: float = 0.0
+var _summary_active: bool = false
+var _colorblind_mode: bool = false
 
 var _callout_wrap: CenterContainer
 var _callout_label: Label
@@ -172,6 +181,16 @@ func _process(delta: float) -> void:
 		_unlock_wrap.visible = false
 		_unlock_active = false
 
+	if _summary_timer > 0.0:
+		_summary_timer = maxf(0.0, _summary_timer - delta)
+		if not _summary_active:
+			_summary_wrap.visible = true
+			_summary_active = true
+		_summary_panel.modulate.a = 1.0 if _summary_timer > 0.55 else clampf(_summary_timer / 0.55, 0.0, 1.0)
+	elif _summary_active:
+		_summary_wrap.visible = false
+		_summary_active = false
+
 	if _callout_timer > 0.0:
 		_callout_timer = maxf(0.0, _callout_timer - delta)
 		var elapsed: float = _callout_duration - _callout_timer
@@ -243,18 +262,66 @@ func show_achievement_toast(achievement_id: String) -> void:
 	_toast_active = true
 
 
-func show_offline_banner(seconds: float, scrap_earned: float) -> void:
+func set_colorblind_mode(enabled: bool) -> void:
+	_colorblind_mode = enabled
+
+
+func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
 	if _offline_wrap == null or scrap_earned <= 0.0:
 		return
-	_offline_title.text = "WELCOME BACK, FOREMAN!"
-	_offline_sub.text = "AWAY %s   ·   YOUR CREW EARNED +%s SCRAP!" % [
-		BigNumScript.fmt_duration(seconds),
-		BigNumScript.fmt(scrap_earned)
-	]
-	_offline_timer = 6.5
+	var cap_h: float = float(breakdown.get("cap_hours", 0.0))
+	var away_str: String = BigNumScript.fmt_duration(seconds)
+	if cap_h > 0.0:
+		_offline_title.text = "WELCOME BACK, FOREMAN! (AWAY %s · CAP %.0fh)" % [away_str, cap_h]
+	else:
+		_offline_title.text = "WELCOME BACK, FOREMAN!"
+	if breakdown.has("crew_scrap") or breakdown.has("cannon_scrap") or breakdown.has("drone_scrap"):
+		var crew_s: float = float(breakdown.get("crew_scrap", 0.0))
+		var can_s: float = float(breakdown.get("cannon_scrap", 0.0))
+		var drn_s: float = float(breakdown.get("drone_scrap", 0.0))
+		_offline_sub.text = "TOTAL +%s SCRAP  ·  CREW +%s · CANNONS +%s · DRONES +%s" % [
+			BigNumScript.fmt(scrap_earned),
+			BigNumScript.fmt(crew_s),
+			BigNumScript.fmt(can_s),
+			BigNumScript.fmt(drn_s),
+		]
+	else:
+		_offline_sub.text = "AWAY %s   ·   YOUR CREW EARNED +%s SCRAP!" % [
+			away_str,
+			BigNumScript.fmt(scrap_earned),
+		]
+	_offline_timer = 7.0
 	_offline_panel.modulate.a = 1.0
 	_offline_wrap.visible = true
 	_offline_active = true
+
+
+func show_stage_summary(ev: Dictionary) -> void:
+	if _summary_wrap == null:
+		return
+	var clear_sec: float = float(ev.get("clear_sec", 0.0))
+	var vox: int = int(ev.get("voxels_destroyed", 0))
+	var max_col: int = int(ev.get("max_collapse", 0))
+	var best_cmb: int = int(ev.get("best_combo", 0))
+	var is_rec: bool = bool(ev.get("is_new_record", false))
+	var c_bonus: float = float(ev.get("contract_bonus", 0.0))
+	if clear_sec <= 0.0 and vox <= 0:
+		return
+	_summary_title.text = "★ NEW PERSONAL RECORD! · CLEARED IN %.1fs" % clear_sec if is_rec else "STAGE DEMOLITION SUMMARY · %.1fs" % clear_sec
+	_summary_title.add_theme_color_override("font_color", COL_GOLD if is_rec else COL_CYAN)
+	var parts := PackedStringArray()
+	parts.append("%s VOXELS" % BigNumScript.fmt(float(vox)))
+	if max_col > 0:
+		parts.append("MAX COLLAPSE %d" % max_col)
+	if best_cmb >= 2:
+		parts.append("BEST COMBO x%d" % best_cmb)
+	if c_bonus > 0.0:
+		parts.append("CONTRACT +%s" % BigNumScript.fmt(c_bonus))
+	_summary_sub.text = "   ·   ".join(parts)
+	_summary_timer = 3.8
+	_summary_panel.modulate.a = 1.0
+	_summary_wrap.visible = true
+	_summary_active = true
 
 
 func show_currency_unlock_banner(display_name: String, icon_id: String, desc: String, accent: Color = COL_GOLD) -> void:
@@ -436,6 +503,23 @@ func _build_banners_and_cues() -> void:
 	uv.add_child(_unlock_title)
 	_unlock_sub = _make_label("Open the Demolition Workshop [Tab / Y] to explore!", 14, COL_TEXT)
 	uv.add_child(_unlock_sub)
+
+	# Post-Stage Destruction Summary Strip (lower-upper safe band, non-blocking)
+	_summary_wrap = _make_center_band(0.76, 0.86)
+	_summary_wrap.visible = false
+	_summary_panel = PanelContainer.new()
+	_summary_panel.add_theme_stylebox_override("panel", _make_style(Color(0.04, 0.07, 0.14, 0.94), COL_CYAN, 12, 2, 22, 8, 8))
+	_summary_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_summary_wrap.add_child(_summary_panel)
+	var sum_v := VBoxContainer.new()
+	sum_v.add_theme_constant_override("separation", 2)
+	_summary_panel.add_child(sum_v)
+	_summary_title = _make_label("STAGE DEMOLITION SUMMARY", 16, COL_CYAN)
+	_summary_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sum_v.add_child(_summary_title)
+	_summary_sub = _make_label("0 VOXELS · MAX COLLAPSE 0", 12, COL_TEXT)
+	_summary_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sum_v.add_child(_summary_sub)
 
 	# Dynamic Center-Upper Callout
 	_callout_wrap = _make_center_band(0.25, 0.41)
@@ -780,11 +864,23 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var oe: int = int(ev.get("element", 0))
 			var en: String = "FIRE" if oe == VoxelTypes.Element.FIRE else ("FROST" if oe == VoxelTypes.Element.FROST else ("LIGHTNING" if oe == VoxelTypes.Element.LIGHTNING else ("POISON" if oe == 4 else "NEUTRAL")))
 			var ec: Color = Color(1.0, 0.36, 0.10, 1.0) if oe == VoxelTypes.Element.FIRE else (Color(0.42, 0.94, 1.0, 1.0) if oe == VoxelTypes.Element.FROST else (Color(0.84, 0.56, 1.0, 1.0) if oe == VoxelTypes.Element.LIGHTNING else (Color(0.32, 0.96, 0.36, 1.0) if oe == 4 else COL_CYAN)))
+			if _colorblind_mode and oe > 0:
+				var cb: Dictionary = BalanceConfigScript.get_colorblind_glyph(oe)
+				var g: String = str(cb.get("glyph", ""))
+				if not g.is_empty():
+					en = "%s %s" % [g, en]
 			trigger_callout("BAT INFUSED: %s!" % en, ec, 3, 0.95)
+		"tier_evolved":
+			var new_t: int = int(ev.get("tier", 1))
+			trigger_callout("★ TIER %d EVOLUTION UNLOCKED!" % (new_t + 1), COL_GOLD, 6, 1.55)
+		"final_core_shatter":
+			trigger_callout("FINAL CORE SHATTERED!", Color(1.0, 0.26, 0.72, 1.0), 6, 1.3)
+			return Color(1.0, 0.26, 0.72, 1.0)
 		"explosion":
 			trigger_callout("CHAIN BLAST!", Color(1.0, 0.48, 0.14, 1.0), 3, 0.75)
 		"stage_clear":
-			trigger_callout("FORTRESS DEMOLISHED!", COL_GREEN, 6, 1.35)
+			show_stage_summary(ev)
+			trigger_callout("★ NEW RECORD! FORTRESS DEMOLISHED!" if bool(ev.get("is_new_record", false)) else "FORTRESS DEMOLISHED!", COL_GOLD if bool(ev.get("is_new_record", false)) else COL_GREEN, 6, 1.35)
 	return Color.TRANSPARENT
 
 

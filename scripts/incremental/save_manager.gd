@@ -21,9 +21,26 @@ const SAVE_FILENAME := "incremental_save.json"
 const LOCAL_SAVE_PATH := "user://incremental_save.json"
 const LOCAL_TMP_PATH := "user://incremental_save.json.tmp"
 const MIN_OFFLINE_PAYOUT_SEC: float = 30.0
+const EXPORT_PREFIX := "VS1:"
+const MAX_IMPORT_STRING_BYTES: int = 2097152
+const MAX_STAGE_RECORDS: int = 512
+const MAX_CLEAR_SEC: float = 86400.0
 
 const CURRENCY_IDS: PackedStringArray = ["scrap", "shards", "essence", "permits", "relics"]
 const INTEGER_CURRENCIES: PackedStringArray = ["shards", "permits", "relics"]
+const VALID_COSMETIC_TRAILS: PackedStringArray = [
+	"default",
+	"neon_plasma",
+	"gold_bullion",
+	"prismatic",
+	"void_starlight",
+]
+const LEDGER_BUCKET_KEYS: PackedStringArray = [
+	"bucket_rates",
+	"scrap_bucket_rates",
+	"production_buckets",
+	"bucket_totals",
+]
 
 static var _save_path_override: String = ""
 
@@ -52,13 +69,37 @@ static func get_backup_path(slot: int, base_path: String = "") -> String:
 
 
 static func save_game(sim: Object, steam_bridge: Node = null) -> bool:
-	if sim == null:
-		return false
-	var econ: Variant = sim.get("economy")
-	if econ == null or not econ.has_method("to_dict"):
+	var saved_at_unix: int = int(Time.get_unix_time_from_system())
+	var raw_payload: Dictionary = _build_raw_payload_from_sim(sim, saved_at_unix)
+	if raw_payload.is_empty():
 		return false
 
-	var saved_at_unix: int = int(Time.get_unix_time_from_system())
+	var validated: Dictionary = _validate_and_sanitize_payload(raw_payload)
+	if validated.is_empty():
+		return false
+	var clean_payload: Dictionary = validated["payload"]
+	var envelope: Dictionary = wrap_envelope(clean_payload, saved_at_unix)
+	var expected_sha: String = str(envelope["sha256"])
+	var envelope_text: String = JSON.stringify(envelope, "", true)
+
+	var ok: bool = _write_local_atomic_with_backups(envelope_text, expected_sha, get_active_save_path())
+	if ok and steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
+		# SteamBridge persists strictly to Steam Remote Storage (never local disk)
+		steam_bridge.call("save_cloud_json", SAVE_FILENAME, envelope_text)
+	return ok
+
+
+static func _build_raw_payload_from_sim(
+	sim: Object,
+	saved_at_unix: int,
+	settings_override: Dictionary = {}
+) -> Dictionary:
+	if sim == null:
+		return {}
+	var econ: Variant = sim.get("economy")
+	if econ == null or not econ.has_method("to_dict"):
+		return {}
+
 	var econ_dict: Dictionary = econ.call("to_dict")
 	var raw_payload: Dictionary = {
 		"schema": SAVE_SCHEMA_VERSION,
@@ -80,19 +121,34 @@ static func save_game(sim: Object, steam_bridge: Node = null) -> bool:
 			if c_data is Dictionary:
 				raw_payload["contracts"] = c_data
 
-	var validated: Dictionary = _validate_and_sanitize_payload(raw_payload)
-	if validated.is_empty():
-		return false
-	var clean_payload: Dictionary = validated["payload"]
-	var envelope: Dictionary = wrap_envelope(clean_payload, saved_at_unix)
-	var expected_sha: String = str(envelope["sha256"])
-	var envelope_text: String = JSON.stringify(envelope, "", true)
+	# Milestone 4 optional analytics & cosmetics (read from econ_dict or sim if present)
+	if econ_dict.has("stage_records"):
+		raw_payload["stage_records"] = econ_dict["stage_records"]
+	elif "stage_records" in sim and sim.get("stage_records") is Dictionary:
+		raw_payload["stage_records"] = sim.get("stage_records")
+	if econ_dict.has("avg_clear_sec"):
+		raw_payload["avg_clear_sec"] = econ_dict["avg_clear_sec"]
+	elif "avg_clear_sec" in sim:
+		raw_payload["avg_clear_sec"] = sim.get("avg_clear_sec")
+	if econ_dict.has("total_clears_timed"):
+		raw_payload["total_clears_timed"] = econ_dict["total_clears_timed"]
+	elif "total_clears_timed" in sim:
+		raw_payload["total_clears_timed"] = sim.get("total_clears_timed")
+	if econ_dict.has("best_scrap_per_sec"):
+		raw_payload["best_scrap_per_sec"] = econ_dict["best_scrap_per_sec"]
+	if econ_dict.has("cosmetic_trail_id"):
+		raw_payload["cosmetic_trail_id"] = econ_dict["cosmetic_trail_id"]
+	if econ_dict.has("unlocked_trails"):
+		raw_payload["unlocked_trails"] = econ_dict["unlocked_trails"]
 
-	var ok: bool = _write_local_atomic_with_backups(envelope_text, expected_sha, get_active_save_path())
-	if ok and steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
-		# SteamBridge persists strictly to Steam Remote Storage (never local disk)
-		steam_bridge.call("save_cloud_json", SAVE_FILENAME, envelope_text)
-	return ok
+	if not settings_override.is_empty():
+		raw_payload["settings"] = settings_override
+	elif "settings" in sim and sim.get("settings") is Dictionary:
+		raw_payload["settings"] = sim.get("settings")
+	elif econ_dict.has("settings") and econ_dict["settings"] is Dictionary:
+		raw_payload["settings"] = econ_dict["settings"]
+
+	return raw_payload
 
 
 static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
@@ -150,6 +206,12 @@ static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
 		sim.set("material_tier", maxi(1, int(best_dict.get("material_tier", 1))))
 	if "high_score" in sim:
 		sim.set("high_score", maxi(int(sim.get("high_score")), int(best_dict.get("high_score", 0))))
+	if "stage_records" in sim and best_dict.has("stage_records") and best_dict["stage_records"] is Dictionary:
+		sim.set("stage_records", (best_dict["stage_records"] as Dictionary).duplicate(true))
+	if "avg_clear_sec" in sim and best_dict.has("avg_clear_sec"):
+		sim.set("avg_clear_sec", float(best_dict.get("avg_clear_sec", 0.0)))
+	if "total_clears_timed" in sim and best_dict.has("total_clears_timed"):
+		sim.set("total_clears_timed", int(best_dict.get("total_clears_timed", 0)))
 
 	var saved_unix: float = float(chosen.get("saved_at_unix", 0))
 	if saved_unix <= 0.0:
@@ -182,6 +244,173 @@ static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
 		"backup_slot": int(chosen.get("backup_slot", 0)),
 		"migrated_from_v1": bool(chosen.get("migrated_from_v1", false)),
 		"conflict_resolved": bool(chosen.get("conflict_resolved", false)),
+		"settings": (best_dict.get("settings", {}) as Dictionary).duplicate(true) if best_dict.get("settings") is Dictionary else {},
+	}
+
+
+static func export_save_string(payload: Dictionary) -> String:
+	## Produces a portable, clipboard-safe SHA-256-signed save string ("VS1:<base64>").
+	## Accepts either a raw save payload Dictionary or a pre-wrapped envelope Dictionary.
+	if payload.is_empty():
+		return ""
+
+	var raw_inner: Variant = payload
+	var explicit_ts: int = -1
+	if payload.has("envelope_version") and payload.has("payload") and payload["payload"] is Dictionary:
+		raw_inner = payload["payload"]
+		explicit_ts = _sanitize_int(payload.get("saved_at_unix", -1), -1, int(MAX_UNIX_TIMESTAMP), -1)
+
+	var validated: Dictionary = _validate_and_sanitize_payload(raw_inner)
+	if validated.is_empty():
+		return ""
+
+	var clean_payload: Dictionary = validated["payload"] as Dictionary
+	if explicit_ts <= 0:
+		explicit_ts = _sanitize_int(clean_payload.get("saved_unix", 0), 0, int(MAX_UNIX_TIMESTAMP), 0)
+	if explicit_ts <= 0:
+		explicit_ts = int(Time.get_unix_time_from_system())
+
+	var envelope: Dictionary = wrap_envelope(clean_payload, explicit_ts)
+	var envelope_json: String = JSON.stringify(envelope, "", true)
+	var encoded: String = Marshalls.raw_to_base64(envelope_json.to_utf8_buffer())
+	return EXPORT_PREFIX + encoded
+
+
+static func export_from_sim(sim: Object, settings_override: Dictionary = {}) -> String:
+	var saved_at_unix: int = int(Time.get_unix_time_from_system())
+	var raw_payload: Dictionary = _build_raw_payload_from_sim(sim, saved_at_unix, settings_override)
+	if raw_payload.is_empty():
+		return ""
+	return export_save_string(raw_payload)
+
+
+static func export_current_save() -> String:
+	var local_candidate: Dictionary = _load_local_with_recovery(get_active_save_path())
+	if local_candidate.is_empty() or not bool(local_candidate.get("valid", false)):
+		return ""
+	return export_save_string(local_candidate["payload"] as Dictionary)
+
+
+static func validate_import_string(encoded: String) -> Dictionary:
+	## Strictly non-mutating verification & UI preview of an exported save string.
+	## Verifies prefix/Base64 encoding, SHA-256 integrity envelope, timestamp consistency,
+	## and strict v2 schema sanitization without touching disk or cloud storage.
+	var invalid: Dictionary = {
+		"valid": false,
+		"reason": "empty",
+		"schema": 0,
+		"saved_at_unix": 0,
+		"sha256": "",
+		"migrated_from_v1": false,
+		"payload": {},
+		"preview": {},
+	}
+	var trimmed: String = encoded.strip_edges()
+	if trimmed.is_empty():
+		return invalid
+	if trimmed.length() > MAX_IMPORT_STRING_BYTES:
+		invalid["reason"] = "too_large"
+		return invalid
+
+	var decoded_json: String = ""
+	if trimmed.begins_with(EXPORT_PREFIX):
+		var b64_raw: String = trimmed.substr(EXPORT_PREFIX.length())
+		var b64_clean: String = _strip_whitespace(b64_raw)
+		if b64_clean.is_empty() or not _is_valid_base64(b64_clean):
+			invalid["reason"] = "invalid_base64"
+			return invalid
+		var raw_bytes: PackedByteArray = Marshalls.base64_to_raw(b64_clean)
+		if raw_bytes.is_empty() or raw_bytes.size() > MAX_IMPORT_STRING_BYTES:
+			invalid["reason"] = "invalid_base64"
+			return invalid
+		decoded_json = raw_bytes.get_string_from_utf8()
+		if decoded_json.strip_edges().is_empty():
+			invalid["reason"] = "invalid_utf8"
+			return invalid
+	elif trimmed.begins_with("{"):
+		decoded_json = trimmed
+	else:
+		invalid["reason"] = "invalid_prefix"
+		return invalid
+
+	var verified: Dictionary = parse_and_verify(decoded_json, false)
+	if not bool(verified.get("valid", false)):
+		invalid["reason"] = str(verified.get("reason", "invalid_envelope"))
+		return invalid
+
+	var clean_payload: Dictionary = verified["payload"] as Dictionary
+	var ts: int = int(verified.get("saved_at_unix", 0))
+	var sha_hex: String = compute_payload_sha256(clean_payload)
+	return {
+		"valid": true,
+		"reason": "ok",
+		"schema": int(clean_payload.get("schema", SAVE_SCHEMA_VERSION)),
+		"saved_at_unix": ts,
+		"sha256": sha_hex,
+		"migrated_from_v1": bool(verified.get("migrated_from_v1", false)),
+		"payload": clean_payload,
+		"preview": _build_import_preview(clean_payload, ts),
+	}
+
+
+static func import_save_string(encoded: String, steam_bridge: Node = null) -> Dictionary:
+	## Validates an exported save string via SHA-256, rotates the current local save into
+	## .bak1 (preserving rollback safety), atomically writes the imported save, and syncs
+	## to Steam Cloud if steam_bridge is online.
+	var validation: Dictionary = validate_import_string(encoded)
+	if not bool(validation.get("valid", false)):
+		return {
+			"ok": false,
+			"reason": str(validation.get("reason", "invalid")),
+			"backed_up": false,
+			"preview": {},
+			"payload": {},
+			"saved_at_unix": 0,
+		}
+
+	var clean_payload: Dictionary = validation["payload"] as Dictionary
+	var ts: int = int(validation.get("saved_at_unix", 0))
+	if ts <= 0:
+		ts = int(Time.get_unix_time_from_system())
+
+	var envelope: Dictionary = wrap_envelope(clean_payload, ts)
+	var expected_sha: String = str(envelope["sha256"])
+	var envelope_text: String = JSON.stringify(envelope, "", true)
+
+	var base_path: String = get_active_save_path()
+	var had_existing: bool = FileAccess.file_exists(base_path)
+	var ok: bool = _write_local_atomic_with_backups(envelope_text, expected_sha, base_path)
+	var backed_up: bool = ok and had_existing and FileAccess.file_exists(get_backup_path(1, base_path))
+
+	if ok and steam_bridge != null and steam_bridge.has_method("save_cloud_json"):
+		steam_bridge.call("save_cloud_json", SAVE_FILENAME, envelope_text)
+
+	return {
+		"ok": ok,
+		"reason": "ok" if ok else "write_failed",
+		"backed_up": backed_up,
+		"preview": validation["preview"],
+		"payload": clean_payload,
+		"saved_at_unix": ts,
+	}
+
+
+static func _build_import_preview(clean_payload: Dictionary, saved_at_unix: int) -> Dictionary:
+	var econ: Dictionary = clean_payload.get("economy", {}) as Dictionary
+	return {
+		"stage_number": int(clean_payload.get("stage_number", 1)),
+		"material_tier": int(clean_payload.get("material_tier", 1)),
+		"high_score": int(clean_payload.get("high_score", 0)),
+		"highest_stage_cleared": int(clean_payload.get("highest_stage_cleared", 0)),
+		"scrap": float(econ.get("scrap", 0.0)),
+		"lifetime_scrap": float(econ.get("lifetime_scrap", 0.0)),
+		"core_shards": int(econ.get("core_shards", 0)),
+		"demolition_permits": int(econ.get("demolition_permits", 0)),
+		"total_ascensions": int(econ.get("total_ascensions", 0)),
+		"plot_tier_unlocked": int(econ.get("plot_tier_unlocked", 0)),
+		"best_scrap_per_sec": float(econ.get("best_scrap_per_sec", 0.0)),
+		"cosmetic_trail_id": str(econ.get("cosmetic_trail_id", "default")),
+		"saved_at_unix": saved_at_unix,
 	}
 
 
@@ -567,6 +796,12 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 			var raw_acct_v: Variant = raw_ledger.get(cur_id, {})
 			var raw_acct: Dictionary = (raw_acct_v as Dictionary) if raw_acct_v is Dictionary else {}
 			clean_ledger[cur_id] = _sanitize_ledger_account(cur_id, raw_acct, is_int_cur)
+		# Preserve Milestone 4 CurrencyLedger 4-bucket & peak Scrap production metadata
+		if raw_ledger.has("best_scrap_per_sec"):
+			clean_ledger["best_scrap_per_sec"] = _sanitize_non_neg_float(raw_ledger["best_scrap_per_sec"], 0.0)
+		for bk: String in LEDGER_BUCKET_KEYS:
+			if raw_ledger.has(bk) and raw_ledger[bk] is Dictionary:
+				clean_ledger[bk] = _sanitize_float_map(raw_ledger[bk] as Dictionary)
 	else:
 		# Seamless v1 -> v2 migration constructing full 5-currency CurrencyLedger state
 		var v1_scrap: float = _sanitize_non_neg_float(raw_econ.get("scrap", 0.0), 0.0)
@@ -694,6 +929,40 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 			if lv > 0:
 				clean_levels[ks] = lv
 
+	# Sanitize Milestone 4 optional analytics, cosmetics & settings (100% backward-compatible)
+	var clean_stage_records: Dictionary = _sanitize_stage_records(
+		raw_econ.get("stage_records", src.get("stage_records", {}))
+	)
+	var clean_avg_clear_sec: float = _sanitize_non_neg_float(
+		raw_econ.get("avg_clear_sec", src.get("avg_clear_sec", 0.0)),
+		0.0,
+		MAX_CLEAR_SEC
+	)
+	var clean_total_clears_timed: int = _sanitize_int(
+		raw_econ.get("total_clears_timed", src.get("total_clears_timed", 0)),
+		0,
+		1000000000,
+		0
+	)
+	var clean_best_scrap_per_sec: float = maxf(
+		float(scrap_acct.get("peak_rate", 0.0)),
+		maxf(
+			_sanitize_non_neg_float(raw_econ.get("best_scrap_per_sec", src.get("best_scrap_per_sec", 0.0)), 0.0),
+			_sanitize_non_neg_float(clean_ledger.get("best_scrap_per_sec", 0.0), 0.0)
+		)
+	)
+	clean_ledger["best_scrap_per_sec"] = clean_best_scrap_per_sec
+	var clean_cosmetic_trail_id: String = _sanitize_cosmetic_trail_id(
+		raw_econ.get("cosmetic_trail_id", src.get("cosmetic_trail_id", "default"))
+	)
+	var clean_unlocked_trails: Array[String] = _sanitize_unlocked_trails(
+		raw_econ.get("unlocked_trails", src.get("unlocked_trails", [])),
+		clean_cosmetic_trail_id
+	)
+	var clean_m4_settings: Dictionary = _sanitize_m4_settings(
+		src.get("settings", raw_econ.get("settings", {}))
+	)
+
 	var clean_econ: Dictionary = {
 		"version": 3,
 		"ledger": clean_ledger,
@@ -716,6 +985,12 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"contracts_enabled": contracts_enabled,
 		"hide_contract_offers": hide_contract_offers,
 		"ema_scrap_per_sec": clean_ema,
+		"stage_records": clean_stage_records,
+		"avg_clear_sec": clean_avg_clear_sec,
+		"total_clears_timed": clean_total_clears_timed,
+		"best_scrap_per_sec": clean_best_scrap_per_sec,
+		"cosmetic_trail_id": clean_cosmetic_trail_id,
+		"unlocked_trails": clean_unlocked_trails,
 		"levels": clean_levels,
 	}
 
@@ -730,6 +1005,13 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"first_clear_stages": clean_first_clear.duplicate(true),
 		"refinery_counts": clean_refinery.duplicate(true),
 		"ledger": clean_ledger.duplicate(true),
+		"stage_records": clean_stage_records.duplicate(true),
+		"avg_clear_sec": clean_avg_clear_sec,
+		"total_clears_timed": clean_total_clears_timed,
+		"best_scrap_per_sec": clean_best_scrap_per_sec,
+		"cosmetic_trail_id": clean_cosmetic_trail_id,
+		"unlocked_trails": clean_unlocked_trails.duplicate(),
+		"settings": clean_m4_settings,
 		"economy": clean_econ,
 	}
 	if src.has("contracts") and src["contracts"] is Dictionary:
@@ -739,6 +1021,112 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"payload": clean_payload,
 		"migrated_from_v1": migrated_from_v1,
 	}
+
+
+static func _sanitize_stage_records(val: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if not (val is Dictionary):
+		return out
+	for k: Variant in (val as Dictionary).keys():
+		if out.size() >= MAX_STAGE_RECORDS:
+			break
+		var st: int = _sanitize_int(k, 0, 1000000, -1)
+		if st < 0:
+			continue
+		var entry_v: Variant = (val as Dictionary)[k]
+		if entry_v is Dictionary:
+			var ed: Dictionary = entry_v as Dictionary
+			var best_s: float = _sanitize_non_neg_float(ed.get("best_sec", 0.0), 0.0, MAX_CLEAR_SEC)
+			var last_s: float = _sanitize_non_neg_float(ed.get("last_sec", best_s), 0.0, MAX_CLEAR_SEC)
+			var clears: int = _sanitize_int(ed.get("clears", 1 if best_s > 0.0 else 0), 0, 1000000000, 0)
+			if best_s > 0.0 or clears > 0:
+				out[str(st)] = {
+					"best_sec": best_s,
+					"last_sec": last_s,
+					"clears": clears,
+				}
+		else:
+			var sec: float = _sanitize_non_neg_float(entry_v, 0.0, MAX_CLEAR_SEC)
+			if sec > 0.0:
+				out[str(st)] = sec
+	return out
+
+
+static func _sanitize_cosmetic_trail_id(val: Variant) -> String:
+	if val == null:
+		return "default"
+	var tid: String = str(val).strip_edges().to_lower()
+	if VALID_COSMETIC_TRAILS.has(tid):
+		return tid
+	return "default"
+
+
+static func _sanitize_unlocked_trails(val: Variant, active_trail: String) -> Array[String]:
+	var out: Array[String] = ["default"]
+	var seen: Dictionary = {"default": true}
+	if val is Array:
+		for item: Variant in (val as Array):
+			var tid: String = str(item).strip_edges().to_lower()
+			if VALID_COSMETIC_TRAILS.has(tid) and not seen.has(tid):
+				seen[tid] = true
+				out.append(tid)
+	elif val is Dictionary:
+		for k: Variant in (val as Dictionary).keys():
+			if not bool((val as Dictionary)[k]):
+				continue
+			var tid: String = str(k).strip_edges().to_lower()
+			if VALID_COSMETIC_TRAILS.has(tid) and not seen.has(tid):
+				seen[tid] = true
+				out.append(tid)
+	if VALID_COSMETIC_TRAILS.has(active_trail) and not seen.has(active_trail):
+		out.append(active_trail)
+	return out
+
+
+static func _sanitize_m4_settings(val: Variant) -> Dictionary:
+	var src: Dictionary = (val as Dictionary) if val is Dictionary else {}
+	var density_raw: Variant = src.get("damage_number_density", 1)
+	var density: int = 1
+	if density_raw is String:
+		var ds: String = (density_raw as String).strip_edges().to_lower()
+		if ds == "off" or ds == "none" or ds == "minimal":
+			density = 0
+		elif ds == "normal" or ds == "low" or ds == "reduced":
+			density = 1
+		elif ds == "full" or ds == "high":
+			density = 2
+		else:
+			density = _sanitize_int(ds, 0, 2, 1)
+	else:
+		density = _sanitize_int(density_raw, 0, 2, 1)
+
+	var shake_raw: Variant = src.get("camera_shake_scale", 1.0)
+	var shake: float = 1.0
+	if shake_raw is float or shake_raw is int:
+		var sf: float = float(shake_raw)
+		shake = 1.0 if (is_nan(sf) or is_inf(sf)) else clampf(sf, 0.0, 1.0)
+	elif shake_raw is String:
+		var ss: String = (shake_raw as String).strip_edges().to_lower()
+		if ss.is_valid_float() and ss != "nan" and ss != "inf" and ss != "-inf":
+			var ssf: float = ss.to_float()
+			shake = 1.0 if (is_nan(ssf) or is_inf(ssf)) else clampf(ssf, 0.0, 1.0)
+
+	return {
+		"damage_number_density": density,
+		"camera_shake_scale": shake,
+		"colorblind_mode": bool(src.get("colorblind_mode", false)),
+		"cinematics_enabled": bool(src.get("cinematics_enabled", true)),
+	}
+
+
+static func _sanitize_float_map(d: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k: Variant in d.keys():
+		var ks: String = str(k).strip_edges().left(64)
+		if ks.is_empty():
+			continue
+		out[ks] = _sanitize_non_neg_float(d[k], 0.0)
+	return out
 
 
 static func _sanitize_contracts_dict(raw_c: Dictionary) -> Dictionary:
@@ -920,6 +1308,34 @@ static func _canonicalize_for_hash(v: Variant) -> Variant:
 			return 0.0
 		return f
 	return v
+
+
+static func _strip_whitespace(text: String) -> String:
+	var out: String = text.replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")
+	return out
+
+
+static func _is_valid_base64(b64: String) -> bool:
+	var n: int = b64.length()
+	if n == 0 or (n % 4) != 0:
+		return false
+	var pad_seen: bool = false
+	for i: int in range(n):
+		var c: int = b64.unicode_at(i)
+		if c == 61: # '='
+			if i < n - 2:
+				return false
+			pad_seen = true
+			continue
+		if pad_seen:
+			return false
+		var is_upper: bool = (c >= 65 and c <= 90)
+		var is_lower: bool = (c >= 97 and c <= 122)
+		var is_digit: bool = (c >= 48 and c <= 57)
+		var is_sym: bool = (c == 43 or c == 47) # '+' or '/'
+		if not (is_upper or is_lower or is_digit or is_sym):
+			return false
+	return true
 
 
 static func _is_valid_sha256_hex(hex_str: String) -> bool:

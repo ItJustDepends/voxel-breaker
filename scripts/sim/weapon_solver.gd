@@ -691,12 +691,23 @@ func _try_resolve_swing_hit_3d(
 	else:
 		ball.overcharged = false
 
+	var resolved_tier: int = 0
+	if charge_t >= 3 or slugger_fever:
+		resolved_tier = 4
+	elif is_meteor_hit:
+		resolved_tier = 3
+	elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
+		resolved_tier = 2
+	elif charge_t >= 1:
+		resolved_tier = 1
+
 	var speed_cap: float = minf(max_out_spd * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
 	ball.forecourt_bounces = 0
 	ball.worker_shot = false
 	ball.last_hit_source = "player"
 	ball.missed_by_player = false
 	ball.flyby_cooldown = 0.0
+	ball.impact_tier = resolved_tier
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
@@ -720,6 +731,7 @@ func _try_resolve_swing_hit_3d(
 		"element": ball.element,
 		"overcharged": ball.overcharged,
 		"charge_tier": charge_t,
+		"impact_tier": resolved_tier,
 		"cataclysm": charge_t >= 3,
 		"dmg_mult": ball.dmg_mult,
 	}
@@ -746,6 +758,7 @@ func _try_resolve_bunt_hit_3d(
 	ball.last_hit_source = "player"
 	ball.missed_by_player = false
 	ball.flyby_cooldown = 0.0
+	ball.impact_tier = 0
 	ball.reserved_for_player = false
 	ball.split_gen = 0
 	ball.dmg_mult = 2.0
@@ -768,6 +781,7 @@ func _try_resolve_bunt_hit_3d(
 		"air_slam": false,
 		"element": ball.element,
 		"overcharged": false,
+		"impact_tier": 0,
 	}
 
 
@@ -842,9 +856,11 @@ func _try_resolve_swing_hit(
 			ball.meteor = false
 			ball.pierce_charges = 0
 
+	var legacy_tier: int = 3 if is_meteor_hit else (2 if grade == VoxelTypes.HitGrade.SWEET_SPOT else 0)
 	ball.forecourt_bounces = 0
 	ball.last_hit_source = "player"
 	ball.missed_by_player = false
+	ball.impact_tier = legacy_tier
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, VoxelTypes.STRIKE_Z - 0.05))
 	ball.speed = out_speed
 	ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_speed, out_speed)
@@ -859,6 +875,7 @@ func _try_resolve_swing_hit(
 		"speed": out_speed,
 		"hitstop": hitstop,
 		"meteor": is_meteor_hit,
+		"impact_tier": legacy_tier,
 	}
 
 
@@ -888,6 +905,7 @@ func _try_resolve_bunt_hit(
 	ball.forecourt_bounces = 0
 	ball.last_hit_source = "player"
 	ball.missed_by_player = false
+	ball.impact_tier = 0
 	ball.pos.z = minf(ball.pos.z, VoxelTypes.STRIKE_Z - 0.05)
 	ball.speed = out_speed
 	ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_speed, out_speed)
@@ -902,6 +920,7 @@ func _try_resolve_bunt_hit(
 		"speed": out_speed,
 		"hitstop": 0.016,
 		"meteor": false,
+		"impact_tier": 0,
 	}
 
 

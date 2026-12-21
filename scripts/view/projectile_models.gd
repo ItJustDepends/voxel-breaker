@@ -2,8 +2,8 @@ extends RefCounted
 
 ## Shared, face-culled projectile shells. Local -Z is the leading face.
 ## The ball's bright central mesh is visible through gaps in the armour.
-enum Kind { LEAGUE, EMBER, GLACIER, VOLT, ECHO, METEOR, MINE, COUNTER }
-const LABELS := ["League", "Ember", "Glacier", "Volt", "Echo", "Meteor", "Mine", "Counter"]
+enum Kind { LEAGUE, EMBER, GLACIER, VOLT, ECHO, METEOR, POISON, MINE, COUNTER }
+const LABELS := ["League", "Ember", "Glacier", "Volt", "Echo", "Meteor", "Venom", "Mine", "Counter"]
 const INK := Color("182039")
 const WHITE := Color("fff4d8")
 const GOLD := Color("ffb231")
@@ -12,6 +12,9 @@ const CYAN := Color("51edff")
 const PURPLE := Color("984afb")
 const ICE := Color("d7faff")
 const STEEL := Color("536084")
+const ACID := Color("38f45a")
+const ACID_DARK := Color("145824")
+const ACID_GLOW := Color("b8ff6b")
 
 
 static func kind_for(ball: VoxelTypes.BallState) -> int:
@@ -21,8 +24,37 @@ static func kind_for(ball: VoxelTypes.BallState) -> int:
 		VoxelTypes.Element.FIRE: return Kind.EMBER
 		VoxelTypes.Element.FROST: return Kind.GLACIER
 		VoxelTypes.Element.LIGHTNING: return Kind.VOLT
-		VoxelTypes.Element.VOID: return Kind.ECHO
+		VoxelTypes.Element.POISON: return Kind.POISON
 	return Kind.ECHO if ball.is_split_echo else Kind.LEAGUE
+
+
+static func guide_entry(kind: int) -> Dictionary:
+	match kind:
+		Kind.LEAGUE:
+			return {"kind": kind, "label": LABELS[kind], "accent": WHITE, "summary": "Standard stitched slugger ball"}
+		Kind.EMBER:
+			return {"kind": kind, "label": LABELS[kind], "accent": GOLD, "summary": "Fireball — ignites voxels and melts frost"}
+		Kind.GLACIER:
+			return {"kind": kind, "label": LABELS[kind], "accent": CYAN, "summary": "Frostball — freezes turrets and triggers Thermal Shock"}
+		Kind.VOLT:
+			return {"kind": kind, "label": LABELS[kind], "accent": PURPLE, "summary": "Lightning — arcs in-flight and pierces shields"}
+		Kind.ECHO:
+			return {"kind": kind, "label": LABELS[kind], "accent": Color("e1acff"), "summary": "Split-gate echo duplicate"}
+		Kind.METEOR:
+			return {"kind": kind, "label": LABELS[kind], "accent": GOLD, "summary": "Charged heavy impact meteor shot"}
+		Kind.POISON:
+			return {"kind": kind, "label": LABELS[kind], "accent": ACID, "summary": "Venom bio-vial — splashes corrosive acid DoT"}
+		Kind.MINE:
+			return {"kind": kind, "label": LABELS[kind], "accent": RED, "summary": "Enemy turret mine — parry to reflect"}
+		_:
+			return {"kind": kind, "label": LABELS[Kind.COUNTER], "accent": CYAN, "summary": "Parried countershot — returns high damage"}
+
+
+static func build_guide_entries() -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	for k: int in range(LABELS.size()):
+		entries.append(guide_entry(k))
+	return entries
 
 
 static func build(kind: int, material: Material) -> ArrayMesh:
@@ -69,6 +101,16 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 						if az > 1 and (x == y or x == -y):
 							continue
 						c = GOLD if az == 1 else (Color("683329") if d < 16 else INK)
+					Kind.POISON:
+						# Bio-vial acid cage with emerald glass ports & dark containment ribs
+						if az > 1 and (ax <= 1 and ay <= 1):
+							continue
+						if ax == 0 and ay == 0:
+							c = ACID_GLOW
+						elif ax == ay or az == 0:
+							c = ACID_DARK
+						else:
+							c = ACID if ((x + y + z) & 1) == 0 else ACID_GLOW
 					Kind.MINE, Kind.COUNTER:
 						var friendly := kind == Kind.COUNTER
 						c = STEEL if az == 0 else INK
@@ -102,6 +144,12 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 				for i: int in range(-1, 2):
 					cells[arm * 4 + cross * i] = GOLD
 					cells[arm * 4 + cross * i + Vector3i.BACK] = INK
+			Kind.POISON:
+				# Bubbling emerald bio-vial nozzles around equator
+				cells[arm * 4] = ACID_DARK
+				cells[arm * 5] = ACID_GLOW
+				cells[arm * 4 + cross] = ACID
+				cells[arm * 4 + Vector3i.BACK] = ACID_DARK
 			Kind.MINE:
 				for i: int in range(2, 5):
 					cells[(arm + cross) * i] = RED if i == 4 else STEEL

@@ -260,7 +260,12 @@ func apply_ball_impact(
 	dmg: int,
 	force_break: bool = false,
 	element: int = VoxelTypes.Element.NONE,
-	overcharged: bool = false
+	overcharged: bool = false,
+	hit_normal: Vector3 = Vector3.ZERO,
+	ball_vel: Vector3 = Vector3.ZERO,
+	crater_radius_override: float = -1.0,
+	crater_power_override: float = -1.0,
+	crater_radius_bonus: float = 0.0
 ) -> Dictionary:
 	var was_poisoned: bool = (
 		(element == VoxelTypes.Element.FIRE or element == VoxelTypes.Element.FROST or element == VoxelTypes.Element.LIGHTNING)
@@ -287,21 +292,36 @@ func apply_ball_impact(
 		primary["poison_reaction"] = poison_rx
 		primary["score"] = int(primary.get("score", 0)) + int(poison_rx.get("score_add", 0))
 
-	# Carve a tactile micro-voxel impact chip around the struck voxel so every ball hit
-	# visibly bites into the masonry/earth rather than deleting 1 tiny speck.
+	# Carve an inward-penetrating crater so every ball tier visibly punches into masonry
+	# rather than wasting ~75% of the blast sphere in empty air outside the wall.
 	var kind: int = int(primary.get("kind", VoxelTypes.BrickKind.STANDARD))
 	var shielded: bool = bool(primary.get("shielded", false))
 	var indestructible: bool = bool(primary.get("indestructible", false))
 	if not shielded and not indestructible and kind != VoxelTypes.BrickKind.BUMPER and kind != VoxelTypes.BrickKind.VAULT_GATE:
-		var chip_r: float = 1.65
-		var chip_power: float = 2.6 + float(maxi(1, dmg)) * 1.15
-		if force_break:
-			chip_r = 3.2 if overcharged else 2.6
-			chip_power = 12.0 if overcharged else 8.5
+		var base_r: float = BalanceConfigScript.CRATER_RADIUS_STANDARD
+		if crater_radius_override > 0.0:
+			base_r = crater_radius_override
+		elif force_break:
+			base_r = BalanceConfigScript.CRATER_RADIUS_METEOR if overcharged else BalanceConfigScript.CRATER_RADIUS_PERFECT
 		elif overcharged or dmg >= 3:
-			chip_r = 2.25
-			chip_power = 5.4
-		var crater_res: Dictionary = carve_crater(grid, world_pos, chip_r, chip_power, element, _next_seed())
+			base_r = BalanceConfigScript.CRATER_RADIUS_CHARGED
+
+		var eff_r: float = clampf(base_r + maxf(0.0, crater_radius_bonus), 0.5, BalanceConfigScript.CRATER_MAX_RADIUS)
+		var r_scale: float = pow(eff_r / maxf(1.0, BalanceConfigScript.CRATER_RADIUS_STANDARD), 1.35)
+		var chip_power: float
+		if crater_power_override > 0.0:
+			chip_power = maxf(crater_power_override, 21.0 * r_scale) * (eff_r / maxf(0.5, base_r))
+		else:
+			chip_power = (16.5 + float(maxi(1, dmg)) * 4.5) * r_scale
+			if force_break:
+				chip_power = maxf(chip_power, 36.0 * r_scale)
+
+		var pen_dir: Vector3 = _resolve_penetration_dir(hit_normal, ball_vel)
+		var crater_center: Vector3 = grid.cell_to_world_center(cell) if grid.in_bounds(cell.x, cell.y, cell.z) else world_pos
+		if pen_dir.length_squared() > 0.01:
+			crater_center += pen_dir * (eff_r * BalanceConfigScript.CRATER_INWARD_PENETRATION_FRAC * grid.voxel_size)
+
+		var crater_res: Dictionary = carve_crater(grid, crater_center, eff_r, chip_power, element, _next_seed())
 		primary["crater"] = crater_res
 		primary["extra_broken"] = int(crater_res.get("destroyed_count", 0))
 		primary["score"] = int(primary.get("score", 0)) + int(crater_res.get("score_add", 0))
@@ -335,7 +355,7 @@ func queue_crater(
 	var n: int = _q_crater_pos.size()
 	for k: int in range(n):
 		if _q_crater_pos[k].distance_squared_to(center_world) <= merge_sq:
-			_q_crater_r[k] = minf(12.5, maxf(_q_crater_r[k], radius_voxels) + 0.35)
+			_q_crater_r[k] = minf(BalanceConfigScript.CRATER_MAX_RADIUS, maxf(_q_crater_r[k], radius_voxels) + 0.35)
 			_q_crater_pow[k] = _q_crater_pow[k] + power * 0.35
 			if _q_crater_elem[k] == VoxelTypes.Element.NONE and element != VoxelTypes.Element.NONE:
 				_q_crater_elem[k] = element
@@ -412,15 +432,25 @@ func carve_crater(
 	radius_voxels: float,
 	power: float,
 	element: int = VoxelTypes.Element.NONE,
-	seed: int = 0
+	seed: int = 0,
+	hit_normal: Vector3 = Vector3.ZERO,
+	ball_vel: Vector3 = Vector3.ZERO,
+	crater_radius_bonus: float = 0.0
 ) -> Dictionary:
-	grid.last_blast_world = center_world
+	var eff_r: float = clampf(radius_voxels + maxf(0.0, crater_radius_bonus), 0.5, BalanceConfigScript.CRATER_MAX_RADIUS)
+	var eff_power: float = power * (eff_r / maxf(0.5, radius_voxels)) if crater_radius_bonus > 0.0 else power
+	var eff_center: Vector3 = center_world
+	var pen_dir: Vector3 = _resolve_penetration_dir(hit_normal, ball_vel)
+	if pen_dir.length_squared() > 0.01:
+		eff_center += pen_dir * (eff_r * BalanceConfigScript.CRATER_INWARD_PENETRATION_FRAC * grid.voxel_size)
+
+	grid.last_blast_world = eff_center
 	var use_seed: int = seed if seed != 0 else _next_seed()
 	var inv_vs: float = 1.0 / grid.voxel_size
 	var center_grid := Vector3(
-		(center_world.x - grid.origin.x) * inv_vs,
-		(center_world.y - grid.origin.y) * inv_vs,
-		(center_world.z - grid.origin.z) * inv_vs
+		(eff_center.x - grid.origin.x) * inv_vs,
+		(eff_center.y - grid.origin.y) * inv_vs,
+		(eff_center.z - grid.origin.z) * inv_vs
 	)
 
 	var destroyed_indices := PackedInt32Array()
@@ -437,8 +467,8 @@ func carve_crater(
 			&"carve_crater",
 			Vector3i(grid.width, grid.height, grid.depth),
 			center_grid,
-			radius_voxels,
-			power,
+			eff_r,
+			eff_power,
 			element,
 			use_seed,
 			grid.materials,
@@ -458,7 +488,7 @@ func carve_crater(
 			support_seeds = kres["support_seeds"]
 			d_chunks = kres["dirty_chunks"]
 	else:
-		var gres: Dictionary = _carve_crater_gdscript(grid, center_grid, radius_voxels, power, element, use_seed)
+		var gres: Dictionary = _carve_crater_gdscript(grid, center_grid, eff_r, eff_power, element, use_seed)
 		destroyed_indices = gres["destroyed_indices"]
 		destroyed_mats = gres["destroyed_mats"]
 		damaged_indices = gres["damaged_indices"]
@@ -550,6 +580,15 @@ func carve_crater(
 		for s_idx: int in support_seeds:
 			_support_seeds.append(s_idx)
 		_collapse_pending = true
+
+	# Expanded perimeter support-seed shell on craters >= 1.8 radius so severing columns/arches
+	# reliably triggers structural collapse BFS for entire unsupported upper towers & wings.
+	if d_count > 0 and eff_r >= 1.8:
+		if eff_r >= 2.6 or support_seeds.size() < 24:
+			_collect_crater_rim_support_seeds(grid, center_grid, eff_r)
+		_collapse_pending = true
+		if eff_r >= BalanceConfigScript.CRATER_RADIUS_CHARGED:
+			_collapse_cooldown = minf(_collapse_cooldown, 0.02)
 
 	# Determine dominant audio material for aggregated blast sound.
 	var dom_audio: int = VoxelTypes.AudioMaterial.STONE
@@ -693,10 +732,10 @@ func step_structural_collapse(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			grid.materials,
 			grid.flags,
 			seeds,
-			8
+			16
 		)
 	else:
-		islands = _find_detached_islands_gdscript(grid, seeds, 6)
+		islands = _find_detached_islands_gdscript(grid, seeds, 12)
 
 	if islands.is_empty():
 		return results
@@ -1235,6 +1274,69 @@ func _next_seed() -> int:
 	return _crater_seed_counter
 
 
+static func _resolve_penetration_dir(hit_normal: Vector3, ball_vel: Vector3) -> Vector3:
+	if ball_vel.length_squared() > 0.01:
+		return ball_vel.normalized()
+	if hit_normal.length_squared() > 0.01:
+		return -hit_normal.normalized()
+	return Vector3.ZERO
+
+
+func _collect_crater_rim_support_seeds(grid: VoxelGrid, center_grid: Vector3, eff_r: float) -> void:
+	var inner_sq: float = maxf(0.25, (eff_r - 0.5) * (eff_r - 0.5))
+	var outer_r: float = eff_r + 1.65
+	var outer_sq: float = outer_r * outer_r
+	var r_ceil: int = int(ceil(outer_r))
+	var w: int = grid.width
+	var h: int = grid.height
+	var d: int = grid.depth
+	var slice: int = grid._slice_stride
+	var min_x: int = maxi(0, int(floor(center_grid.x)) - r_ceil)
+	var max_x: int = mini(w - 1, int(ceil(center_grid.x)) + r_ceil)
+	var min_y: int = maxi(1, int(floor(center_grid.y)) - r_ceil)
+	var max_y: int = mini(h - 1, int(ceil(center_grid.y)) + r_ceil)
+	var min_z: int = maxi(0, int(floor(center_grid.z)) - r_ceil)
+	var max_z: int = mini(d - 1, int(ceil(center_grid.z)) + r_ceil)
+	var mats: PackedByteArray = grid.materials
+	var flgs: PackedByteArray = grid.flags
+	var added: int = 0
+	var max_extra: int = 96
+	var stride: int = 2 if eff_r >= 4.5 else 1
+	for z: int in range(min_z, max_z + 1, stride):
+		var dz: float = float(z) + 0.5 - center_grid.z
+		var dz_sq: float = dz * dz
+		var z_off: int = z * slice
+		for y: int in range(min_y, max_y + 1, stride):
+			var dy: float = float(y) + 0.5 - center_grid.y
+			var dyz_sq: float = dz_sq + dy * dy
+			if dyz_sq > outer_sq:
+				continue
+			var row_off: int = z_off + y * w
+			for x: int in range(min_x, max_x + 1, stride):
+				var dx: float = float(x) + 0.5 - center_grid.x
+				var d_sq: float = dyz_sq + dx * dx
+				if d_sq < inner_sq or d_sq > outer_sq:
+					continue
+				var i: int = row_off + x
+				if mats[i] == 0:
+					continue
+				var f: int = flgs[i]
+				if (f & (VoxelTypes.FLAG_ANCHOR | VoxelTypes.FLAG_TERRAIN)) != 0:
+					continue
+				# Only seed voxels adjacent to empty space (actual crater rim / underside)
+				if (
+					(y > 0 and mats[i - w] == 0)
+					or (x > 0 and mats[i - 1] == 0)
+					or (x + 1 < w and mats[i + 1] == 0)
+					or (z > 0 and mats[i - slice] == 0)
+					or (z + 1 < d and mats[i + slice] == 0)
+				):
+					_support_seeds.append(i)
+					added += 1
+					if added >= max_extra:
+						return
+
+
 # --- Pure-GDScript Fallbacks (when Rust VoxelKernel DLL is absent) ---
 
 func _carve_crater_gdscript(
@@ -1297,7 +1399,8 @@ func _carve_crater_gdscript(
 					continue
 				var dist: float = sqrt(d_sq)
 				var h_int: int = ((x * 374761393) ^ (y * 668265263) ^ (z * 2147483647) ^ (seed_val * 1274126177)) & 0xFFFF
-				var warp: float = (float(h_int) / 65535.0 - 0.5) * 0.44
+				var raw_warp: float = (float(h_int) / 65535.0 - 0.5) * 0.44
+				var warp: float = raw_warp * 0.25 if dist <= radius * 0.65 else raw_warp
 				var d_eff: float = dist * (1.0 + warp)
 				if d_eff > outer_r:
 					continue
@@ -1407,7 +1510,7 @@ func _find_detached_islands_gdscript(
 
 	var mats: PackedByteArray = grid.materials
 	var flgs: PackedByteArray = grid.flags
-	var local_cap: int = 1200
+	var local_cap: int = 3600
 
 	_collapse_gen += 1
 	var done_gen: int = _collapse_gen

@@ -87,3 +87,21 @@ static func label(caption: String, px: int, color := PAPER) -> Label:
 	l.add_theme_color_override("font_color", color)
 	l.add_theme_font_size_override("font_size", px)
 	return l
+
+
+static func trail_accent(trail_id: String) -> Color:
+	match trail_id:
+		"neon_plasma":
+			return Color(0.24, 0.94, 1.0, 1.0)
+		"gold_bullion":
+			return GOLD
+		"prismatic":
+			return Color(1.0, 0.48, 0.88, 1.0)
+		"void_starlight":
+			return Color(0.76, 0.52, 1.0, 1.0)
+		_:
+			return PAPER
+
+
+static func poison_guide_entry() -> Array:
+	return ["Venom", "Poison acid splashes corrode voxels over time & prime toxic reactions."]

@@ -227,7 +227,8 @@ static func step_balls(
 	player_pos: Vector3 = VoxelTypes.PLAYER_SPAWN_POS,
 	tempo: VoxelTypes.TempoConfig = null,
 	split_gates: Array[VoxelTypes.SplitGateState] = [],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	crater_radius_mult: float = 1.0
 ) -> Array[Dictionary]:
 	var all_events: Array[Dictionary] = []
 	if dt <= 0.0 or balls.is_empty():
@@ -243,13 +244,13 @@ static func step_balls(
 	if grid != null:
 		var kernel: Object = grid.get_kernel()
 		if kernel != null and kernel.has_method(&"step_balls_batch"):
-			return _step_balls_rust_batch(kernel, balls, grid, dt, player_pos, tempo, split_gates, overcharge_dmg_mult)
+			return _step_balls_rust_batch(kernel, balls, grid, dt, player_pos, tempo, split_gates, overcharge_dmg_mult, crater_radius_mult)
 
 	# GDScript fallback when native kernel is unavailable
 	for ball: VoxelTypes.BallState in balls:
 		if not ball.active:
 			continue
-		var evs: Array[Dictionary] = step_ball(ball, grid, dt, player_pos, tempo, split_gates, balls, overcharge_dmg_mult)
+		var evs: Array[Dictionary] = step_ball(ball, grid, dt, player_pos, tempo, split_gates, balls, overcharge_dmg_mult, crater_radius_mult)
 		if not evs.is_empty():
 			all_events.append_array(evs)
 	return all_events
@@ -263,7 +264,8 @@ static func _step_balls_rust_batch(
 	player_pos: Vector3,
 	tempo: VoxelTypes.TempoConfig,
 	split_gates: Array[VoxelTypes.SplitGateState],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	crater_radius_mult: float = 1.0
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	var eff_tempo: VoxelTypes.TempoConfig = (
@@ -298,7 +300,11 @@ static func _step_balls_rust_batch(
 	)
 
 	_unpack_rust_kinematics(res, balls, active_count)
-	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult)
+	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult, crater_radius_mult)
+	for k: int in range(active_count):
+		var b: VoxelTypes.BallState = balls[_rb_idx_map[k]]
+		if b.vel.z > 0.5 and not b.meteor:
+			b.impact_tier = 0
 	return events
 
 
@@ -421,6 +427,21 @@ static func _unpack_rust_kinematics(
 		b.forecourt_bounces = out_flags[fb + 5]
 
 
+static func _impact_inward_vel(
+	pre_vel: Vector3,
+	post_vel: Vector3,
+	hit_normal: Vector3
+) -> Vector3:
+	if hit_normal.length_squared() > 1e-6:
+		if pre_vel.length_squared() > 0.01 and pre_vel.dot(hit_normal) < -0.05:
+			return pre_vel
+		if post_vel.length_squared() > 0.01 and post_vel.dot(hit_normal) < -0.05:
+			return post_vel
+		var spd: float = maxf(1.0, maxf(pre_vel.length(), post_vel.length()))
+		return -hit_normal.normalized() * spd
+	return pre_vel if pre_vel.length_squared() > 0.01 else post_vel
+
+
 static func _unpack_rust_hits(
 	res: Dictionary,
 	balls: Array[VoxelTypes.BallState],
@@ -428,7 +449,8 @@ static func _unpack_rust_hits(
 	split_gates: Array[VoxelTypes.SplitGateState],
 	active_count: int,
 	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	crater_radius_mult: float = 1.0
 ) -> void:
 	var hit_ball_idx: PackedInt32Array = res.get("hit_ball_idx", PackedInt32Array())
 	var hit_type: PackedInt32Array = res.get("hit_type", PackedInt32Array())
@@ -504,7 +526,18 @@ static func _unpack_rust_hits(
 					var rem: int = cidx - cz * stride_z
 					var cy: int = rem / gw
 					var cx: int = rem - cy * gw
-					_apply_voxel_hit_events(ball, grid, Vector3i(cx, cy, cz), hpos, events, overcharge_dmg_mult)
+					var in_vel: Vector3 = _impact_inward_vel(_rb_vel[local_b], ball.vel, hnorm)
+					_apply_voxel_hit_events(
+						ball,
+						grid,
+						Vector3i(cx, cy, cz),
+						hpos,
+						events,
+						overcharge_dmg_mult,
+						hnorm,
+						in_vel,
+						crater_radius_mult
+					)
 
 
 static func _apply_voxel_hit_events(
@@ -513,20 +546,44 @@ static func _apply_voxel_hit_events(
 	best_cell: Vector3i,
 	hit_pos: Vector3,
 	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	hit_normal: Vector3 = Vector3.ZERO,
+	impact_vel: Vector3 = Vector3.ZERO,
+	crater_radius_mult: float = 1.0
 ) -> Dictionary:
+	var tier: int = clampi(ball.impact_tier, 0, 4)
+	if ball.meteor and tier < 3:
+		tier = 3
 	var eff_mult: float = ball.dmg_mult
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
-	var dmg: int = 99 if ball.meteor else maxi(1, int(roundf(eff_mult)))
+	var dmg: int = 99 if (ball.meteor or tier >= 3) else maxi(1, int(roundf(eff_mult)))
+	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
+	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier)
+	var eff_crater_mult: float = maxf(1.0, crater_radius_mult)
+	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
+	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
+	var force_brk: bool = (ball.meteor or tier >= 3)
+	var pen_vel: Vector3 = _impact_inward_vel(impact_vel, ball.vel, hit_normal)
 	var dmg_res: Dictionary = grid.apply_ball_impact(
-		best_cell, hit_pos, dmg, false, ball.element, ball.overcharged
+		best_cell,
+		hit_pos,
+		dmg,
+		force_brk,
+		ball.element,
+		ball.overcharged,
+		hit_normal,
+		pen_vel,
+		base_radius,
+		crater_power,
+		crater_bonus
 	)
 
 	var broken: bool = bool(dmg_res.get("broken", false))
 	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))
 	var is_shielded: bool = bool(dmg_res.get("shielded", false))
 	var mat_id: int = int(dmg_res.get("mat_id", 0))
+	var extra_broken: int = maxi(0, int(dmg_res.get("extra_broken", 0)))
 
 	if is_shielded:
 		events.append({
@@ -554,8 +611,10 @@ static func _apply_voxel_hit_events(
 			"ball_id": ball.id,
 			"element": ball.element,
 			"overcharged": ball.overcharged,
+			"impact_tier": tier,
 			"dmg_mult": ball.dmg_mult,
 			"worker_shot": ball.worker_shot,
+			"extra_broken": extra_broken,
 			"crater_cells": dmg_res.get("crater_cells", []),
 		}
 		if dmg_res.has("rubble_positions"):
@@ -576,6 +635,8 @@ static func _apply_voxel_hit_events(
 			"ball_id": ball.id,
 			"element": ball.element,
 			"overcharged": ball.overcharged,
+			"impact_tier": tier,
+			"extra_broken": extra_broken,
 			"dmg_mult": ball.dmg_mult,
 		}
 		if dmg_res.has("rubble_positions"):
@@ -680,6 +741,7 @@ static func _handle_split_gate_crossing(
 		slot.overcharged = ball.overcharged
 		slot.pierce_charges = mini(1, ball.pierce_charges)
 		slot.meteor = false
+		slot.impact_tier = mini(2, ball.impact_tier)
 		slot.forecourt_bounces = 0
 
 	# Excess clones past pool cap convert into Overcharge damage multiplier
@@ -706,7 +768,8 @@ static func step_ball(
 	tempo: VoxelTypes.TempoConfig = null,
 	split_gates: Array[VoxelTypes.SplitGateState] = [],
 	all_balls: Array[VoxelTypes.BallState] = [],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	crater_radius_mult: float = 1.0
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	if not ball.active or dt <= 0.0:
@@ -771,7 +834,7 @@ static func step_ball(
 		if hit.type == HIT_WALL:
 			keep_stepping = _resolve_wall_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events)
 		elif hit.type == HIT_VOXEL:
-			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult)
+			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult, crater_radius_mult)
 		if not keep_stepping:
 			break
 
@@ -1425,6 +1488,8 @@ static func _resolve_wall_bounce(
 		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo)
 	elif reflected.z > 0.0:
 		ball.split_gen = 0
+		if not ball.meteor:
+			ball.impact_tier = 0
 		ball.vel = reflected
 		if prev_vz <= 0.0 or ball.pos.z < fc_z:
 			calibrate_return_velocity(ball, player_pos, eff_tempo, 1.0, grid)
@@ -1458,7 +1523,8 @@ static func _resolve_voxel_bounce(
 	eff_tempo: VoxelTypes.TempoConfig,
 	grid: VoxelGrid,
 	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	crater_radius_mult: float = 1.0
 ) -> bool:
 	var best_cell := Vector3i(hit.cx, hit.cy, hit.cz)
 	var best_normal := Vector3(hit.nx, hit.ny, hit.nz)
@@ -1467,7 +1533,17 @@ static func _resolve_voxel_bounce(
 	if ball.pos.z < fc_z:
 		ball.forecourt_bounces = 0
 
-	var dmg_res: Dictionary = _apply_voxel_hit_events(ball, grid, best_cell, ball.pos, events, overcharge_dmg_mult)
+	var dmg_res: Dictionary = _apply_voxel_hit_events(
+		ball,
+		grid,
+		best_cell,
+		ball.pos,
+		events,
+		overcharge_dmg_mult,
+		best_normal,
+		ball.vel,
+		crater_radius_mult
+	)
 	var broken: bool = bool(dmg_res.get("broken", false))
 	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))
 
@@ -1518,6 +1594,8 @@ static func _resolve_voxel_bounce(
 		})
 	elif reflected.z > 0.0:
 		ball.split_gen = 0
+		if not ball.meteor:
+			ball.impact_tier = 0
 		ball.vel = reflected
 		if prev_vz <= 0.0 or ball.pos.z < fc_z or ret_boost > 1.0:
 			calibrate_return_velocity(ball, player_pos, eff_tempo, ret_boost, grid)

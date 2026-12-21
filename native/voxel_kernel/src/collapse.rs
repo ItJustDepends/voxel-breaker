@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 pub const FLAG_ANCHOR: u8 = 4;
-const LOCAL_PROBE_CAP: usize = 4096;
+const LOCAL_PROBE_CAP: usize = 16_384;
 
 /// Reusable scratch buffers so structural BFS never allocates on steady ticks.
 #[derive(Default)]
@@ -18,8 +18,8 @@ pub struct CollapseWorkspace {
     visited_gen: Vec<u32>,
     current_gen: u32,
     supported_bits: Vec<u64>,
-    queue: VecDeque<usize>,
-    linear_queue: Vec<usize>,
+    queue: VecDeque<u32>,
+    linear_queue: Vec<u32>,
     component_buf: Vec<i32>,
 }
 
@@ -86,8 +86,9 @@ impl CollapseWorkspace {
         self.ensure_capacity(total);
 
         let mut needs_global = seeds.is_empty();
-        // Track seeds already confirmed detached across Tier 1 probes.
+        // Track seeds already confirmed detached or grounded across Tier 1 probes.
         let global_seen_gen = self.next_gen();
+        let grounded_gen = self.next_gen();
 
         if !seeds.is_empty() {
             for &raw_seed in seeds {
@@ -98,26 +99,29 @@ impl CollapseWorkspace {
                 if materials[start] == 0 {
                     continue;
                 }
-                if self.visited_gen[start] == global_seen_gen {
+                let start_gen = self.visited_gen[start];
+                if start_gen == global_seen_gen || start_gen == grounded_gen {
                     continue;
                 }
 
                 // Quick anchor check on seed itself.
                 let start_y = (start % stride_z) / width;
                 if start_y == 0 || (flags[start] & FLAG_ANCHOR) != 0 {
+                    self.visited_gen[start] = grounded_gen;
                     continue;
                 }
 
                 let probe_gen = self.next_gen();
                 self.queue.clear();
                 self.component_buf.clear();
-                self.queue.push_back(start);
+                self.queue.push_back(start as u32);
                 self.visited_gen[start] = probe_gen;
 
                 let mut grounded = false;
                 let mut exceeded_cap = false;
 
-                while let Some(curr) = self.queue.pop_front() {
+                while let Some(curr_u32) = self.queue.pop_front() {
+                    let curr = curr_u32 as usize;
                     self.component_buf.push(curr as i32);
                     if self.component_buf.len() > LOCAL_PROBE_CAP {
                         exceeded_cap = true;
@@ -132,13 +136,16 @@ impl CollapseWorkspace {
                     // Gravity-biased downward check FIRST (push to front of deque).
                     if y > 0 {
                         let down = curr - width;
-                        if materials[down] != 0 && self.visited_gen[down] != probe_gen {
-                            if y - 1 == 0 || (flags[down] & FLAG_ANCHOR) != 0 {
+                        if materials[down] != 0 {
+                            let dg = self.visited_gen[down];
+                            if dg == grounded_gen || y - 1 == 0 || (flags[down] & FLAG_ANCHOR) != 0 {
                                 grounded = true;
                                 break;
                             }
-                            self.visited_gen[down] = probe_gen;
-                            self.queue.push_front(down);
+                            if dg != probe_gen {
+                                self.visited_gen[down] = probe_gen;
+                                self.queue.push_front(down as u32);
+                            }
                         }
                     }
 
@@ -151,13 +158,19 @@ impl CollapseWorkspace {
                         (y + 1 < height).then(|| (curr + width, y + 1)),
                     ];
                     for (next_idx, ny) in dirs.into_iter().flatten() {
-                        if materials[next_idx] != 0 && self.visited_gen[next_idx] != probe_gen {
-                            if ny == 0 || (flags[next_idx] & FLAG_ANCHOR) != 0 {
+                        if materials[next_idx] != 0 {
+                            let ng = self.visited_gen[next_idx];
+                            if ng == grounded_gen
+                                || ny == 0
+                                || (flags[next_idx] & FLAG_ANCHOR) != 0
+                            {
                                 grounded = true;
                                 break;
                             }
-                            self.visited_gen[next_idx] = probe_gen;
-                            self.queue.push_back(next_idx);
+                            if ng != probe_gen {
+                                self.visited_gen[next_idx] = probe_gen;
+                                self.queue.push_back(next_idx as u32);
+                            }
                         }
                     }
                     if grounded {
@@ -170,7 +183,12 @@ impl CollapseWorkspace {
                     break;
                 }
 
-                if !grounded && !self.component_buf.is_empty() {
+                if grounded {
+                    // Memoize proven-grounded cells so sibling crater-rim seeds short-circuit in O(1).
+                    for &ci in &self.component_buf {
+                        self.visited_gen[ci as usize] = grounded_gen;
+                    }
+                } else if !self.component_buf.is_empty() {
                     // Mark all cells in this confirmed detached island so sibling seeds skip it.
                     for &ci in &self.component_buf {
                         self.visited_gen[ci as usize] = global_seen_gen;
@@ -213,7 +231,7 @@ impl CollapseWorkspace {
                 let i = z_off + x;
                 if materials[i] != 0 {
                     self.set_bit(i);
-                    self.linear_queue.push(i);
+                    self.linear_queue.push(i as u32);
                 }
             }
             // Explicit FLAG_ANCHOR cells above y == 0
@@ -223,16 +241,16 @@ impl CollapseWorkspace {
                     let i = row_off + x;
                     if materials[i] != 0 && (flags[i] & FLAG_ANCHOR) != 0 && !self.get_bit(i) {
                         self.set_bit(i);
-                        self.linear_queue.push(i);
+                        self.linear_queue.push(i as u32);
                     }
                 }
             }
         }
 
-        // Fast linear BFS marking every grounded cell in the 30 KB bitset.
+        // Fast linear BFS marking every grounded cell in the bitset.
         let mut head = 0usize;
         while head < self.linear_queue.len() {
-            let curr = self.linear_queue[head];
+            let curr = self.linear_queue[head] as usize;
             head += 1;
 
             let z = curr / stride_z;
@@ -244,42 +262,42 @@ impl CollapseWorkspace {
                 let n = curr - 1;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
             if x + 1 < width {
                 let n = curr + 1;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
             if y > 0 {
                 let n = curr - width;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
             if y + 1 < height {
                 let n = curr + width;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
             if z > 0 {
                 let n = curr - stride_z;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
             if z + 1 < depth {
                 let n = curr + stride_z;
                 if materials[n] != 0 && !self.get_bit(n) {
                     self.set_bit(n);
-                    self.linear_queue.push(n);
+                    self.linear_queue.push(n as u32);
                 }
             }
         }
@@ -293,12 +311,12 @@ impl CollapseWorkspace {
             }
             let mut comp: Vec<i32> = Vec::new();
             self.linear_queue.clear();
-            self.linear_queue.push(i);
+            self.linear_queue.push(i as u32);
             self.visited_gen[i] = island_gen;
             let mut q_head = 0usize;
 
             while q_head < self.linear_queue.len() {
-                let curr = self.linear_queue[q_head];
+                let curr = self.linear_queue[q_head] as usize;
                 q_head += 1;
                 comp.push(curr as i32);
 
@@ -318,7 +336,7 @@ impl CollapseWorkspace {
                 for n in neighbors.into_iter().flatten() {
                     if materials[n] != 0 && !self.get_bit(n) && self.visited_gen[n] != island_gen {
                         self.visited_gen[n] = island_gen;
-                        self.linear_queue.push(n);
+                        self.linear_queue.push(n as u32);
                     }
                 }
             }
@@ -372,5 +390,93 @@ mod tests {
         assert_eq!(islands.len(), 1);
         // 9 span cells + 3 left stub cells (y=3,4,5) + 3 right stub cells (y=3,4,5) = 15 cells
         assert_eq!(islands[0].len(), 15);
+    }
+
+    #[test]
+    fn column_removal_detaches_entire_upper_tower_section_in_one_drop() {
+        let (w, h, d) = (64, 32, 80);
+        let stride_z = w * h;
+        let mut mats = vec![0u8; stride_z * d];
+        let flags = vec![0u8; stride_z * d];
+        let idx = |x: usize, y: usize, z: usize| x + w * y + stride_z * z;
+
+        // Bedrock ground at y = 0
+        for z in 20..60 {
+            for x in 10..54 {
+                mats[idx(x, 0, z)] = 1;
+            }
+        }
+
+        // Four corner support piers (2x2 footprint each, y = 1..=6) holding up a massive
+        // 16x16x16 upper tower section (4,096+ voxels, y = 7..=22, x = 20..36, z = 30..46).
+        let piers = [(20usize, 30usize), (34, 30), (20, 44), (34, 44)];
+        for &(px, pz) in &piers {
+            for y in 1..=6 {
+                for dz in 0..2 {
+                    for dx in 0..2 {
+                        mats[idx(px + dx, y, pz + dz)] = 2;
+                    }
+                }
+            }
+        }
+
+        let mut upper_tower_voxels = 0usize;
+        for z in 30..46 {
+            for y in 7..=22 {
+                for x in 20..36 {
+                    mats[idx(x, y, z)] = 3;
+                    upper_tower_voxels += 1;
+                }
+            }
+        }
+
+        // Adjacent grounded control pillar that must stay standing.
+        for y in 1..=14 {
+            mats[idx(50, y, 40)] = 2;
+        }
+
+        let mut ws = CollapseWorkspace::default();
+        let mut seeds = Vec::new();
+        for &(px, pz) in &piers {
+            seeds.push(idx(px, 7, pz) as i32);
+        }
+        seeds.push(idx(50, 14, 40) as i32);
+
+        // Intact: nothing detaches.
+        assert!(ws
+            .find_detached_islands([w, h, d], &mats, &flags, &seeds, 16)
+            .is_empty());
+
+        // Cut first 3 piers: tower still supported by 4th pier.
+        for &(px, pz) in &piers[..3] {
+            for y in 2..=4 {
+                for dz in 0..2 {
+                    for dx in 0..2 {
+                        mats[idx(px + dx, y, pz + dz)] = 0;
+                    }
+                }
+            }
+        }
+        assert!(ws
+            .find_detached_islands([w, h, d], &mats, &flags, &seeds, 16)
+            .is_empty());
+
+        // Cut the 4th pier: the entire 4,096+ voxel upper tower + 4 upper pier stubs (32 voxels)
+        // must detach cleanly in ONE drop while keeping the grounded control pillar intact!
+        let (px, pz) = piers[3];
+        for y in 2..=4 {
+            for dz in 0..2 {
+                for dx in 0..2 {
+                    mats[idx(px + dx, y, pz + dz)] = 0;
+                }
+            }
+        }
+        let islands = ws.find_detached_islands([w, h, d], &mats, &flags, &seeds, 16);
+        assert_eq!(islands.len(), 1, "entire upper tower should detach as 1 cohesive island");
+        // 4,096 upper tower voxels + 4 piers * 4 cells/layer * 2 stub layers (y=5,6) = 4,128
+        assert_eq!(islands[0].len(), upper_tower_voxels + 32);
+        // Control pillar must NOT be in the detached island.
+        let control_top = idx(50, 14, 40) as i32;
+        assert!(!islands[0].contains(&control_top));
     }
 }

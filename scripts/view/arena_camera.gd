@@ -31,6 +31,7 @@ var _cam_spring_dist: float = CAM_DIST_NORMAL
 var _cam_initialized: bool = false
 var _shop_open: bool = false
 var _shop_pan_t: float = 0.0
+var _shake_scale: float = 1.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -60,6 +61,10 @@ func set_shop_open(open: bool) -> void:
 	_shop_open = open
 
 
+func set_camera_shake_scale(scale_val: float) -> void:
+	_shake_scale = clampf(scale_val, 0.0, 1.0)
+
+
 func add_trauma(amount: float) -> void:
 	_trauma = minf(1.0, _trauma + maxf(0.0, amount))
 
@@ -69,7 +74,7 @@ func add_fov_punch(deg: float) -> void:
 
 
 func apply_lateral_kick(source_pos: Vector3, strength: float) -> void:
-	if _camera == null:
+	if _camera == null or _shake_scale <= 0.001:
 		return
 	# Lateral/vertical micro-kick only (no backward +Z offset).
 	var cam_b: Basis = _camera.global_basis
@@ -79,10 +84,18 @@ func apply_lateral_kick(source_pos: Vector3, strength: float) -> void:
 		lat_x = 0.65 if (_rng.randf() > 0.5) else -0.65
 	var lat_y: float = clampf(0.35 + to_src.dot(cam_b.y) * 0.08, -0.6, 0.8)
 	var lateral_dir: Vector3 = (cam_b.x * lat_x + cam_b.y * lat_y).normalized()
-	_cam_kick_vel += lateral_dir * (clampf(strength, 0.0, 0.18) * 12.0)
+	_cam_kick_vel += lateral_dir * (clampf(strength * _shake_scale, 0.0, 0.18) * 12.0)
 
 
-func update(sim: GameSim, player_rig: PlayerRig, time_elapsed: float, dt: float) -> void:
+func update(
+	sim: GameSim,
+	player_rig: PlayerRig,
+	time_elapsed: float,
+	dt: float,
+	cin_pullback: float = 0.0,
+	cin_yaw: float = 0.0,
+	cin_pitch: float = 0.0
+) -> void:
 	if _camera == null or sim == null:
 		return
 
@@ -126,24 +139,24 @@ func update(sim: GameSim, player_rig: PlayerRig, time_elapsed: float, dt: float)
 	_shop_pan_t = lerpf(_shop_pan_t, target_shop_t, clampf(dt * 8.0, 0.0, 1.0))
 
 	var target_dist: float = CAM_DIST_DASH if p.dashing else CAM_DIST_NORMAL
-	target_dist += _shop_pan_t * 2.2
+	target_dist += _shop_pan_t * 2.2 + clampf(cin_pullback, 0.0, 3.5)
 	_cam_smooth_dist = lerpf(_cam_smooth_dist, target_dist, clampf(dt * 5.2, 0.0, 1.0))
 
-	# Over-the-shoulder basis built cleanly from player aim_yaw & aim_pitch + shop pan offset
-	var shop_yaw_off: float = deg_to_rad(-10.0) * _shop_pan_t
-	var shop_pitch_off: float = deg_to_rad(-4.5) * _shop_pan_t
+	# Over-the-shoulder basis built cleanly from player aim_yaw & aim_pitch + shop/cinematic offsets
+	var shop_yaw_off: float = deg_to_rad(-10.0) * _shop_pan_t + cin_yaw
+	var shop_pitch_off: float = deg_to_rad(-4.5) * _shop_pan_t + cin_pitch
 	var cam_basis: Basis = Basis(Vector3.UP, p.aim_yaw + shop_yaw_off) * Basis(Vector3.RIGHT, p.aim_pitch + shop_pitch_off)
 	var shoulder_pivot: Vector3 = vis_player + Vector3(0.0, 1.38, 0.0)
 	var ideal_offset: Vector3 = (
 		cam_basis.x * (CAM_SHOULDER_RIGHT + _shop_pan_t * 1.4)
-		+ Vector3.UP * (CAM_SHOULDER_UP + _shop_pan_t * 1.45)
+		+ Vector3.UP * (CAM_SHOULDER_UP + _shop_pan_t * 1.45 + clampf(cin_pullback, 0.0, 3.5) * 0.28)
 		+ cam_basis.z * _cam_smooth_dist
 	)
 
 	var safe_cam: Vector3 = _sweep_spring_arm_smooth(sim.grid, shoulder_pivot, ideal_offset, dt)
 
-	# Harmonic lateral/rotational micro-trauma only.
-	var shake: float = _trauma * _trauma
+	# Harmonic lateral/rotational micro-trauma only (scaled by camera_shake_scale).
+	var shake: float = _trauma * _trauma * _shake_scale
 	var shake_off := Vector3.ZERO
 	var roll_shake: float = 0.0
 	if shake > 1e-4:
@@ -153,7 +166,7 @@ func update(sim: GameSim, player_rig: PlayerRig, time_elapsed: float, dt: float)
 		roll_shake = sin(time_elapsed * 61.0) * 0.015 * shake
 
 	# Strip any accidental Z component from _cam_kick in current camera space
-	var kick_lateral: Vector3 = _cam_kick - cam_basis.z * _cam_kick.dot(cam_basis.z)
+	var kick_lateral: Vector3 = (_cam_kick - cam_basis.z * _cam_kick.dot(cam_basis.z)) * _shake_scale
 	_camera.global_position = safe_cam + shake_off + kick_lateral
 	_camera.global_basis = cam_basis * Basis(Vector3.BACK, roll_shake)
 

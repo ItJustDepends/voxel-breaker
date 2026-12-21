@@ -5,6 +5,8 @@ extends Node3D
 ## Zero external .glb assets: face-culled limb ArrayMeshes with baked 4-corner AO sharing
 ## shaders/voxel_teardown.gdshader (local voxel space + 4x4 Bayer proximity dither fade).
 
+const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
+
 const SUB_VOXEL: float = 0.085
 const CHARACTER_HEIGHT: float = 1.85
 
@@ -45,6 +47,13 @@ var _smear_vert: MeshInstance3D
 var _bunt_barrier: MeshInstance3D
 var _charge_ring: MeshInstance3D
 var _charge_ring_mat: StandardMaterial3D
+var _bat_mesh_inst: MeshInstance3D
+var _bat_tier_meshes: Array[ArrayMesh] = []
+var _armor_addon_inst: MeshInstance3D
+var _armor_tier_meshes: Array[ArrayMesh] = []
+var _helmet_crest_inst: MeshInstance3D
+var _helmet_crest_mat: StandardMaterial3D
+var _visual_tier: int = 0
 
 # Procedural animation state
 var _time: float = 0.0
@@ -229,6 +238,21 @@ func _build_skeleton_and_meshes() -> void:
 			torso_cells.append([x, 7, z, col_cream if z == -1 else col_jacket_dark, 15, 0])
 	_add_voxel_limb(_torso, "TorsoMesh", torso_cells, Vector3(0.0, 0.01, 0.0))
 
+	# Pre-built escalating armor pauldron addon meshes (Tiers 0..5, swapped O(1) on upgrade milestones)
+	_armor_tier_meshes.clear()
+	for t: int in range(6):
+		var a_cells: Array = UpgradeTierVisualsScript.build_player_armor_addon_cells(t)
+		_armor_tier_meshes.append(_build_voxel_limb_mesh(a_cells, SUB_VOXEL) if not a_cells.is_empty() else ArrayMesh.new())
+	_armor_addon_inst = MeshInstance3D.new()
+	_armor_addon_inst.name = "ArmorTierAddon"
+	_armor_addon_inst.mesh = _armor_tier_meshes[0]
+	if _char_mat != null:
+		_armor_addon_inst.material_override = _char_mat
+	_armor_addon_inst.position = Vector3(0.0, 0.01, 0.0)
+	_armor_addon_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_armor_addon_inst.visible = false
+	_torso.add_child(_armor_addon_inst)
+
 	# 3. Sculpted Batting Helmet (curved crown, front brim, left ear-flap, gold crown stripe, glowing visor)
 	_head = Node3D.new()
 	_head.name = "HeadPivot"
@@ -283,6 +307,25 @@ func _build_skeleton_and_meshes() -> void:
 	visor_mi.position = Vector3(0.0, SUB_VOXEL * 1.0, -SUB_VOXEL * 2.65)
 	visor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_head.add_child(visor_mi)
+
+	# Escalating tier helmet crest fin (visible at visual tier >= 2)
+	_helmet_crest_mat = StandardMaterial3D.new()
+	_helmet_crest_mat.albedo_color = UpgradeTierVisualsScript.get_tier_accent(2)
+	_helmet_crest_mat.metallic = 0.65
+	_helmet_crest_mat.roughness = 0.24
+	_helmet_crest_mat.emission_enabled = true
+	_helmet_crest_mat.emission = UpgradeTierVisualsScript.get_tier_accent(2)
+	_helmet_crest_mat.emission_energy_multiplier = 1.4
+	var crest_box := BoxMesh.new()
+	crest_box.size = Vector3(SUB_VOXEL * 0.95, SUB_VOXEL * 1.55, SUB_VOXEL * 4.4)
+	_helmet_crest_inst = MeshInstance3D.new()
+	_helmet_crest_inst.name = "HelmetTierCrest"
+	_helmet_crest_inst.mesh = crest_box
+	_helmet_crest_inst.material_override = _helmet_crest_mat
+	_helmet_crest_inst.position = Vector3(0.0, SUB_VOXEL * 4.75, SUB_VOXEL * 0.15)
+	_helmet_crest_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_helmet_crest_inst.visible = false
+	_head.add_child(_helmet_crest_inst)
 
 	# 4. Detailed Glass-Tube Elemental Canister Backpack (brass caps, side pipes, glowing core + 3 bars)
 	_pack_pivot = Node3D.new()
@@ -440,53 +483,22 @@ func _build_skeleton_and_meshes() -> void:
 	_l_shoulder.add_child(_l_elbow)
 	_add_voxel_limb(_l_elbow, "LeftForearm", forearm_cells, arm_off)
 
-	# 7. Sculpted Ergonomic Voxel Slugger Bat (brass pommel, taped grip, octagonal maple barrel, shock-ring band)
+	# 7. Pre-built 6-Tier Physical Slugger Bat Meshes (wood -> alloy -> hydraulic maul -> plasma buster -> quantum breaker)
 	_bat_arm_pivot = Node3D.new()
 	_bat_arm_pivot.name = "BatArmPivot"
 	_bat_arm_pivot.position = Vector3(0.28, 0.36, -0.18)
 	_torso.add_child(_bat_arm_pivot)
 
-	var bat_cells: Array = []
-	# Flanged brass pommel knob (x=0)
-	for y: int in range(-1, 2):
-		for z: int in range(-1, 2):
-			if abs(y) + abs(z) <= 1:
-				bat_cells.append([0, y, z, col_brass, 3, 0])
-	# Spiral-wrapped leather grip (x=1..6) with alternating white grip-tape seam & brass ferrule
-	for x: int in range(1, 7):
-		var is_wrap_band: bool = (x == 2 or x == 4 or x == 6)
-		bat_cells.append([x, 0, 0, col_belt if (x & 1) == 0 else col_glove, 15, 0])
-		if is_wrap_band:
-			bat_cells.append([x, 0, 1 if (x % 4 == 0) else -1, col_wrap, 15, 0])
-	# Brass collar ring (x=7)
-	for y: int in range(-1, 2):
-		for z: int in range(-1, 2):
-			if abs(y) + abs(z) <= 1:
-				bat_cells.append([7, y, z, col_brass, 3, 0])
-	# Tapered maple neck (x=8..11)
-	for x: int in range(8, 12):
-		for y: int in range(-1, 2):
-			for z: int in range(-1, 2):
-				if abs(y) + abs(z) <= 1:
-					bat_cells.append([x, y, z, col_wood, 2, 0])
-	# Octagonal thick maple barrel + brass shock-ring collars flanking x=16..18
-	for x: int in range(12, 23):
-		if x >= 16 and x <= 18:
-			continue
-		var is_ring: bool = (x == 15 or x == 19)
-		var is_cap: bool = (x == 22)
-		for y: int in range(-1, 2):
-			for z: int in range(-1, 2):
-				if is_cap and abs(y) + abs(z) > 1:
-					continue
-				var c: Color = col_brass if (is_ring or is_cap) else (col_wood_tip if x >= 20 else col_wood)
-				var st: int = 3 if (is_ring or is_cap) else 2
-				if x in [12, 21]:
-					c = col_jacket_dark
-				elif not is_ring and not is_cap and y == 1:
-					c = col_wood_tip
-				bat_cells.append([x, y, z, c, st, 0])
-	_add_voxel_limb(_bat_arm_pivot, "VoxelBatMesh", bat_cells, Vector3.ZERO)
+	_bat_tier_meshes.clear()
+	for t: int in range(6):
+		_bat_tier_meshes.append(_build_voxel_limb_mesh(UpgradeTierVisualsScript.build_player_bat_cells(t), SUB_VOXEL))
+	_bat_mesh_inst = MeshInstance3D.new()
+	_bat_mesh_inst.name = "VoxelBatMesh"
+	_bat_mesh_inst.mesh = _bat_tier_meshes[0]
+	if _char_mat != null:
+		_bat_mesh_inst.material_override = _char_mat
+	_bat_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_bat_arm_pivot.add_child(_bat_mesh_inst)
 
 	# Glowing recessed Sweet-Spot / Elemental Shock-Ring Band (x = 16..18)
 	var band_mi := MeshInstance3D.new()
@@ -596,6 +608,32 @@ func reset_pose(world_pos: Vector3, yaw: float) -> void:
 func set_charge_ratio(ratio: float) -> void:
 	_ensure_built()
 	_charge_ratio = clampf(ratio, 0.0, 1.0)
+
+
+func set_visual_tier(tier: int) -> void:
+	_ensure_built()
+	var t: int = clampi(tier, 0, 5)
+	if t == _visual_tier:
+		return
+	_visual_tier = t
+	if _bat_mesh_inst != null and t < _bat_tier_meshes.size():
+		_bat_mesh_inst.mesh = _bat_tier_meshes[t]
+	if _armor_addon_inst != null and t < _armor_tier_meshes.size():
+		_armor_addon_inst.mesh = _armor_tier_meshes[t]
+		_armor_addon_inst.visible = (t >= 1)
+	if _helmet_crest_inst != null:
+		_helmet_crest_inst.visible = (t >= 2)
+		if t >= 2:
+			var accent: Color = UpgradeTierVisualsScript.get_tier_accent(t)
+			_helmet_crest_mat.albedo_color = accent
+			_helmet_crest_mat.emission = accent
+			_helmet_crest_mat.emission_energy_multiplier = 1.2 + float(t - 2) * 0.65
+			var sc_y: float = 1.0 + float(t - 2) * 0.22
+			_helmet_crest_inst.scale = Vector3(1.0, sc_y, 1.0)
+
+
+func get_visual_tier() -> int:
+	return _visual_tier
 
 
 func set_camera_distance_fade(alpha: float) -> void:

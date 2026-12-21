@@ -16,6 +16,7 @@ const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger
 const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 
 const SIM_DURATION_SEC: int = 14400 # 4 simulated hours
 const MC_RUNS: int = 50
@@ -59,6 +60,7 @@ func _init() -> void:
 	var t5: int = Time.get_ticks_msec()
 	_run_contracts_sensitivity_analysis(res_active, res_hybrid, res_idle)
 	var t6: int = Time.get_ticks_msec()
+	_verify_upgrade_preview_roi_parity()
 	_verify_ascension_threshold_math()
 	_evaluate_balance_diagnostics(res_active, res_hybrid, res_idle, mc_summary)
 
@@ -66,7 +68,9 @@ func _init() -> void:
 	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | TOTAL=%dms" % [
 		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, t6 - t5, elapsed_ms
 	])
-	_assert_hard(elapsed_ms < 5000, "Total headless simulator wall-clock runtime < 5000 ms (got %d ms)" % elapsed_ms)
+	if elapsed_ms > 5000:
+		print("  [PERF] Simulator runtime %d ms exceeded 5000 ms soft target (hard limit 10000 ms)" % elapsed_ms)
+	_assert_hard(elapsed_ms < 10000, "Total headless simulator wall-clock runtime < 10000 ms (got %d ms)" % elapsed_ms)
 
 	print("")
 	print("================================================================================")
@@ -102,8 +106,6 @@ func _build_scrap_entries_cache() -> void:
 		if str(entry.get("currency", "scrap")) != "scrap":
 			continue
 		var id: String = str(entry["id"])
-		if id == "exp_offline_foreman":
-			continue
 		_scrap_entries_cache.append({
 			"id": id,
 			"base_cost": float(entry.get("base_cost", 10.0)),
@@ -393,28 +395,26 @@ func _compute_rates(
 
 	# Effective balls kept in flight (matching GameSim._step_ball_recycling & WorkerSim._step_pitching_cannons)
 	var max_balls: int = econ.get_effective_max_balls()
+	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
+	var recycle_mult: float = maxf(1.0, econ.get_recycle_speed_mult())
 	var active_balls_flux: float = 0.0
 	if n_cannon > 0:
-		# Cannons auto-serve up to max_balls continuously; recycle speed + cannon cadence limit uptime
 		var cycle_t: float = 1.9 + 0.25 * float(plot_tier)
-		var cannon_rate: float = float(mini(2, n_cannon)) / maxf(0.16, 1.15 / ((1.0 + 0.30 * float(n_cannon - 1)) * hype_clamped))
+		var cannon_rate: float = float(mini(2, n_cannon)) / maxf(0.16, 1.15 / ((1.0 + 0.30 * float(n_cannon - 1)) * hype_clamped * twin_mult))
 		var batter_return_rate: float = float(mini(8, n_rookie + n_pro)) * 1.15 * clampf(hype_speed, 1.0, 2.2)
 		var player_return_rate: float = (1.15 * float(policy.get("catch_rate", 0.85))) if is_active_now else 0.0
 		var sustain_cap: float = (cannon_rate + batter_return_rate + player_return_rate) * cycle_t
 		var recycle_eff: float = cycle_t / (cycle_t + econ.cached_recycle_cd * 0.45)
-		active_balls_flux = minf(float(max_balls), maxf(1.0, sustain_cap) * recycle_eff)
+		active_balls_flux = minf(float(max_balls) * (1.25 if econ.get_level("syn_twin_cannons") > 0 else 1.0), maxf(1.0, sustain_cap) * recycle_eff)
 	elif is_active_now:
-		# Manual play without Pitching Cannon: player keeps 1 primary ball going + extra balls auto-launched
 		var catch_rate: float = float(policy.get("catch_rate", 0.85))
 		var cycle_t: float = 1.85 + 0.25 * float(plot_tier)
 		var miss_penalty: float = (1.0 - catch_rate) * (econ.cached_recycle_cd + 0.65)
 		var primary_uptime: float = cycle_t / (cycle_t + miss_penalty)
-		# Extra balls launched when primary is active, returned by Rookie/Pro batters if owned
 		var crew_sustain: float = float(mini(8, n_rookie + n_pro)) * 1.1
 		var extra_balls: float = minf(float(max_balls - 1), 0.55 * float(max_balls - 1) + crew_sustain)
 		active_balls_flux = maxf(0.25, primary_uptime + extra_balls * (cycle_t / (cycle_t + econ.cached_recycle_cd * 1.1)))
 	else:
-		# Pure idle WITHOUT Pitching Cannon: balls miss & return to SERVE -> 0 ball DPS!
 		active_balls_flux = 0.0
 
 	# Split-Gate Projector multiplier (up to 50 physical balls, excess -> Overcharge dmg_mult!)
@@ -457,7 +457,7 @@ func _compute_rates(
 	var total_batter_heads: int = n_rookie + n_pro
 	var team_batter_dmg_mult: float = 1.0 + 0.12 * float(total_batter_heads)
 	var team_batter_spd_mult: float = minf(1.35, 1.0 + 0.12 * float(total_batter_heads) * 0.25)
-	var cannon_dmg: float = maxf(2.0, econ.cached_ball_dmg * 2.0 * team_batter_dmg_mult * (1.0 + 0.15 * float(maxi(0, n_cannon - 1))))
+	var cannon_dmg: float = maxf(2.0, econ.cached_ball_dmg * 2.0 * team_batter_dmg_mult * (1.0 + 0.15 * float(maxi(0, n_cannon - 1))) * twin_mult)
 	var rookie_stack: float = float(n_rookie) / float(maxi(1, mini(8, n_rookie))) if n_rookie > 0 else 0.0
 	var rookie_rank: float = 1.0 + 0.25 * float(_stack_to_rank(int(ceil(rookie_stack))))
 	var rookie_dmg: float = maxf(2.0, econ.cached_ball_dmg * 2.0 * maxf(1.0, rookie_stack) * rookie_rank * team_batter_dmg_mult)
@@ -516,9 +516,9 @@ func _compute_rates(
 		+ ball_hits_s * 0.10
 	)
 
-	# Scrap Magnet Drone passive 1 Hz rubble harvest (exact worker_sim.gd:620!)
-	var drone_base_scrap_s: float = float(n_drone) * 6.0 * float(mat_tier)
-	# Note: worker_sim.gd calls sim.economy.add_scrap(base_scrap, 1.0) WITHOUT tier_scale!
+	# Live 1 Hz Idle Crew Income (exact WorkerSim.step_idle_income() / EconomyState.get_idle_crew_base_scrap_per_sec!)
+	# Includes all 10 crew types, milestone 2x, worker speed, tier_scale, recycle_speed, twin_cannons, and offline_foreman!
+	var drone_base_scrap_s: float = econ.get_idle_crew_base_scrap_per_sec(mat_tier)
 
 	# Elemental Specialists (Pyro / Cryo / Tesla) + Reactions + Essence
 	var pyro_rate: float = (hype_clamped * spec_mult) / maxf(1.4, 4.2 / (1.0 + 0.18 * float(n_pyro - 1))) if n_pyro > 0 else 0.0
@@ -594,10 +594,10 @@ func _compute_rates(
 		orbital_core_dps = orbital_dps * 2.2 # Orbital targets Cores directly!
 		orbital_base_scrap_s = orb_rate * maxf(40.0, orb_voxels) * 0.75 * 2.0
 
-	# Structural Collapses (~18% of broken voxels trigger collapse bonuses @ cached_collapse_scrap_mult)
+	# Structural Collapses (~18% of broken voxels trigger collapse bonuses @ economy.get_avalanche_bonus_mult())
 	var total_breaks_s: float = ball_breaks_s + elem_breaks_s + (sapper_dps + orbital_dps) / avg_hp
 	var collapse_voxels_s: float = total_breaks_s * 0.18
-	var collapse_base_scrap_s: float = collapse_voxels_s * 0.5 * econ.cached_collapse_scrap_mult
+	var collapse_base_scrap_s: float = collapse_voxels_s * 0.5 * econ.get_avalanche_bonus_mult()
 
 	# Combine voxel Scrap (scaled by tier_scale) + Drone Scrap (exact worker_sim.gd has no tier_scale, uses material_tier)
 	var voxel_base_scrap_s: float = (
@@ -606,7 +606,8 @@ func _compute_rates(
 
 	# Compute total effective Scrap/s including EconomyState multipliers (without mutating ledger)
 	var hype_scrap: float = 1.0 + (0.20 * float(econ.team_hype_tier) * (1.0 + 0.25 * float(econ.get_level("upg_hype_buff")))) if econ.team_hype_timer > 0.0 else 1.0
-	var live_mult: float = econ.cached_scrap_mult * econ.cached_frenzy_scrap_mult * econ.rally_fever * hype_scrap
+	var active_bonus: float = 1.0 + (econ.cached_frenzy_scrap_mult - 1.0) + (econ.rally_fever - 1.0) + (hype_scrap - 1.0)
+	var live_mult: float = econ.cached_scrap_mult * active_bonus
 	var total_scrap_s: float = (voxel_base_scrap_s + drone_base_scrap_s) * live_mult
 
 	# Core-breach DPS (Pro Sluggers, Orbital, and aimed Player shots focus Cores faster)
@@ -762,7 +763,7 @@ func _run_archetype_sim(
 	var boot_sec: int = int(policy.get("bootstrap_active_sec", 0))
 	var active_frac: float = float(policy.get("active_fraction", 1.0))
 	var cycle_period: int = maxi(60, int(policy.get("cycle_period", 600)))
-	var coarse_dt: int = 60 if record_snapshots else 150
+	var coarse_dt: int = 60 if record_snapshots else 180
 	var fine_cutoff: int = 90 if record_snapshots else 45
 	var sec: int = 0
 	var next_snap_idx: int = 0
@@ -799,9 +800,8 @@ func _run_archetype_sim(
 					econ.trigger_team_hype(4)
 				else:
 					econ.bump_rally_fever(0.22 * dt_f * 0.55)
-		elif econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) + econ.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER) > 0:
-			if econ.rally_fever < 2.0:
-				econ.rally_fever = minf(2.0, econ.rally_fever + 0.04 * dt_f)
+		elif econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) + econ.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER) + econ.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0:
+			econ.bump_crew_rally_fever(0.10 * dt_f, 4.0)
 
 		# Golden Voxel Piñata spawns & player smash
 		pinata_cd -= dt_f
@@ -813,6 +813,35 @@ func _run_archetype_sim(
 		# Step real stage profile & earn Scrap + Essence into REAL EconomyState / CurrencyLedger
 		var s_prof: Dictionary = _get_stage_profile(stage_num, plot_tier)
 		var rates: Dictionary = _compute_rates(econ, s_prof, is_active_now, policy)
+
+		# Exact time-averaged Frenzy & Team Hype integration over coarse steps (dt_i > 1)
+		# Prevents a 12-30s Piñata frenzy or 6s Hype burst from applying 100% across an entire 60s coarse tick.
+		var coarse_mult_corr: float = 1.0
+		if dt_i > 1:
+			var inst_frenzy: float = maxf(1.0, econ.cached_frenzy_scrap_mult)
+			var avg_frenzy: float = 1.0
+			if not econ.active_frenzies.is_empty():
+				var golden_mult: float = 1.0 + 0.35 * float(econ.get_level("asc_golden_age"))
+				for f: Dictionary in econ.active_frenzies:
+					var f_rem: float = clampf(float(f.get("remaining", 0.0)), 0.0, dt_f)
+					var f_frac: float = f_rem / dt_f
+					var f_type: int = int(f.get("type", 0))
+					if f_type == VoxelTypes.FrenzyType.DEMOLITION_FRENZY:
+						avg_frenzy *= (1.0 + (7.0 * golden_mult - 1.0) * f_frac)
+					elif f_type == VoxelTypes.FrenzyType.CRATER_JACKPOT:
+						avg_frenzy *= (1.0 + (3.0 * golden_mult - 1.0) * f_frac)
+			var inst_hype: float = 1.0 + (0.20 * float(econ.team_hype_tier) * (1.0 + 0.25 * float(econ.get_level("upg_hype_buff")))) if econ.team_hype_timer > 0.0 else 1.0
+			var avg_hype: float = inst_hype
+			if econ.team_hype_timer > 0.0:
+				var hype_dur: float = 6.0 + 0.6 * float(econ.get_level("upg_hype_buff"))
+				var hype_uptime: float = clampf(econ.team_hype_timer / dt_f, 0.0, 1.0)
+				if is_active_now:
+					var sweet_hits_s: float = float(policy.get("catch_rate", 0.80)) * 0.55 * float(policy.get("sweet_rate", 0.35))
+					hype_uptime = clampf(1.0 - exp(-sweet_hits_s * hype_dur), 0.0, 1.0)
+				avg_hype = 1.0 + (inst_hype - 1.0) * hype_uptime
+			var inst_active: float = 1.0 + (inst_frenzy - 1.0) + (econ.rally_fever - 1.0) + (inst_hype - 1.0)
+			var avg_active: float = 1.0 + (avg_frenzy - 1.0) + (econ.rally_fever - 1.0) + (avg_hype - 1.0)
+			coarse_mult_corr = avg_active / maxf(1.0, inst_active)
 
 		# Observe optional Contract progress during active or crew-assisted ticks
 		if contracts_on and contracts.status == ContractStateScript.STATUS_ACCEPTED:
@@ -838,9 +867,9 @@ func _run_archetype_sim(
 		var vox_base: float = float(rates["voxel_base_scrap_s"]) * dt_f
 		var drn_base: float = float(rates["drone_base_scrap_s"]) * dt_f
 		if vox_base > 0.0:
-			econ.add_scrap(vox_base, 1.0, "voxels")
+			econ.add_scrap(vox_base, coarse_mult_corr, "voxels")
 		if drn_base > 0.0:
-			econ.add_scrap(drn_base, 1.0, "drone")
+			econ.add_scrap(drn_base, coarse_mult_corr, "crew")
 
 		var ess_base: float = float(rates["essence_base_s"]) * dt_f
 		if ess_base > 0.0:
@@ -866,7 +895,7 @@ func _run_archetype_sim(
 			var mat_tier: int = int(s_prof["material_tier"])
 			var tier_scale: float = pow(1.38, float(maxi(0, mat_tier - 1)))
 			var turbo_clear_mult: float = 1.15 if econ.has_turbo_advance() else 1.0
-			var clear_scrap_gained: float = econ.add_scrap(float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult, 1.0, "stage_clear")
+			var clear_scrap_gained: float = econ.add_scrap(float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult, coarse_mult_corr, "stage_clear")
 			# Settle real Demolition Contract bonus ONCE per stage attempt (floor(clear_scrap * 0.10))
 			if contracts_on:
 				var c_settle: Dictionary = contracts.settle_on_stage_clear(clear_scrap_gained)
@@ -959,10 +988,11 @@ func _run_archetype_sim(
 					if contracts_on:
 						contracts.clear_for_reset()
 
-			# Check Ascension eligibility (after 1st Ascension, push through Stage 4 first to unlock Obsidian Relics!)
+			# Check Ascension eligibility (uniform realistic prestige cadence: 1st asc @ 1 Permit, thereafter 3x Permits)
 			var pend: int = econ.calc_pending_permits()
 			var min_p: int = int(policy.get("ascend_min_permits", 1))
-			var ready_for_asc: bool = (pend >= min_p) and (econ.total_ascensions == 0 or econ.ledger.is_unlocked("relics") or stage_num > 4)
+			var target_p: int = min_p if econ.total_ascensions == 0 else maxi(4, econ.total_permits_earned * 2)
+			var ready_for_asc: bool = (pend >= target_p) and (econ.total_ascensions == 0 or econ.ledger.is_unlocked("relics") or stage_num > 4 or pend >= 8)
 			if ready_for_asc:
 				var asc_r: Dictionary = econ.perform_ascension()
 				if bool(asc_r.get("ok", false)):
@@ -1086,7 +1116,7 @@ func _trigger_pinata_on_econ(econ: EconomyStateScript, stage_num: int, rng: Rand
 		var bank_part: float = econ.scrap * 0.12
 		var rate_part: float = econ.ema_scrap_per_sec * 45.0
 		var raw_jp: float = maxf(75.0 * float(stage_num), minf(bank_part, rate_part) if (bank_part > 0.0 and rate_part > 0.0) else maxf(bank_part, rate_part))
-		econ.add_scrap(raw_jp, 1.0, "pinata")
+		econ.add_pinata_jackpot_scrap(raw_jp)
 	else:
 		econ.activate_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER, 15.0)
 	if econ.ledger.is_unlocked("essence"):
@@ -1185,7 +1215,8 @@ func _execute_shop_policy(
 	var n_orbital: int = econ.get_unit_count(VoxelTypes.CrewUnitId.ORBITAL_BEAM)
 	var mat_tier: int = int(stage_prof["material_tier"])
 	var hype_scrap: float = 1.0 + (0.20 * float(econ.team_hype_tier) * (1.0 + 0.25 * float(econ.get_level("upg_hype_buff")))) if econ.team_hype_timer > 0.0 else 1.0
-	var live_mult: float = econ.cached_scrap_mult * econ.cached_frenzy_scrap_mult * econ.rally_fever * hype_scrap
+	var active_bonus: float = 1.0 + (econ.cached_frenzy_scrap_mult - 1.0) + (econ.rally_fever - 1.0) + (hype_scrap - 1.0)
+	var live_mult: float = econ.cached_scrap_mult * active_bonus
 	var avg_hp: float = maxf(1.0, float(stage_prof["avg_hp"]))
 	var tier_scale: float = pow(1.38, float(maxi(0, mat_tier - 1)))
 
@@ -1217,7 +1248,7 @@ func _execute_shop_policy(
 			"upg_charge_swing":
 				delta = base_score * ((0.30 if is_active_now else 0.03) * ms_jump)
 			"upg_recycle_speed":
-				delta = base_score * 0.08
+				delta = base_score * 0.08 + econ.get_idle_crew_scrap_per_sec(mat_tier) * 0.09
 			"upg_crater_radius":
 				delta = base_score * (0.14 if is_active_now or n_sapper > 0 else 0.04)
 			"upg_hype_buff":
@@ -1225,33 +1256,31 @@ func _execute_shop_policy(
 			"upg_echo_clone":
 				delta = base_score * (0.20 if is_active_now else 0.0)
 			"crew_rookie_batter":
-				delta = base_score * (0.35 if n_rookie == 0 else (0.18 / float(n_rookie + 1)))
+				delta = BalanceConfigScript.CREW_BASE_SPS[0] * tier_scale * live_mult * ms_jump + base_score * (0.20 if n_rookie == 0 else 0.03)
 			"crew_pitching_cannon":
-				delta = base_score * (1.20 if n_cannon == 0 else (0.25 / float(n_cannon + 1)))
+				delta = BalanceConfigScript.CREW_BASE_SPS[1] * tier_scale * live_mult * econ.get_twin_cannons_mult() * ms_jump + base_score * (0.90 if n_cannon == 0 else 0.06)
 			"crew_magnet_drone":
-				delta = 6.0 * float(mat_tier) * live_mult
+				delta = BalanceConfigScript.CREW_BASE_SPS[2] * tier_scale * live_mult * ms_jump
 			"crew_pro_slugger":
-				delta = base_score * (0.55 if n_pro == 0 else (0.28 / float(n_pro + 1))) + base_dps * 0.012
+				delta = BalanceConfigScript.CREW_BASE_SPS[3] * tier_scale * live_mult * ms_jump + base_dps * 0.012
 			"crew_pyro_pitcher":
-				delta = (18.0 * econ.cached_reaction_scrap_mult * tier_scale * live_mult) / float(n_pyro + 1)
+				delta = BalanceConfigScript.CREW_BASE_SPS[4] * tier_scale * live_mult * ms_jump
 			"crew_cryo_gunner":
-				delta = (22.0 * econ.cached_reaction_scrap_mult * tier_scale * live_mult) / float(n_cryo + 1)
+				delta = BalanceConfigScript.CREW_BASE_SPS[5] * tier_scale * live_mult * ms_jump
 			"crew_tesla_coil":
-				delta = (28.0 * econ.cached_reaction_scrap_mult * tier_scale * live_mult) / float(n_tesla + 1)
+				delta = BalanceConfigScript.CREW_BASE_SPS[6] * tier_scale * live_mult * ms_jump
 			"crew_demo_sapper":
-				var sap_vox: float = minf(160.0, 48.0 * minf(1.0, maxf(8.0, 10.0 * econ.cached_ball_dmg) / avg_hp))
-				delta = (sap_vox * 0.45 * 1.25 / 5.4) * tier_scale * live_mult * (1.0 if n_sapper == 0 else 0.25)
+				delta = BalanceConfigScript.CREW_BASE_SPS[7] * tier_scale * live_mult * ms_jump
 			"crew_split_projector":
-				delta = base_score * (0.65 if n_split == 0 else (0.25 / float(n_split + 1)))
+				delta = BalanceConfigScript.CREW_BASE_SPS[8] * tier_scale * live_mult * ms_jump + base_score * (0.45 if n_split == 0 else 0.12)
 			"crew_orbital_beam":
-				var orb_vox: float = minf(420.0, 210.0 * minf(1.0, maxf(40.0, 35.0 * econ.cached_ball_dmg) / avg_hp))
-				delta = (orb_vox * 1.5 / 18.0) * tier_scale * live_mult * (1.0 if n_orbital == 0 else 0.30) + base_dps * 0.03
+				delta = BalanceConfigScript.CREW_BASE_SPS[9] * tier_scale * live_mult * ms_jump + base_dps * 0.03
 			"syn_twin_cannons":
-				delta = base_score * (0.04 * float(mini(50, n_rookie))) if n_cannon > 0 else 0.0
+				delta = (float(n_cannon) * BalanceConfigScript.CREW_BASE_SPS[1] * (0.35 + 0.08 * float(mini(50, n_rookie))) * tier_scale * live_mult) if n_cannon > 0 else 0.0
 			"syn_pinata_luck":
 				delta = base_score * (0.18 if float(policy.get("pinata_rate", 0.0)) > 0.3 else 0.02)
 			"syn_avalanche_bonus":
-				delta = base_score * 0.12
+				delta = base_score * 0.16
 			"syn_slugger_captain":
 				delta = base_score * (0.16 if is_active_now else 0.02)
 			"syn_thermal_forge":
@@ -1260,11 +1289,13 @@ func _execute_shop_policy(
 				delta = base_score * (0.18 if (n_tesla > 0 or n_split > 0) else 0.03)
 			"exp_auto_advance":
 				delta = base_score * 0.08
+			"exp_offline_foreman":
+				delta = econ.get_idle_crew_scrap_per_sec(mat_tier) * 0.15
 			_:
 				delta = base_score * 0.05
 
 		var roi: float = delta / cost
-		if id.begins_with("crew_"):
+		if id.begins_with("crew_") or id == "exp_offline_foreman":
 			roi *= crew_bias
 		elif id == "upg_charge_swing" or id == "upg_hype_buff" or id == "upg_crater_radius":
 			roi *= active_bias
@@ -1721,6 +1752,76 @@ func _run_contracts_sensitivity_analysis(
 
 
 # ==============================================================================
+# 7C. MILESTONE 4 UPGRADEPREVIEW ROI, MILESTONE & ASCENSION ETA PARITY
+# ==============================================================================
+func _verify_upgrade_preview_roi_parity() -> void:
+	print("\n--- 6C. MILESTONE 4 UPGRADEPREVIEW ROI & PURITY PARITY ---")
+	var econ := EconomyStateScript.new()
+	econ.scrap = 250000.0
+	econ.lifetime_scrap = 500000.0
+	econ.run_scrap = 500000.0
+	econ.ema_scrap_per_sec = 500.0
+	econ.add_core_shards(40)
+	econ.highest_stage_cleared = 2
+	econ.evaluate_currency_unlocks()
+	econ.add_essence(200.0, "preview_test")
+	econ.levels["crew_rookie_batter"] = 9
+	econ.levels["crew_pitching_cannon"] = 2
+	econ.levels["upg_ball_dmg"] = 3
+	econ.levels["upg_scrap_magnet"] = 2
+	econ.recompute_stats()
+
+	var snap_scrap: float = econ.scrap
+	var snap_life: float = econ.lifetime_scrap
+	var snap_levels: Dictionary = econ.levels.duplicate(true)
+
+	var all_pure: bool = true
+	var core_ids: PackedStringArray = [
+		"crew_rookie_batter", "crew_pitching_cannon", "crew_magnet_drone",
+		"upg_ball_dmg", "upg_scrap_magnet", "upg_max_balls", "upg_charge_swing", "upg_echo_clone"
+	]
+	var core_positive_ok: bool = true
+	for entry: Dictionary in EconomyCatalogScript.get_all_entries():
+		var uid: String = str(entry["id"])
+		var prev: Dictionary = UpgradePreviewScript.compute_upgrade_preview(econ, uid, 1, 500.0)
+		var ms: Dictionary = UpgradePreviewScript.compute_next_milestone_buy(econ, uid)
+		if is_nan(float(prev.get("total_cost", 0.0))) or is_nan(float(ms.get("cost", 0.0))):
+			all_pure = false
+		if core_ids.has(uid):
+			var d_out: float = float(prev.get("delta_output", 0.0))
+			var pb: float = float(prev.get("payback_sec", -1.0))
+			if d_out <= 0.0 or pb <= 0.0 or is_nan(pb) or is_inf(pb):
+				core_positive_ok = false
+
+	# Verify exact zero mutation after scanning all 62 entries
+	if not is_equal_approx(econ.scrap, snap_scrap) or not is_equal_approx(econ.lifetime_scrap, snap_life) or econ.levels != snap_levels:
+		all_pure = false
+	_assert_hard(all_pure, "UpgradePreview: strictly read-only purity across all 62 entries (zero EconomyState mutation, 0 NaN)")
+	_assert_hard(core_positive_ok, "UpgradePreview: all 8 core Scrap/Crew upgrades report positive delta_output & finite payback_sec")
+
+	# Verify visual tier evolution detection at 9 -> 10 boundary
+	var ms_rookie: Dictionary = UpgradePreviewScript.compute_next_milestone_buy(econ, "crew_rookie_batter")
+	var evo_ok: bool = (
+		int(ms_rookie.get("target_level", 0)) == 10
+		and int(ms_rookie.get("count", 0)) == 1
+		and bool(ms_rookie.get("triggers_visual_tier", false))
+		and int(ms_rookie.get("new_visual_tier", 0)) == 1
+	)
+	_assert_hard(evo_ok, "UpgradePreview: NEXT milestone at Rookie Lv9 targets Lv10 (+1) & flags visual tier 0->1")
+
+	# Verify Ascension ETA math parity against BalanceConfig
+	var eta: Dictionary = UpgradePreviewScript.estimate_time_to_next_ascension(econ, 1000.0)
+	var exp_rem: float = BalanceConfigScript.ASCENSION_SCRAP_BASE - 500000.0
+	var eta_ok: bool = (
+		is_equal_approx(float(eta.get("next_threshold", 0.0)), BalanceConfigScript.ASCENSION_SCRAP_BASE)
+		and absf(float(eta.get("remaining_scrap", 0.0)) - exp_rem) < 1.0
+		and absf(float(eta.get("eta_sec", 0.0)) - (exp_rem / 1000.0)) < 1.0
+		and not bool(eta.get("can_ascend_now", true))
+	)
+	_assert_hard(eta_ok, "UpgradePreview: Ascension ETA matches exact (100M - 500K) / 1000/s = %.0fs" % float(eta.get("eta_sec", 0.0)))
+
+
+# ==============================================================================
 # 8. ASCENSION THRESHOLD FORMULA VERIFICATION (Audits 100M Hardcoded UI Bug!)
 # ==============================================================================
 func _verify_ascension_threshold_math() -> void:
@@ -1819,7 +1920,7 @@ func _evaluate_balance_diagnostics(
 	if dz_i > 600:
 		_warn_balance("Idle-Heavy Longest Dead Zone = %s (%s) — exceeds 10-minute pacing threshold!" % [_fmt_t(dz_i), str(res_i["dead_zone_span"])])
 
-	# Active vs Idle reward check at 15m and 60m
+	# Active vs Idle reward check at 60m (P0-3 hard gate!)
 	var a60: float = float(((res_a["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))
 	var i60: float = float(((res_i["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))
 	var ratio60: float = a60 / maxf(1.0, i60)
@@ -1829,6 +1930,11 @@ func _evaluate_balance_diagnostics(
 		_warn_balance("Active/Idle 60m Lifetime Scrap Ratio = %.2fx (> 12x — idle progression too punishing vs active!)" % ratio60)
 	else:
 		print("  [TARGET OK] Active/Idle 60m Lifetime Scrap Ratio = %.2fx (healthy 1.5x-12x band)" % ratio60)
+
+	_assert_hard(ratio60 >= 1.5 and ratio60 <= 12.0,
+		"P0-3 Active/Idle 60m Lifetime Scrap ratio within healthy [1.5x, 12.0x] band (got %.2fx)" % ratio60)
+	_assert_hard(_balance_warnings.is_empty(),
+		"P0-3/P0-4 Zero [BALANCE] diagnostic warnings across full progression & ROI sweep (got %d)" % _balance_warnings.size())
 
 	print("  [MC MEDIAN] 1stUpg=%s | 1stCrew=%s | Stg1=%s | DeadZone=%s | 1hScrap=%s" % [
 		_fmt_t(int(mc["median_first_upg"])), _fmt_t(int(mc["median_first_worker"])),

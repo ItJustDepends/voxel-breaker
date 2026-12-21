@@ -98,6 +98,13 @@ static func build_all_streams() -> Dictionary:
 	streams[&"contract_accept"] = _synth_contract_accept()
 	streams[&"contract_progress"] = _synth_contract_progress()
 	streams[&"contract_complete"] = _synth_contract_complete()
+
+	# Milestone 4: Cinematics, Cascade Bass, Visual Tier Evolution & Records
+	streams[&"cascade_bass"] = _synth_cascade_bass()
+	streams[&"final_core_slowmo"] = _synth_final_core_slowmo()
+	streams[&"tier_evolution"] = _synth_tier_evolution()
+	streams[&"record_fanfare"] = _synth_record_fanfare()
+	streams[&"shockwave_ripple"] = _synth_shockwave_ripple()
 	return streams
 
 
@@ -2354,4 +2361,230 @@ static func _synth_contract_complete() -> AudioStreamWAV:
 			e3 *= d_n
 		var s: float = tanh(acc * 1.14)
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# --- MILESTONE 4 VOICES: CINEMATICS, CASCADE BASS, EVOLUTION & RECORDS ---
+
+# Tectonic low-end sub-cascade drop + sweeping rubble sub-bed for massive collapses
+static func _synth_cascade_bass() -> AudioStreamWAV:
+	var n: int = int(0.78 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var atk_n: int = maxi(1, int(0.012 * SAMPLE_RATE))
+	var inv_atk: float = 1.0 / float(atk_n)
+	var drop_n: int = int(0.55 * SAMPLE_RATE)
+	var f_sub: float = 88.0
+	var df_sub: float = (24.0 - 88.0) / float(maxi(1, drop_n))
+	var p_sub: float = 0.0
+	var e_sub: float = 0.96
+	var d_sub: float = exp(-3.4 * inv_sr)
+	var e_bed: float = 0.92
+	var d_bed: float = exp(-3.2 * inv_sr)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var s_seed: int = 310117
+	for i: int in range(n):
+		if i < drop_n:
+			f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		var cut: float = lerpf(0.11, 0.032, u)
+		lp1 += (w - lp1) * cut
+		lp2 += (lp1 - lp2) * cut
+		var sub: float = (sin(p_sub) * 0.80 + sin(p_sub * 2.0) * 0.24) * e_sub
+		var atk: float = float(i) * inv_atk if i < atk_n else 1.0
+		var s: float = tanh((sub + lp2 * 2.8 * e_bed) * atk * 1.32)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_bed *= d_bed
+	return _make_wav_from_pcm(bytes)
+
+
+# Dramatic time-dilation bass dive + crystalline suspension for Final Core Slow-Mo
+static func _synth_final_core_slowmo() -> AudioStreamWAV:
+	var n: int = int(0.64 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var dive_n: int = int(0.36 * SAMPLE_RATE)
+	var f_sub: float = 165.0
+	var df_sub: float = (32.0 - 165.0) / float(maxi(1, dive_n))
+	var p_sub: float = 0.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 1046.50 # C6
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1567.98 # G6
+	var p3: float = 0.0
+	var dp3: float = tau_inv * 1975.53 # B6
+	var e_sub: float = 0.88
+	var d_sub: float = exp(-4.8 * inv_sr)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var s_seed: int = 321457
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		if i < dive_n:
+			f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		p1 += dp1
+		p2 += dp2
+		p3 += dp3
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		var cut: float = lerpf(0.32, 0.05, u)
+		lp1 += (w - lp1) * cut
+		lp2 += (lp1 - lp2) * cut
+		var air: float = lp2 * 1.45 * sin(PI * pow(u, 0.65))
+		var crystal_env: float = sin(PI * pow(u, 0.72)) * 0.34
+		var crystal: float = (sin(p1) * 0.45 + sin(p2) * 0.35 + sin(p3) * 0.20) * crystal_env
+		var s: float = tanh((sin(p_sub) * e_sub + air + crystal) * 1.18)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+	return _make_wav_from_pcm(bytes)
+
+
+# Forged anvil lock-in + rising heroic brassy fifth/octave evolution swell
+static func _synth_tier_evolution() -> AudioStreamWAV:
+	var n: int = int(0.58 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var s_chord: int = int(0.055 * SAMPLE_RATE)
+	var s_oct: int = int(0.135 * SAMPLE_RATE)
+	var p_anv: float = 0.0
+	var dp_anv: float = tau_inv * 720.0
+	var p_anv2: float = 0.0
+	var dp_anv2: float = tau_inv * 1625.0
+	var e_anv: float = 0.56
+	var d_anv: float = exp(-42.0 * inv_sr)
+	var p_b: float = 0.0
+	var dp_b: float = tau_inv * 220.00  # A3
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 440.00   # A4
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 659.25   # E5
+	var p3: float = 0.0
+	var dp3: float = tau_inv * 880.00   # A5
+	var p4: float = 0.0
+	var dp4: float = tau_inv * 1318.51  # E6
+	var e_b: float = 0.36
+	var e_c: float = 0.34
+	var e_o: float = 0.34
+	var d_b: float = exp(-4.8 * inv_sr)
+	var d_c: float = exp(-5.6 * inv_sr)
+	var d_o: float = exp(-6.2 * inv_sr)
+	for i: int in range(n):
+		var acc: float = (sin(p_anv) * 0.65 + sin(p_anv2) * 0.35) * e_anv
+		p_anv += dp_anv
+		p_anv2 += dp_anv2
+		e_anv *= d_anv
+		acc += sin(p_b) * e_b
+		p_b += dp_b
+		e_b *= d_b
+		if i >= s_chord:
+			acc += (sin(p1) * 0.44 + sin(p1 * 2.0) * 0.14 + sin(p2) * 0.42) * e_c
+			p1 += dp1
+			p2 += dp2
+			e_c *= d_c
+		if i >= s_oct:
+			acc += (sin(p3) * 0.52 + sin(p4) * 0.32 + sin(p4 * 2.0) * 0.10) * e_o
+			p3 += dp3
+			p4 += dp4
+			e_o *= d_o
+		var s: float = tanh(acc * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Punchy "NEW RECORD!" bright 4-note brass-bell speedrun arpeggio
+static func _synth_record_fanfare() -> AudioStreamWAV:
+	var n: int = int(0.60 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var d_b: float = exp(-4.6 * inv_sr)
+	var d_n: float = exp(-7.2 * inv_sr)
+	var s1: int = int(0.058 * SAMPLE_RATE)
+	var s2: int = int(0.116 * SAMPLE_RATE)
+	var s3: int = int(0.174 * SAMPLE_RATE)
+	var dp_b: float = tau_inv * 164.81  # E3
+	var dp0: float = tau_inv * 659.25   # E5
+	var dp1: float = tau_inv * 830.61   # G#5
+	var dp2: float = tau_inv * 987.77   # B5
+	var dp3: float = tau_inv * 1318.51  # E6
+	var pb: float = 0.0
+	var p0: float = 0.0
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var eb: float = 0.34
+	var e0: float = 0.28
+	var e1: float = 0.28
+	var e2: float = 0.30
+	var e3: float = 0.38
+	for i: int in range(n):
+		var acc: float = sin(pb) * eb
+		pb += dp_b
+		eb *= d_b
+		acc += (sin(p0) + 0.28 * sin(p0 * 2.0)) * e0
+		p0 += dp0
+		e0 *= d_n
+		if i >= s1:
+			acc += (sin(p1) + 0.28 * sin(p1 * 2.0)) * e1
+			p1 += dp1
+			e1 *= d_n
+		if i >= s2:
+			acc += (sin(p2) + 0.28 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_n
+		if i >= s3:
+			acc += (sin(p3) + 0.30 * sin(p3 * 2.0)) * e3
+			p3 += dp3
+			e3 *= d_n
+		var s: float = tanh(acc * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Rolling ground-pressure air-pulse for voxel shockwave ripples
+static func _synth_shockwave_ripple() -> AudioStreamWAV:
+	var n: int = int(0.30 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_sub: float = 112.0
+	var df_sub: float = (42.0 - 112.0) * inv_n
+	var p_sub: float = 0.0
+	var e_sub: float = 0.78
+	var d_sub: float = exp(-12.5 * inv_sr)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var hp: float = 0.0
+	var s_seed: int = 335519
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		var cut: float = lerpf(0.24, 0.06, u)
+		lp1 += (w - lp1) * cut
+		lp2 += (lp1 - lp2) * cut
+		hp += (lp2 - hp) * 0.04
+		var wave_env: float = sin(PI * pow(u, 0.7))
+		var s: float = tanh((sin(p_sub) * e_sub + (lp2 - hp) * 1.85 * wave_env) * 1.18)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
 	return _make_wav_from_pcm(bytes)

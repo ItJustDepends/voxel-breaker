@@ -9,8 +9,10 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 ## custom 32x32 IconFactory icons, 2x milestone progress bars, and zero per-frame StyleBox allocations.
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal upgrade_bought(id: String, mode: int)
@@ -77,6 +79,20 @@ var _asc_btn: Button
 # Pre-allocated card widget map: id -> Dictionary of Control refs
 var _cards: Dictionary = {}
 
+# Milestone 4: Floating Upgrade Comparison Tooltip, Hold-to-Buy & Ascension Confirmation Modal
+var _preview_tip: PanelContainer
+var _prev_title_lbl: Label
+var _prev_out_lbl: Label
+var _prev_payback_lbl: Label
+var _prev_eta_lbl: Label
+var _prev_tier_lbl: Label
+var _hovered_id: String = ""
+var _hold_buy_id: String = ""
+var _hold_timer: float = 0.0
+var _asc_confirm_overlay: ColorRect
+var _asc_confirm_body: Label
+var _asc_confirm_ok_btn: Button
+
 # Cached StyleBoxFlats (zero per-frame Resource allocations)
 var _sb_drawer: StyleBoxFlat
 var _sb_card_normal: StyleBoxFlat
@@ -126,10 +142,20 @@ func _process(delta: float) -> void:
 
 	# Live affordability refresh ~6 Hz while drawer is open
 	if _open and _last_econ != null:
+		if not _hold_buy_id.is_empty():
+			_hold_timer -= delta
+			if _hold_timer <= 0.0:
+				if _cards.has(_hold_buy_id) and not (_cards[_hold_buy_id]["buy_btn"] as Button).disabled:
+					upgrade_bought.emit(_hold_buy_id, _buy_mode)
+					_hold_timer = 1.0 / 12.0
+				else:
+					_hold_buy_id = ""
 		_refresh_accum += delta
 		if _refresh_accum >= 0.16:
 			_refresh_accum = 0.0
 			refresh(_last_econ)
+			if not _hovered_id.is_empty():
+				_update_preview_tooltip(_hovered_id)
 
 
 func is_open() -> bool:
@@ -162,6 +188,12 @@ func close_drawer() -> void:
 	if not _open:
 		return
 	_open = false
+	_hold_buy_id = ""
+	_hovered_id = ""
+	if _preview_tip != null:
+		_preview_tip.visible = false
+	if _asc_confirm_overlay != null:
+		_asc_confirm_overlay.visible = false
 	_panel.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
 	_panel.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED
 	closed.emit()
@@ -467,10 +499,125 @@ func _on_farm_toggle_pressed() -> void:
 
 func _on_buy_pressed(id: String) -> void:
 	upgrade_bought.emit(id, _buy_mode)
+	if _hovered_id == id and _last_econ != null:
+		_update_preview_tooltip(id)
+
+
+func _on_buy_down(id: String) -> void:
+	_hold_buy_id = id
+	_hold_timer = 0.35
+
+
+func _on_buy_up() -> void:
+	_hold_buy_id = ""
 
 
 func _on_ascend_pressed() -> void:
+	if _last_econ == null or _asc_confirm_overlay == null:
+		ascend_requested.emit()
+		return
+	var pending: int = _last_econ.calc_pending_permits()
+	if pending <= 0:
+		return
+	var cur_perm: int = _last_econ.total_permits_earned
+	var new_perm: int = cur_perm + pending
+	var cur_scrap_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(cur_perm) - 1.0) * 100.0))
+	var new_scrap_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(new_perm) - 1.0) * 100.0))
+	var cur_dmg_pct: int = cur_perm * 15 if cur_perm <= EconomyStateScript.PERMIT_SOFTCAP else int(round((15.0 + 0.75 * log(1.0 + float(cur_perm - EconomyStateScript.PERMIT_SOFTCAP))) * 100.0))
+	var new_dmg_pct: int = new_perm * 15 if new_perm <= EconomyStateScript.PERMIT_SOFTCAP else int(round((15.0 + 0.75 * log(1.0 + float(new_perm - EconomyStateScript.PERMIT_SOFTCAP))) * 100.0))
+	_asc_confirm_body.text = (
+		"You will earn +%d Demolition Permit%s (Total: %d).\n\n"
+		+ "Permanent Scrap Multiplier: +%d%% -> +%d%%\n"
+		+ "Permanent Damage Multiplier: +%d%% -> +%d%%\n\n"
+		+ "RETAINED: Core Shards (%d), Permits, Obsidian Relics (%d), Ascension Blueprints & Personal Records.\n"
+		+ "RESET: Current Scrap, Hired Crew & Plot Tier (back to Stage 1)."
+	) % [
+		pending, "s" if pending > 1 else "", new_perm,
+		cur_scrap_pct, new_scrap_pct,
+		cur_dmg_pct, new_dmg_pct,
+		_last_econ.core_shards, _last_econ.relics,
+	]
+	_asc_confirm_overlay.visible = true
+	if _asc_confirm_ok_btn != null:
+		_asc_confirm_ok_btn.call_deferred("grab_focus")
+
+
+func _on_ascend_confirmed() -> void:
+	if _asc_confirm_overlay != null:
+		_asc_confirm_overlay.visible = false
 	ascend_requested.emit()
+
+
+func _on_ascend_cancelled() -> void:
+	if _asc_confirm_overlay != null:
+		_asc_confirm_overlay.visible = false
+	if _asc_btn != null:
+		_asc_btn.call_deferred("grab_focus")
+
+
+func _show_upgrade_preview(id: String) -> void:
+	_hovered_id = id
+	if not _open or _last_econ == null or _preview_tip == null:
+		return
+	_update_preview_tooltip(id)
+
+
+func _hide_upgrade_preview(id: String) -> void:
+	if _hovered_id == id:
+		_hovered_id = ""
+		if _preview_tip != null:
+			_preview_tip.visible = false
+
+
+func _update_preview_tooltip(id: String) -> void:
+	if _preview_tip == null or _last_econ == null:
+		return
+	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
+	if entry.is_empty():
+		_preview_tip.visible = false
+		return
+	var p: Dictionary = UpgradePreviewScript.compute_upgrade_preview(_last_econ, id, _buy_mode)
+	var buy_cnt: int = int(p.get("buy_count", 1))
+	var maxed: bool = bool(p.get("maxed", false))
+	_prev_title_lbl.text = "%s (+%d)" % [str(entry.get("name", id)), buy_cnt] if not maxed else "%s (MAXED)" % str(entry.get("name", id))
+
+	var unit: String = str(p.get("output_unit", ""))
+	var cur_o: float = float(p.get("current_output", 0.0))
+	var nxt_o: float = float(p.get("next_output", 0.0))
+	var pct_g: float = float(p.get("pct_gain", 0.0))
+	if maxed:
+		_prev_out_lbl.text = "Output: %s %s (Max Rank)" % [BigNumScript.fmt(cur_o), unit]
+		_prev_payback_lbl.text = "Payback: --"
+		_prev_eta_lbl.text = "Status: MAXED"
+		_prev_tier_lbl.visible = false
+	else:
+		_prev_out_lbl.text = "Output: %s -> %s %s (+%.1f%%)" % [BigNumScript.fmt(cur_o), BigNumScript.fmt(nxt_o), unit, pct_g]
+		var pb: float = float(p.get("payback_sec", -1.0))
+		_prev_payback_lbl.text = "Est. Payback: %s" % (BigNumScript.fmt_duration(pb) if pb > 0.0 else "Utility / Multiplier")
+		var eta: float = float(p.get("eta_affordable_sec", -1.0))
+		if bool(p.get("can_afford", false)) or (eta >= 0.0 and eta <= 0.1):
+			_prev_eta_lbl.text = "Affordable: NOW!   ·   Next Milestone: Lv %d" % int(p.get("next_milestone_target", 10))
+			_prev_eta_lbl.add_theme_color_override("font_color", COL_GREEN)
+		elif eta > 0.0:
+			_prev_eta_lbl.text = "Affordable in %s   ·   Next Milestone: Lv %d" % [BigNumScript.fmt_duration(eta), int(p.get("next_milestone_target", 10))]
+			_prev_eta_lbl.add_theme_color_override("font_color", COL_CYAN)
+		else:
+			_prev_eta_lbl.text = "Next Milestone: Lv %d" % int(p.get("next_milestone_target", 10))
+			_prev_eta_lbl.add_theme_color_override("font_color", COL_MUTED)
+		var trig: bool = bool(p.get("triggers_visual_tier", false))
+		var new_t: int = int(p.get("new_visual_tier", 0))
+		if trig:
+			_prev_tier_lbl.text = "★ VISUAL EVOLUTION -> TIER %d ON THIS BUY!" % (new_t + 1)
+			_prev_tier_lbl.visible = true
+		else:
+			var owned: int = int(p.get("owned", 0))
+			var next_v: int = BalanceConfigScript.get_next_milestone_target(owned, int(entry.get("max_level", 0)))
+			if next_v > owned and BalanceConfigScript.get_visual_tier(next_v) > BalanceConfigScript.get_visual_tier(owned):
+				_prev_tier_lbl.text = "★ Visual Evolution at Lv %d" % next_v
+				_prev_tier_lbl.visible = true
+			else:
+				_prev_tier_lbl.visible = false
+	_preview_tip.visible = true
 
 
 func _apply_slide(t: float) -> void:
@@ -612,6 +759,8 @@ func _build_ui() -> void:
 	var modes: Array = [
 		[EconomyStateScript.BUY_MODE_ONE, "x1"],
 		[EconomyStateScript.BUY_MODE_TEN, "x10"],
+		[EconomyStateScript.BUY_MODE_HUNDRED, "x100"],
+		[EconomyStateScript.BUY_MODE_NEXT_MILESTONE, "NEXT"],
 		[EconomyStateScript.BUY_MODE_MAX, "MAX"],
 	]
 	for pair: Variant in modes:
@@ -619,7 +768,7 @@ func _build_ui() -> void:
 		var m_txt: String = str(pair[1])
 		var mb := Button.new()
 		mb.text = m_txt
-		mb.custom_minimum_size = Vector2(62, 36)
+		mb.custom_minimum_size = Vector2(54, 36)
 		mb.focus_mode = Control.FOCUS_ALL
 		mb.add_theme_font_size_override("font_size", 11)
 		mb.pressed.connect(_select_buy_mode.bind(m_val))
@@ -710,6 +859,88 @@ func _build_ui() -> void:
 
 	_select_buy_mode(EconomyStateScript.BUY_MODE_ONE)
 	_select_tab("CREW")
+	_build_preview_tooltip()
+	_build_ascension_confirm_modal()
+
+
+func _build_preview_tooltip() -> void:
+	_preview_tip = PanelContainer.new()
+	_preview_tip.name = "UpgradePreviewTooltip"
+	_preview_tip.anchor_left = 0.0
+	_preview_tip.anchor_right = 0.0
+	_preview_tip.anchor_top = 0.0
+	_preview_tip.anchor_bottom = 0.0
+	_preview_tip.offset_left = 14.0
+	_preview_tip.offset_top = 316.0
+	_preview_tip.offset_right = 408.0
+	_preview_tip.offset_bottom = 472.0
+	_preview_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_tip.add_theme_stylebox_override("panel", _make_style(Color(0.032, 0.048, 0.098, 0.96), COL_CYAN, 10, 2, 12, 9, 6))
+	_preview_tip.visible = false
+	_root.add_child(_preview_tip)
+
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 4)
+	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_tip.add_child(pv)
+	_prev_title_lbl = _make_label("Upgrade Preview", 14, COL_GOLD)
+	pv.add_child(_prev_title_lbl)
+	_prev_out_lbl = _make_label("Output: --", 12, COL_TEXT)
+	_prev_out_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(_prev_out_lbl)
+	_prev_payback_lbl = _make_label("Est. Payback: --", 11, COL_MUTED)
+	pv.add_child(_prev_payback_lbl)
+	_prev_eta_lbl = _make_label("Affordable: NOW!", 11, COL_GREEN)
+	pv.add_child(_prev_eta_lbl)
+	_prev_tier_lbl = _make_label("★ VISUAL EVOLUTION AT LV 10!", 12, COL_GOLD)
+	_prev_tier_lbl.visible = false
+	pv.add_child(_prev_tier_lbl)
+
+
+func _build_ascension_confirm_modal() -> void:
+	_asc_confirm_overlay = ColorRect.new()
+	_asc_confirm_overlay.name = "AscensionConfirmModal"
+	_asc_confirm_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_asc_confirm_overlay.color = Color(0.01, 0.02, 0.05, 0.78)
+	_asc_confirm_overlay.visible = false
+	_root.add_child(_asc_confirm_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_asc_confirm_overlay.add_child(center)
+
+	var modal := PanelContainer.new()
+	modal.custom_minimum_size = Vector2(540, 0)
+	modal.add_theme_stylebox_override("panel", _make_style(Color(0.05, 0.07, 0.14, 0.98), COL_GOLD, 14, 2, 24, 18, 12))
+	center.add_child(modal)
+
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 12)
+	modal.add_child(mv)
+
+	var mhdr := HBoxContainer.new()
+	mhdr.alignment = BoxContainer.ALIGNMENT_CENTER
+	mhdr.add_theme_constant_override("separation", 8)
+	mv.add_child(mhdr)
+	mhdr.add_child(_make_icon("permit", 28))
+	mhdr.add_child(_make_label("CONFIRM GOLDEN BLUEPRINT ASCENSION", 18, COL_GOLD))
+
+	_asc_confirm_body = _make_label("", 13, COL_TEXT)
+	_asc_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mv.add_child(_asc_confirm_body)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 14)
+	mv.add_child(btn_row)
+
+	_asc_confirm_ok_btn = Club.button("CONFIRM ASCENSION", Vector2(210, 44), 15, true)
+	_asc_confirm_ok_btn.pressed.connect(_on_ascend_confirmed)
+	btn_row.add_child(_asc_confirm_ok_btn)
+
+	var cancel_btn := Club.button("CANCEL", Vector2(140, 44), 15, false)
+	cancel_btn.pressed.connect(_on_ascend_cancelled)
+	btn_row.add_child(cancel_btn)
 
 
 func _make_cur_pill(parent: HBoxContainer, icon_id: String, col: Color) -> HBoxContainer:
@@ -880,13 +1111,22 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 	buy_btn.focus_mode = Control.FOCUS_NONE
 	buy_btn.set_meta("purchase", true)
 	card.gui_input.connect(_activate_card.bind(buy_btn))
-	card.focus_entered.connect(func() -> void: _scroll.ensure_control_visible(card))
+	card.focus_entered.connect(func() -> void:
+		_scroll.ensure_control_visible(card)
+		_show_upgrade_preview(id)
+	)
+	card.focus_exited.connect(_hide_upgrade_preview.bind(id))
+	card.mouse_entered.connect(_show_upgrade_preview.bind(id))
+	card.mouse_exited.connect(_hide_upgrade_preview.bind(id))
 	buy_btn.add_theme_font_size_override("font_size", 10)
 	buy_btn.add_theme_color_override("font_color", Color.WHITE)
 	buy_btn.add_theme_color_override("font_disabled_color", COL_MUTED)
 	buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
 	buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
 	buy_btn.pressed.connect(_on_buy_pressed.bind(id))
+	buy_btn.button_down.connect(_on_buy_down.bind(id))
+	buy_btn.button_up.connect(_on_buy_up)
+	buy_btn.mouse_exited.connect(_on_buy_up)
 	stack.add_child(buy_btn)
 
 	_cards[id] = {

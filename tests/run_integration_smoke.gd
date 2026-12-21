@@ -19,6 +19,9 @@ const WorkerRigPoolScript := preload("res://scripts/view/worker_rig_pool.gd")
 const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
+const ProjectileModelsScript := preload("res://scripts/view/projectile_models.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -353,6 +356,7 @@ func _run_all() -> void:
 
 	# 7. Full Menu Audit: Pause/SettingsMenu (all pages + Hide Contract Offers), Stage Clear & Victory Overlays
 	main.call("_on_toggle_pause")
+	await process_frame
 	_check(main.settings_menu.is_open(), "Menu Audit: Pause opens SettingsMenu overlay")
 	for p_idx: int in range(main.settings_menu._pages.size()):
 		main.settings_menu.call("select_page", p_idx)
@@ -381,6 +385,79 @@ func _run_all() -> void:
 	main.sim.phase = VoxelTypes.GamePhase.TITLE
 	main.hud.update_from_sim(main.sim, [])
 	_check(true, "Menu Audit: Title Screen, Stage Clear & Victory overlays render cleanly")
+
+	# 8. Milestone 4 Full Integration: ForemanReport, ShopDrawer M4, SettingsMenu Page 0 & Page 4,
+	#    DestructionCinematics, UpgradeTierVisuals, ProjectileModels.POISON, 5 Trails & Building-Only HUD
+	_check(main.foreman_report != null, "M4 Integration: MainController.foreman_report initialized")
+	main.foreman_report.open_report(main.sim.economy)
+	main.foreman_report.refresh(main.sim.economy)
+	_check(main.foreman_report.is_open(), "M4 Integration: ForemanReport opens & refreshes cleanly")
+	main.foreman_report.close_report()
+	_check(not main.foreman_report.is_open(), "M4 Integration: ForemanReport closes cleanly")
+
+	# ShopDrawer x100 / NEXT buy modes, Hover Comparison Tooltip, and Ascension Confirmation Modal
+	main.call("_toggle_shop")
+	main.shop_drawer.call("_select_buy_mode", EconomyStateScript.BUY_MODE_HUNDRED)
+	main.shop_drawer.call("_select_buy_mode", EconomyStateScript.BUY_MODE_NEXT_MILESTONE)
+	main.shop_drawer.call("_update_preview_tooltip", "crew_pitching_cannon")
+	main.sim.economy.lifetime_scrap = 5e8
+	main.sim.economy.run_scrap = 5e8
+	main.shop_drawer.refresh(main.sim.economy)
+	main.shop_drawer.call("_on_ascend_pressed")
+	await process_frame
+	var asc_modal_opened: bool = main.shop_drawer._asc_confirm_overlay != null and main.shop_drawer._asc_confirm_overlay.visible
+	main.shop_drawer.call("_on_ascend_cancelled")
+	main.call("_toggle_shop")
+	_check(asc_modal_opened, "M4 Integration: ShopDrawer x100/NEXT modes, comparison tooltip & Ascension confirmation modal verified")
+
+	# SettingsMenu Page 0 M4 Controls & Page 4 Trails + Save Export/Import
+	main.call("_on_toggle_pause")
+	await process_frame
+	main.settings_menu.call("select_page", 0)
+	main.settings_menu.call("select_page", main.settings_menu._pages.size() - 1)
+	var exported_str: String = SaveManagerScript.export_from_sim(main.sim)
+	var val_imp: Dictionary = SaveManagerScript.validate_import_string(exported_str)
+	_check(exported_str.begins_with("VS1:") and bool(val_imp.get("valid", false)),
+		"M4 Integration: SettingsMenu Page 4 & SHA-256 Save Export/Validate round-trip verified")
+	main.call("_on_resume_requested")
+
+	# DestructionCinematics slow-mo, collapse pullback, skip_active_cinematic & Engine.time_scale == 1.0 guarantee
+	main.arena.set_cinematics_enabled(true)
+	main.arena.set_camera_shake_scale(0.5)
+	main.arena._cinematics.trigger_final_core_slowmo(false)
+	main.arena._cinematics.trigger_collapse(220, false)
+	var cin_active_before_skip: bool = main.arena._cinematics.is_active()
+	main.arena.skip_active_cinematic()
+	_check(cin_active_before_skip and not main.arena._cinematics.is_active() and is_equal_approx(Engine.time_scale, 1.0),
+		"M4 Integration: DestructionCinematics slow-mo/pullback + skip_active_cinematic restores Engine.time_scale == 1.0")
+
+	# UpgradeTierVisuals (6 Cannon Tiers), ProjectileModels Kind.POISON, 5 Cosmetic Trails & Colorblind Mode
+	var cannon_tiers_ok: bool = true
+	for ct: int in range(6):
+		if UpgradeTierVisualsScript.build_cannon_barrel_cells(ct).is_empty():
+			cannon_tiers_ok = false
+	var poison_mesh: ArrayMesh = ProjectileModelsScript.build(ProjectileModelsScript.Kind.POISON, StandardMaterial3D.new())
+	var guide_entries: Array[Dictionary] = ProjectileModelsScript.build_guide_entries()
+	for tid: String in ["default", "neon_plasma", "gold_bullion", "prismatic", "void_starlight"]:
+		main.arena.set_cosmetic_trail(tid)
+	main.arena.set_colorblind_mode(true)
+	main.hud.set_colorblind_mode(true)
+	main.hud.set_popup_density(1)
+	main.hud.set_popup_density(2)
+	main.arena.set_colorblind_mode(false)
+	main.hud.set_colorblind_mode(false)
+	main.arena.set_cosmetic_trail("default")
+	_check(cannon_tiers_ok and poison_mesh != null and guide_entries.size() >= 9,
+		"M4 Integration: 6 Cannon visual tiers, Kind.POISON mesh (%d guide entries), 5 trails & colorblind mode verified" % guide_entries.size())
+
+	# Building-Only STRUCTURE % HUD check (terrain blast leaves STRUCTURE 100%)
+	main.sim.load_incremental_stage(0, 0, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	var terrain_blast_w: Vector3 = main.sim.grid.cell_to_world_center(Vector3i(32, 1, 68))
+	main.sim.grid.carve_crater(terrain_blast_w, 3.0, 12.0, VoxelTypes.Element.NONE, 77)
+	main.hud.update_from_sim(main.sim, [])
+	_check(main.hud._structure_label.text.find("100%") != -1,
+		"M4 Integration: HUD STRUCTURE displays building-only 100%% after terrain crater (%s)" % main.hud._structure_label.text)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")

@@ -16,7 +16,10 @@ extends SceneTree
 ##      + signed offline progress cap & backward clock-skew guards
 ##  (i) Milestone 3 / Demolition-Contracts save compatibility (legacy pre-M3 v2 defaults,
 ##      settled totals & replay guard across save/reload/rollback, unfinished cancellation,
-##      and corrupted/wrong-type contract field sanitization).
+##      and corrupted/wrong-type contract field sanitization)
+##  (j) Milestone 4 SHA-256 Save Export/Import ("VS1:<base64>"), non-mutating validation,
+##      atomic import with .bak1 backup rotation, tampered export rejection, pre-M4 v2
+##      backward compatibility, and M4 field/settings sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -77,6 +80,7 @@ func _run_all() -> void:
 	_test_g_v1_to_v2_migration()
 	_test_h_cloud_conflict_resolution_and_offline_guards()
 	_test_i_milestone3_contracts_save_compatibility()
+	_test_j_milestone4_export_import_and_sanitization()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -1148,6 +1152,282 @@ func _test_i_milestone3_contracts_save_compatibility() -> void:
 		and max_sid_len <= 64,
 		"(i4c) Mixed completed_by_id & oversized/duplicate settled_attempt_ids clamped, deduplicated & bounded (<=64)"
 	)
+
+
+# ==============================================================================
+# (j) Milestone 4 SHA-256 Save Export/Import, Backup Rotation & Field Sanitization
+# ==============================================================================
+func _test_j_milestone4_export_import_and_sanitization() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (j1) Export + Non-Mutating Validate Preview (including wrapped clipboard paste) ---
+	var sim_a := MockSim.new()
+	sim_a.stage_number = 5
+	sim_a.material_tier = 2
+	sim_a.high_score = 99000
+	sim_a.economy.scrap = 123456.0
+	sim_a.economy.run_scrap = 123456.0
+	sim_a.economy.lifetime_scrap = 555555.0
+	sim_a.economy.total_ascensions = 2
+	sim_a.economy.ledger.grant_raw("permits", 2.0, "ascension")
+	sim_a.economy.total_permits_earned = 2
+	sim_a.economy.stage_records = {
+		"1": {"best_sec": 24.5, "last_sec": 26.0, "clears": 3},
+		"2": {"best_sec": 41.2, "last_sec": 45.0, "clears": 4},
+	}
+	sim_a.economy.avg_clear_sec = 32.85
+	sim_a.economy.total_clears_timed = 7
+	sim_a.economy.ledger.best_scrap_per_sec = 4820.5
+	var trails_a: Array[String] = ["default", "neon_plasma", "void_starlight"]
+	sim_a.economy.unlocked_trails = trails_a
+	sim_a.economy.cosmetic_trail_id = "void_starlight"
+	sim_a.economy.damage_number_density = 2
+	sim_a.economy.camera_shake_scale = 0.65
+	sim_a.economy.colorblind_mode = true
+	sim_a.economy.cinematics_enabled = false
+
+	var exported_sim: String = SaveManagerScript.export_from_sim(sim_a)
+	_assert(
+		exported_sim.begins_with(SaveManagerScript.EXPORT_PREFIX) and exported_sim.length() > 80,
+		"(j1) export_from_sim produces portable VS1:<base64> string"
+	)
+	_assert(SaveManagerScript.export_save_string({}).is_empty(), "(j1) export_save_string rejects empty payload")
+
+	var econ_a: Dictionary = sim_a.economy.to_dict()
+	econ_a["ledger"]["bucket_rates"] = {"manual": 1200.0, "crew": 2400.0, "elemental": 900.0, "contracts": 320.5}
+	var payload_a: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i - 10),
+		"stage_number": 5,
+		"material_tier": 2,
+		"high_score": 99000,
+		"economy": econ_a,
+		"settings": {
+			"damage_number_density": 2,
+			"camera_shake_scale": 0.65,
+			"colorblind_mode": true,
+			"cinematics_enabled": false,
+		},
+	}
+	var exported: String = SaveManagerScript.export_save_string(payload_a)
+	var wrapped_env: Dictionary = SaveManagerScript.wrap_envelope(payload_a, now_i - 10)
+	var exported_env: String = SaveManagerScript.export_save_string(wrapped_env)
+	_assert(
+		exported.begins_with("VS1:") and exported_env.begins_with("VS1:"),
+		"(j1) export_save_string accepts both raw payload and pre-wrapped envelope"
+	)
+
+	# Whitespace-wrapped clipboard paste validates cleanly WITHOUT mutating disk
+	var wrapped_paste: String = exported.substr(0, 44) + "\n  " + exported.substr(44, 44) + "\r\n" + exported.substr(88)
+	var val_ok: Dictionary = SaveManagerScript.validate_import_string(wrapped_paste)
+	var prev: Dictionary = val_ok.get("preview", {}) as Dictionary
+	_assert(
+		bool(val_ok.get("valid", false))
+		and str(val_ok.get("reason", "")) == "ok"
+		and int(prev.get("stage_number", 0)) == 5
+		and int(prev.get("total_ascensions", 0)) == 2
+		and is_equal_approx(float(prev.get("lifetime_scrap", 0.0)), 555555.0)
+		and is_equal_approx(float(prev.get("best_scrap_per_sec", 0.0)), 4820.5)
+		and str(prev.get("cosmetic_trail_id", "")) == "void_starlight"
+		and not FileAccess.file_exists(TEST_SAVE_PATH)
+		and not FileAccess.file_exists(SaveManagerScript.get_backup_path(1)),
+		"(j1) validate_import_string verifies SHA-256, returns rich preview & is strictly non-mutating"
+	)
+
+	# --- (j2) Tampered / Malformed VS1: Rejection with ZERO Side Effects ---
+	_assert(not bool(SaveManagerScript.validate_import_string("").get("valid", true)), "(j2) Rejects empty import string")
+	_assert(not bool(SaveManagerScript.validate_import_string("BAD:abc123").get("valid", true)), "(j2) Rejects invalid export prefix")
+	_assert(not bool(SaveManagerScript.validate_import_string("VS1:!!!not_base64!!!").get("valid", true)), "(j2) Rejects malformed Base64")
+	_assert(
+		not bool(SaveManagerScript.validate_import_string('{"schema":2,"economy":{"scrap":999}}').get("valid", true)),
+		"(j2) Rejects un-enveloped raw JSON import"
+	)
+
+	var raw_json_str: String = Marshalls.base64_to_raw(exported.substr(4)).get_string_from_utf8()
+	var tampered_json: String = raw_json_str.replace("123456.0", "99999999.0")
+	var tampered_export: String = "VS1:" + Marshalls.raw_to_base64(tampered_json.to_utf8_buffer())
+	var val_tampered: Dictionary = SaveManagerScript.validate_import_string(tampered_export)
+	_assert(
+		not bool(val_tampered.get("valid", true)) and str(val_tampered.get("reason", "")) == "sha256_mismatch",
+		"(j2) Tampered VS1: payload rejected with reason=sha256_mismatch"
+	)
+
+	# Seed an existing local save and prove rejected import produces ZERO disk/backup/cloud side effects
+	var sim_orig := MockSim.new()
+	sim_orig.stage_number = 2
+	sim_orig.economy.scrap = 7777.0
+	sim_orig.economy.lifetime_scrap = 7777.0
+	_assert(SaveManagerScript.save_game(sim_orig, null), "(j2) Seeded existing primary save (scrap=7777)")
+
+	var sb: Node = SteamBridgeScript.new()
+	var mock_cloud: Dictionary = {}
+	sb.call("set_test_cloud_store", mock_cloud)
+	var bad_imp: Dictionary = SaveManagerScript.import_save_string(tampered_export, sb)
+	_assert(
+		not bool(bad_imp.get("ok", true))
+		and not bool(bad_imp.get("backed_up", true))
+		and is_equal_approx(_read_saved_scrap(TEST_SAVE_PATH), 7777.0)
+		and not FileAccess.file_exists(SaveManagerScript.get_backup_path(1))
+		and mock_cloud.is_empty(),
+		"(j2) Tampered VS1: import fails with zero side effects on primary, .bak1, and Steam Cloud"
+	)
+
+	# --- (j3) Atomic import_save_string() rotates existing save -> .bak1 & syncs cloud ---
+	var imp_ok: Dictionary = SaveManagerScript.import_save_string(exported, sb)
+	_assert(
+		bool(imp_ok.get("ok", false))
+		and bool(imp_ok.get("backed_up", false))
+		and FileAccess.file_exists(SaveManagerScript.get_backup_path(1))
+		and not FileAccess.file_exists(SaveManagerScript.get_tmp_path())
+		and is_equal_approx(_read_saved_scrap(SaveManagerScript.get_backup_path(1)), 7777.0)
+		and is_equal_approx(_read_saved_scrap(TEST_SAVE_PATH), 123456.0)
+		and mock_cloud.has(SaveManagerScript.SAVE_FILENAME),
+		"(j3) import_save_string rotates existing save (7777) -> .bak1, atomically writes imported save (123456) & syncs cloud"
+	)
+
+	var sim_after := MockSim.new()
+	var load_after: Dictionary = SaveManagerScript.load_game(sim_after, sb)
+	var loaded_cfg: Dictionary = load_after.get("settings", {}) as Dictionary
+	var sr1: Dictionary = sim_after.economy.stage_records.get("1", {}) as Dictionary
+	var sr2: Dictionary = sim_after.economy.stage_records.get("2", {}) as Dictionary
+	_assert(
+		bool(load_after.get("loaded", false))
+		and is_equal_approx(sim_after.economy.scrap, 123456.0)
+		and sim_after.stage_number == 5
+		and is_equal_approx(float(sr1.get("best_sec", 0.0)), 24.5)
+		and is_equal_approx(float(sr2.get("best_sec", 0.0)), 41.2)
+		and int(sr2.get("clears", 0)) == 4
+		and is_equal_approx(sim_after.economy.avg_clear_sec, 32.85)
+		and sim_after.economy.total_clears_timed == 7
+		and is_equal_approx(sim_after.economy.ledger.best_scrap_per_sec, 4820.5)
+		and sim_after.economy.cosmetic_trail_id == "void_starlight"
+		and sim_after.economy.unlocked_trails.has("neon_plasma")
+		and sim_after.economy.unlocked_trails.has("void_starlight")
+		and int(loaded_cfg.get("damage_number_density", -1)) == 2
+		and is_equal_approx(float(loaded_cfg.get("camera_shake_scale", -1.0)), 0.65)
+		and bool(loaded_cfg.get("colorblind_mode", false)) == true
+		and bool(loaded_cfg.get("cinematics_enabled", true)) == false,
+		"(j3) Post-import load_game restores full M4 EconomyState, stage_records, trails, peak rate & settings"
+	)
+
+	var re_exported: String = SaveManagerScript.export_current_save()
+	_assert(
+		re_exported.begins_with("VS1:") and bool(SaveManagerScript.validate_import_string(re_exported).get("valid", false)),
+		"(j3) export_current_save() round-trips cleanly through SHA-256 validation"
+	)
+
+	# --- (j4) Pre-M4 v2 Backward Compatibility (no M4 keys in payload/economy) ---
+	_reset_isolated()
+	mock_cloud.clear()
+	var pre_m4_econ: Dictionary = sim_orig.economy.to_dict()
+	for m4_k: String in ["stage_records", "avg_clear_sec", "total_clears_timed", "best_scrap_per_sec", "cosmetic_trail_id", "unlocked_trails", "settings"]:
+		pre_m4_econ.erase(m4_k)
+	var pre_m4_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 3,
+		"material_tier": 1,
+		"high_score": 4500,
+		"economy": pre_m4_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m4_payload, now_i), "", true))
+
+	var sim_pre_m4 := MockSim.new()
+	var res_pre_m4: Dictionary = SaveManagerScript.load_game(sim_pre_m4, null)
+	var pre_cfg: Dictionary = res_pre_m4.get("settings", {}) as Dictionary
+	_assert(
+		bool(res_pre_m4.get("loaded", false))
+		and int(res_pre_m4.get("schema", 0)) == 2
+		and not bool(res_pre_m4.get("migrated_from_v1", true))
+		and sim_pre_m4.economy.stage_records.is_empty()
+		and is_equal_approx(sim_pre_m4.economy.avg_clear_sec, 0.0)
+		and sim_pre_m4.economy.total_clears_timed == 0
+		and sim_pre_m4.economy.cosmetic_trail_id == "default"
+		and sim_pre_m4.economy.unlocked_trails == ["default"]
+		and int(pre_cfg.get("damage_number_density", -1)) == 1
+		and is_equal_approx(float(pre_cfg.get("camera_shake_scale", -1.0)), 1.0)
+		and bool(pre_cfg.get("colorblind_mode", true)) == false
+		and bool(pre_cfg.get("cinematics_enabled", false)) == true,
+		"(j4) Pre-M4 v2 save (missing all M4 keys) loads cleanly with safe M4 defaults"
+	)
+
+	# --- (j5) Toxic Milestone 4 Field & Settings Sanitization ---
+	var toxic_m4_econ: Dictionary = sim_orig.economy.to_dict()
+	toxic_m4_econ["stage_records"] = {
+		"-1": 10.0,
+		"1": "NaN",
+		"2": -5.0,
+		"3": 9999999.0,
+		"4": {"best_sec": "Inf", "last_sec": -10.0, "clears": -3},
+		"5": 18.25,
+	}
+	toxic_m4_econ["avg_clear_sec"] = "NaN"
+	toxic_m4_econ["total_clears_timed"] = -42
+	toxic_m4_econ["best_scrap_per_sec"] = "-Inf"
+	toxic_m4_econ["cosmetic_trail_id"] = "hacked_rainbow_exploit"
+	toxic_m4_econ["unlocked_trails"] = ["hacked", "prismatic", "prismatic", 123]
+	var toxic_m4_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"economy": toxic_m4_econ,
+		"settings": {
+			"damage_number_density": 99,
+			"camera_shake_scale": "NaN",
+			"colorblind_mode": 0,
+			"cinematics_enabled": 1,
+		},
+	}
+	var toxic_exp: String = SaveManagerScript.export_save_string(toxic_m4_payload)
+	var toxic_val: Dictionary = SaveManagerScript.validate_import_string(toxic_exp)
+	var tp: Dictionary = toxic_val.get("payload", {}) as Dictionary
+	var ts_dict: Dictionary = tp.get("settings", {}) as Dictionary
+	var t_sr: Dictionary = tp.get("stage_records", {}) as Dictionary
+	_assert(
+		bool(toxic_val.get("valid", false))
+		and not t_sr.has("-1")
+		and not t_sr.has("1")
+		and not t_sr.has("2")
+		and not t_sr.has("4")
+		and is_equal_approx(float(t_sr.get("3", 0.0)), 86400.0)
+		and is_equal_approx(float(t_sr.get("5", 0.0)), 18.25)
+		and is_equal_approx(float(tp.get("avg_clear_sec", -1.0)), 0.0)
+		and int(tp.get("total_clears_timed", -1)) == 0
+		and is_equal_approx(float(tp.get("best_scrap_per_sec", -1.0)), 0.0)
+		and str(tp.get("cosmetic_trail_id", "")) == "default"
+		and (tp.get("unlocked_trails", []) as Array) == ["default", "prismatic"]
+		and int(ts_dict.get("damage_number_density", -1)) == 2
+		and is_equal_approx(float(ts_dict.get("camera_shake_scale", -1.0)), 1.0)
+		and bool(ts_dict.get("colorblind_mode", true)) == false
+		and bool(ts_dict.get("cinematics_enabled", false)) == true,
+		"(j5) Toxic M4 fields (NaN/Inf/negatives/overflow stage_records/unknown trails/bad settings) sanitized cleanly"
+	)
+
+	# Also verify negative camera_shake_scale clamps to 0.0 and string density ("off"/"full") maps cleanly
+	var edge_settings_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"economy": pre_m4_econ,
+		"settings": {
+			"damage_number_density": "off",
+			"camera_shake_scale": -0.75,
+			"colorblind_mode": true,
+			"cinematics_enabled": false,
+		},
+	}
+	var edge_val: Dictionary = SaveManagerScript.validate_import_string(SaveManagerScript.export_save_string(edge_settings_payload))
+	var edge_cfg: Dictionary = (edge_val.get("payload", {}) as Dictionary).get("settings", {}) as Dictionary
+	_assert(
+		bool(edge_val.get("valid", false))
+		and int(edge_cfg.get("damage_number_density", -1)) == 0
+		and is_equal_approx(float(edge_cfg.get("camera_shake_scale", -1.0)), 0.0)
+		and bool(edge_cfg.get("colorblind_mode", false)) == true
+		and bool(edge_cfg.get("cinematics_enabled", true)) == false,
+		"(j5) Edge settings sanitized cleanly (density='off'->0, negative shake->0.0)"
+	)
+
+	sb.call("clear_test_cloud_store")
+	sb.free()
 
 
 # ==============================================================================

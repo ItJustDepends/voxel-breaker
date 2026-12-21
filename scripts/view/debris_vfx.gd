@@ -10,6 +10,7 @@ extends Node3D
 ## - Boot-dust puffs for articulated PlayerRig + delegation to VoxelRubbleSim.
 
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
+const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
 
 const MAX_BLAST_LIGHTS: int = 6
 const MAX_ARC_SEGMENTS: int = 256
@@ -889,8 +890,14 @@ func spawn_golden_burst(pos: Vector3) -> void:
 	_spawn_rubble_delegated(pos, gold, 16, 14.0, 1.2, true)
 
 
-func spawn_orbital_beam(pos: Vector3) -> void:
+func spawn_orbital_beam(pos: Vector3, visual_tier: int = 0) -> void:
 	_ensure_initialized()
+	var tv: Dictionary = UpgradeTierVisualsScript.get_orbital_tier_visual(visual_tier)
+	var width_sc: float = float(tv["width_scale"])
+	var beam_col: Color = tv["beam_color"]
+	var light_col: Color = tv["light_color"]
+	var light_e: float = float(tv["light_energy"])
+
 	var idx: int = _beam_cursor
 	_beam_cursor = (_beam_cursor + 1) % MAX_ORBITAL_BEAMS
 	if _beam_active[idx] == 0:
@@ -898,20 +905,56 @@ func spawn_orbital_beam(pos: Vector3) -> void:
 		_active_beam_count += 1
 	var beam: MeshInstance3D = _beams[idx]
 	beam.position = Vector3(pos.x, pos.y + 27.0, pos.z)
-	beam.scale = Vector3(3.2, 1.0, 3.2)
+	beam.scale = Vector3(width_sc, 1.0, width_sc)
 	beam.visible = true
-	_beam_mats[idx].albedo_color = Color(0.85, 0.96, 1.0, 0.95)
+	_beam_mats[idx].albedo_color = beam_col
 	_beam_age[idx] = 0.0
 	_beam_inv_dur[idx] = 1.0 / 0.72
 
-	spawn_blast_light(pos + Vector3(0.0, 2.0, 0.0), Color(0.75, 0.95, 1.0), 32.0, 12.0, 0.38)
-	_spawn_flash_core(pos + Vector3(0.0, 1.0, 0.0), 5.5, 0.22, Color(1.8, 2.4, 2.8))
-	_spawn_shockwave(pos + Vector3(0.0, 0.4, 0.0), Vector3.UP, 12.5, 0.55, Color(0.45, 0.96, 1.0, 0.98))
-	_spawn_shockwave(pos + Vector3(0.0, 0.6, 0.0), Vector3.UP, 9.5, 0.42, Color(1.0, 0.86, 0.28, 0.95))
+	spawn_blast_light(pos + Vector3(0.0, 2.0, 0.0), light_col, 32.0 + float(visual_tier) * 2.5, light_e, 0.38)
+	_spawn_flash_core(pos + Vector3(0.0, 1.0, 0.0), 5.5 + float(visual_tier) * 0.45, 0.22, Color(light_col.r * 2.4, light_col.g * 2.4, light_col.b * 2.6))
+	_spawn_shockwave(pos + Vector3(0.0, 0.4, 0.0), Vector3.UP, 12.5 + float(visual_tier) * 0.9, 0.55, Color(light_col.r, light_col.g, light_col.b, 0.98))
+	_spawn_shockwave(pos + Vector3(0.0, 0.6, 0.0), Vector3.UP, 9.5 + float(visual_tier) * 0.6, 0.42, Color(1.0, 0.86, 0.28, 0.95))
+	if bool(tv["extra_ring"]):
+		_spawn_shockwave(pos + Vector3(0.0, 1.1, 0.0), Vector3.UP, 15.0 + float(visual_tier), 0.62, beam_col)
 	if _can_spawn_smoke(pos):
 		_emit_smoke_cubes(pos, Color(0.24, 0.26, 0.30), _scaled_count(28), 4.0, 11.5, 1.65)
-	_emit_embers(pos, Color(0.65, 0.96, 1.0), _scaled_count(44), 10.0, 26.0)
+	_emit_embers(pos, light_col, _scaled_count(44), 10.0, 26.0)
 	_emit_fire_cubes(pos, Color(1.0, 0.82, 0.28), _scaled_count(18), 4.5, 12.0, 1.55)
+
+
+func spawn_shockwave_ripple(pos: Vector3, radius: float = 5.0, color: Color = Color(0.95, 0.88, 0.68, 0.85)) -> void:
+	_ensure_initialized()
+	var r: float = clampf(radius, 2.5, 14.0)
+	_spawn_shockwave(pos + Vector3(0.0, 0.20, 0.0), Vector3.UP, r, 0.42, color)
+	_emit_shards(pos + Vector3(0.0, 0.25, 0.0), color, _scaled_count(clampi(int(r * 2.2), 6, 18)), 4.5, 11.5)
+
+
+func spawn_collapse_dust_vents(pos: Vector3, spread_x: float, voxel_count: int) -> void:
+	_ensure_initialized()
+	if not _can_spawn_smoke(pos):
+		return
+	var vents: int = _scaled_count(clampi(voxel_count / 36, 3, 7))
+	var half_s: float = clampf(spread_x * 0.55, 1.4, 7.5)
+	var vent_col := Color(0.68, 0.64, 0.56)
+	for i: int in range(vents):
+		var u: float = 0.0 if vents <= 1 else (float(i) / float(vents - 1)) * 2.0 - 1.0
+		var vp: Vector3 = pos + Vector3(u * half_s, 0.25, _rng.randf_range(-0.9, 0.9))
+		if not _can_spawn_smoke(vp):
+			continue
+		var out_dir := Vector3(u * 0.9 + _rng.randf_range(-0.25, 0.25), _rng.randf_range(0.18, 0.45), _rng.randf_range(0.35, 0.95)).normalized()
+		var vel: Vector3 = out_dir * _rng.randf_range(4.2, 8.8)
+		var sc: float = _rng.randf_range(0.95, 1.55)
+		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), vp), vel, vent_col, Color.BLACK, EMIT_FLAGS)
+
+
+func spawn_tier_evolution_burst(pos: Vector3, tier: int) -> void:
+	_ensure_initialized()
+	var accent: Color = UpgradeTierVisualsScript.get_tier_accent(tier)
+	var bright: Color = accent.lightened(0.35)
+	spawn_blast_light(pos + Vector3(0.0, 1.2, 0.0), accent, 12.0, 6.2, 0.26)
+	_spawn_shockwave(pos + Vector3(0.0, 0.25, 0.0), Vector3.UP, 4.2 + float(tier) * 0.45, 0.44, accent)
+	_emit_embers(pos + Vector3(0.0, 1.0, 0.0), bright, _scaled_count(22), 4.5, 13.5)
 
 
 func spawn_split_gate_flash(pos: Vector3, mult: int) -> void:

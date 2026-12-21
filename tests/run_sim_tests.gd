@@ -20,6 +20,7 @@ extends SceneTree
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
@@ -64,6 +65,8 @@ func _init() -> void:
 	_test_tactical_bricks_multiball_turret_and_parry()
 	_test_milestone3_backline_combo_clones_flyby_and_poison()
 	_test_demolition_contracts_section6_matrix()
+	_test_high_impact_teardown_destruction_suite()
+	_test_milestone4_core_analytics_preview_records_and_tiers()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -1554,7 +1557,269 @@ func _test_demolition_contracts_section6_matrix() -> void:
 
 
 # ==============================================================================
-# 18. 50-Ball Storm Peak Performance Benchmark on Tier 3 Megaplot (96x64x128)
+# ==============================================================================
+# 18. High-Impact Teardown Destruction Suite (#259)
+# ==============================================================================
+func _test_high_impact_teardown_destruction_suite() -> void:
+	# 1. Crater progression ladder: Standard (2.5) < Charged (4.0) < Perfect (5.0) < Meteor (7.0) < Cataclysm (10.0)
+	var counts: Array[int] = []
+	for tier: int in range(5):
+		var g := VoxelGrid.new()
+		StageBuilder.build_incremental_stage(0, 0, 1, g)
+		var b_before: int = g.building_voxels_remaining
+		var rad: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
+		var pwr: float = 12.0 * BalanceConfigScript.get_crater_power_mult_for_tier(tier)
+		# Strike front stone wall of Stage 0 with strictly inward (-Z) ball velocity
+		var target_cell := Vector3i(32, 8, 45)
+		while target_cell.z < g.depth - 1 and not g.is_solid(target_cell.x, target_cell.y, target_cell.z):
+			target_cell.z -= 1
+		var hit_w: Vector3 = g.cell_to_world_center(target_cell)
+		g.apply_ball_impact(target_cell, hit_w, 4, false, VoxelTypes.Element.NONE, tier >= 3, Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.0, -28.0), rad, pwr, 0.0)
+		var broken: int = b_before - g.building_voxels_remaining
+		counts.append(broken)
+	_assert(
+		counts[0] >= 10
+		and counts[1] > counts[0]
+		and counts[2] > counts[1]
+		and counts[3] > counts[2]
+		and counts[4] > counts[3],
+		"High-Impact Destruction: crater ladder scales monotonically (Std=%d < Chg=%d < Perf=%d < Met=%d < Cat=%d)"
+		% [counts[0], counts[1], counts[2], counts[3], counts[4]]
+	)
+
+	# 2. Inward crater shift destroys more masonry than unshifted impact
+	var g_in := VoxelGrid.new()
+	var g_out := VoxelGrid.new()
+	for gg: VoxelGrid in [g_in, g_out]:
+		gg.set_plot_tier(0)
+		gg.begin_bulk_edit()
+		gg.fill_box(0, 0, 0, gg.width - 1, 0, gg.depth - 1, VoxelPalettes.MAT_BEDROCK)
+		gg.fill_box(16, 1, 20, 48, 22, 44, VoxelPalettes.MAT_STONE_MASONRY)
+		gg.end_bulk_edit()
+	var face_c := Vector3i(32, 10, 44)
+	var face_w: Vector3 = g_in.cell_to_world_center(face_c)
+	g_in.apply_ball_impact(face_c, face_w, 2, false, VoxelTypes.Element.NONE, false, Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.0, -26.0), 4.0, 18.0, 0.0)
+	g_out.apply_ball_impact(face_c, face_w, 2, false, VoxelTypes.Element.NONE, false, Vector3.ZERO, Vector3.ZERO, 4.0, 18.0, 0.0)
+	_assert(g_in.building_voxels_remaining < g_out.building_voxels_remaining,
+		"High-Impact Destruction: inward penetration shift carves deeper into wall (%d vs %d left)"
+		% [g_in.building_voxels_remaining, g_out.building_voxels_remaining])
+
+	# 3. upg_crater_radius live scaling via GameSim + SweptPhysics
+	var sim_cr := GameSim.new()
+	sim_cr.load_incremental_stage(0, 0, 1, false)
+	var b_lv0_start: int = sim_cr.grid.building_voxels_remaining
+	var wall_c := Vector3i(32, 8, 45)
+	while wall_c.z > 4 and not sim_cr.grid.is_solid(wall_c.x, wall_c.y, wall_c.z):
+		wall_c.z -= 1
+	sim_cr.grid.apply_ball_impact(wall_c, sim_cr.grid.cell_to_world_center(wall_c), 2, false, VoxelTypes.Element.NONE, false, Vector3(0, 0, 1), Vector3(0, 0, -24), BalanceConfigScript.CRATER_RADIUS_STANDARD, 10.0, 0.0)
+	var d_lv0: int = b_lv0_start - sim_cr.grid.building_voxels_remaining
+
+	sim_cr.load_incremental_stage(0, 0, 1, false)
+	sim_cr.economy.scrap = 1e12
+	sim_cr.try_buy_upgrade("upg_crater_radius", 5)
+	var bonus_r: float = BalanceConfigScript.CRATER_RADIUS_STANDARD * (sim_cr.economy.cached_crater_mult - 1.0)
+	var b_lv5_start: int = sim_cr.grid.building_voxels_remaining
+	sim_cr.grid.apply_ball_impact(wall_c, sim_cr.grid.cell_to_world_center(wall_c), 2, false, VoxelTypes.Element.NONE, false, Vector3(0, 0, 1), Vector3(0, 0, -24), BalanceConfigScript.CRATER_RADIUS_STANDARD, 10.0 * sim_cr.economy.cached_crater_mult, bonus_r)
+	var d_lv5: int = b_lv5_start - sim_cr.grid.building_voxels_remaining
+	_assert(bonus_r > 0.5 and d_lv5 > d_lv0 * 2,
+		"High-Impact Destruction: upg_crater_radius Lv5 scales crater destruction dramatically (%d -> %d voxels)" % [d_lv0, d_lv5])
+
+	# 4. Building-only structural integrity (terrain craters keep 1.00; building craters reduce it)
+	var g_int := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(0, 0, 1, g_int)
+	_assert(is_equal_approx(g_int.get_structural_integrity(), 1.0), "Building-Only Integrity starts at 1.000")
+	# Blast pure ground apron terrain well in front of the building (z=68, y=1)
+	var terrain_w: Vector3 = g_int.cell_to_world_center(Vector3i(32, 1, 68))
+	g_int.carve_crater(terrain_w, 3.0, 12.0, VoxelTypes.Element.NONE, 55)
+	_assert(is_equal_approx(g_int.get_structural_integrity(), 1.0),
+		"Building-Only Integrity ignores terrain craters (remains %.3f)" % g_int.get_structural_integrity())
+	g_int.carve_crater(g_int.cell_to_world_center(wall_c), 5.0, 22.0, VoxelTypes.Element.NONE, 56)
+	_assert(g_int.get_structural_integrity() < 0.99,
+		"Building-Only Integrity drops cleanly on masonry damage (now %.3f)" % g_int.get_structural_integrity())
+
+	# 5. Column-removal tower collapse brings down entire upper tower section
+	var g_tow := VoxelGrid.new()
+	g_tow.set_plot_tier(0)
+	g_tow.begin_bulk_edit()
+	g_tow.fill_box(0, 0, 0, g_tow.width - 1, 0, g_tow.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g_tow.fill_box(26, 1, 30, 27, 6, 31, VoxelPalettes.MAT_TIMBER_OAK) # Left pillar
+	g_tow.fill_box(36, 1, 30, 37, 6, 31, VoxelPalettes.MAT_TIMBER_OAK) # Right pillar
+	g_tow.fill_box(25, 7, 28, 38, 15, 33, VoxelPalettes.MAT_BRICK_RED) # Massive 14x9x6 upper tower (756 vox)
+	g_tow.end_bulk_edit()
+	g_tow.carve_crater(g_tow.cell_to_world_center(Vector3i(26, 3, 30)), 3.5, 18.0, VoxelTypes.Element.NONE, 71)
+	g_tow.carve_crater(g_tow.cell_to_world_center(Vector3i(36, 3, 30)), 3.5, 18.0, VoxelTypes.Element.NONE, 72)
+	var col_vox: int = 0
+	for cev: Dictionary in g_tow.step_structural_collapse(0.12):
+		if str(cev.get("type", "")) == "collapse":
+			col_vox += int(cev.get("count", 0))
+	_assert(col_vox >= 500 and not g_tow.is_solid(32, 12, 30),
+		"High-Impact Destruction: severing supporting pillars collapses entire upper tower (%d voxels dropped)" % col_vox)
+
+
+# ==============================================================================
+# 19. Milestone 4 Core: 4-Bucket Report, UpgradePreview, Records, Cinematics & Trails
+# ==============================================================================
+func _test_milestone4_core_analytics_preview_records_and_tiers() -> void:
+	# 1. 4-Bucket Scrap Attribution & Production Report
+	var econ := EconomyStateScript.new()
+	econ.add_scrap(1000.0, 1.0, "manual")
+	econ.add_scrap(2500.0, 1.0, "crew")
+	econ.add_scrap(800.0, 1.0, "elemental")
+	econ.add_contract_bonus_scrap(400.0)
+	for _s: int in range(60):
+		econ.tick(0.05)
+	var rep: Dictionary = econ.ledger.get_production_report()
+	var bd: Array = rep.get("breakdown", [])
+	var seen_buckets := {}
+	for item: Variant in bd:
+		if item is Dictionary:
+			seen_buckets[str((item as Dictionary).get("id", ""))] = float((item as Dictionary).get("rate", 0.0))
+	_assert(
+		float(rep.get("scrap_per_sec", 0.0)) > 0.0
+		and float(rep.get("best_scrap_per_sec", 0.0)) > 0.0
+		and seen_buckets.has("manual") and seen_buckets.has("crew")
+		and seen_buckets.has("elemental") and seen_buckets.has("contracts"),
+		"M4 Production Report: tracks live Scrap/s, peak & all 4 attribution buckets"
+	)
+
+	# 2. UpgradePreview purity (0 mutation) + BUY_MODE_NEXT_MILESTONE + Ascension ETA
+	econ.scrap = 5e8
+	econ.run_scrap = 5e8
+	econ.lifetime_scrap = 5e8
+	var scrap_snap: float = econ.scrap
+	var lv_snap: int = econ.get_level("crew_pitching_cannon")
+	var prev_q: Dictionary = UpgradePreviewScript.compute_upgrade_preview(econ, "crew_pitching_cannon", 10, 5000.0)
+	var next_m: Dictionary = UpgradePreviewScript.compute_next_milestone_buy(econ, "crew_pitching_cannon")
+	var asc_eta: Dictionary = UpgradePreviewScript.estimate_time_to_next_ascension(econ, 5000.0)
+	_assert(
+		is_equal_approx(econ.scrap, scrap_snap) and econ.get_level("crew_pitching_cannon") == lv_snap
+		and float(prev_q.get("total_cost", 0.0)) > 0.0
+		and int(next_m.get("target_level", 0)) == 10
+		and bool(next_m.get("triggers_visual_tier", false))
+		and int(next_m.get("new_visual_tier", 0)) == 1
+		and asc_eta.has("eta_sec"),
+		"M4 UpgradePreview: strictly read-only, detects Lv10 visual evolution & computes Ascension ETA"
+	)
+
+	var buy_next: Dictionary = econ.try_buy_next_milestone("crew_pitching_cannon")
+	_assert(bool(buy_next.get("ok", false)) and econ.get_level("crew_pitching_cannon") == 10,
+		"M4 BUY_MODE_NEXT_MILESTONE: buys Pitching Cannon cleanly to Lv10 milestone")
+
+	# 3. 6 Visual Tier Getters
+	_assert(
+		econ.get_cannon_visual_tier() == 1
+		and econ.get_bat_visual_tier() == 0
+		and econ.get_armor_visual_tier() == 0
+		and econ.get_crew_visual_tier() == 0
+		and econ.get_drone_visual_tier() == 0
+		and econ.get_orbital_visual_tier() == 0,
+		"M4 Visual Tier Getters: Cannon Lv10 -> Tier 1, unupgraded systems -> Tier 0"
+	)
+
+	# 4. Stage Personal Records, is_farm_repeat, final_core_shatter, tier_evolved, Cosmetic Trails & Offline Breakdown
+	var sim := GameSim.new()
+	sim.start_new_run()
+	sim.launch_serve()
+	sim.economy.scrap = 1e14
+	sim.economy.run_scrap = 1e14
+	sim.economy.lifetime_scrap = 1e14
+	var buy_ev_res: Dictionary = sim.try_buy_upgrade("crew_pitching_cannon", 10)
+	var buy_step_evs: Array[Dictionary] = sim.step(DT)
+	var saw_tier_ev: bool = false
+	for ev: Dictionary in buy_step_evs:
+		if str(ev.get("type", "")) == "tier_evolved" and str(ev.get("upgrade_id", "")) == "crew_pitching_cannon":
+			saw_tier_ev = true
+	_assert(bool(buy_ev_res.get("ok", false)) and saw_tier_ev,
+		"M4 Tier Evolution: crossing Lv10 boundary emits tier_evolved event")
+
+	# Clear all Stage 0 cores -> final_core_shatter, stage_new_record, neon_plasma trail unlock & stage_clear stats!
+	sim.stage_elapsed_sec = 42.5
+	for i: int in range(sim.grid.materials.size()):
+		var m: int = sim.grid.materials[i]
+		if m != 0 and VoxelPalettes._mat_kind[m] == VoxelTypes.BrickKind.CORE:
+			var slice: int = sim.grid.width * sim.grid.height
+			var cz: int = i / slice
+			var rem: int = i - cz * slice
+			var cy: int = rem / sim.grid.width
+			var cx: int = rem - cy * sim.grid.width
+			sim.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	var clr_evs: Array[Dictionary] = sim.step(DT)
+	var saw_final_core: bool = false
+	var saw_new_rec: bool = false
+	var saw_clear_summary: bool = false
+	for ev: Dictionary in clr_evs:
+		var et: String = str(ev.get("type", ""))
+		if et == "final_core_shatter":
+			saw_final_core = true
+		elif et == "stage_new_record":
+			saw_new_rec = true
+		elif et == "stage_clear" and ev.has("clear_sec") and ev.has("voxels_destroyed"):
+			saw_clear_summary = true
+	_assert(
+		saw_final_core and saw_new_rec and saw_clear_summary
+		and sim.economy.stage_records.has("0")
+		and sim.economy.is_trail_unlocked("neon_plasma")
+		and sim.economy.set_cosmetic_trail("neon_plasma"),
+		"M4 Stage Clear: emits final_core_shatter + stage_new_record + summary & unlocks neon_plasma trail"
+	)
+
+	# Reloading Stage 0 after clear flags is_farm_repeat = true
+	sim.load_incremental_stage(0, 0, 1, false)
+	_assert(sim.is_farm_repeat, "M4 Farm Repeat: replaying cleared Stage 0 sets is_farm_repeat=true")
+
+	# Offline earnings breakdown + P0-3 Live Idle Crew Parity
+	var off_bd: Dictionary = sim.build_offline_earnings_breakdown(7200.0, 3600.0, 100000.0)
+	var sum_parts: float = float(off_bd.get("crew_scrap", 0.0)) + float(off_bd.get("cannon_scrap", 0.0)) + float(off_bd.get("drone_scrap", 0.0))
+	_assert(absf(sum_parts - 100000.0) < 2.0 and is_equal_approx(float(off_bd.get("capped_sec", 0.0)), 3600.0),
+		"M4 Offline Breakdown: splits total offline Scrap accurately across Crew/Cannons/Drones")
+
+	# P0-4 Dead Upgrades Live Verification: upg_recycle_speed, syn_twin_cannons, syn_avalanche_bonus & Idle Crew 1Hz
+	var sim_p0 := GameSim.new()
+	sim_p0.start_new_run()
+	sim_p0.economy.scrap = 1e14
+	sim_p0.economy.run_scrap = 1e14
+	sim_p0.economy.lifetime_scrap = 1e14
+	sim_p0.economy.add_core_shards(100)
+	sim_p0.try_buy_upgrade("crew_rookie_batter", 2)
+	sim_p0.try_buy_upgrade("crew_pitching_cannon", 2)
+
+	var rcy_d0: float = sim_p0.get_ball_recycle_delay()
+	sim_p0.try_buy_upgrade("upg_recycle_speed", 3)
+	var rcy_d3: float = sim_p0.get_ball_recycle_delay()
+	_assert(rcy_d3 < rcy_d0 * 0.65 and sim_p0.economy.get_recycle_speed_mult() > 1.5,
+		"P0-4 upg_recycle_speed measurably cuts ball recycle delay (%.3fs -> %.3fs)" % [rcy_d0, rcy_d3])
+
+	var cad_0: float = sim_p0.workers.get_cannon_cadence(sim_p0.economy, 1.0)
+	sim_p0.try_buy_upgrade("syn_twin_cannons", 2)
+	var cad_2: float = sim_p0.workers.get_cannon_cadence(sim_p0.economy, 1.0)
+	_assert(cad_2 < cad_0 * 0.65 and sim_p0.economy.get_twin_cannons_mult() > 1.8,
+		"P0-4 syn_twin_cannons measurably accelerates Pitching Cannon cadence (%.3fs -> %.3fs)" % [cad_0, cad_2])
+
+	var av_m0: float = sim_p0.get_collapse_scrap_mult()
+	sim_p0.try_buy_upgrade("syn_avalanche_bonus", 2)
+	var av_m2: float = sim_p0.get_collapse_scrap_mult()
+	_assert(is_equal_approx(av_m0, 2.0) and is_equal_approx(av_m2, 4.5),
+		"P0-4 syn_avalanche_bonus measurably scales collapse Scrap mult (%.2fx -> %.2fx)" % [av_m0, av_m2])
+
+	# Verify 1Hz live idle crew Scrap ticks under "crew" matching get_idle_crew_scrap_per_sec()
+	sim_p0.phase = VoxelTypes.GamePhase.SERVE
+	var crew_src_before: float = float(sim_p0.economy.ledger.get_account("scrap").source_breakdown.get("crew", 0.0))
+	var exp_sps: float = sim_p0.economy.get_idle_crew_scrap_per_sec(sim_p0.material_tier)
+	for _t: int in range(125):
+		sim_p0.step(DT)
+	var crew_src_after: float = float(sim_p0.economy.ledger.get_account("scrap").source_breakdown.get("crew", 0.0))
+	var off_p0: Dictionary = sim_p0.build_offline_earnings_breakdown(60.0, 60.0, exp_sps * 60.0)
+	_assert(
+		exp_sps > 0.0
+		and (crew_src_after - crew_src_before) >= exp_sps * 0.95
+		and is_equal_approx(float(off_p0.get("idle_crew_sps", -1.0)), exp_sps),
+		"P0-3 Live Idle Crew & Offline Parity: 1s idle crew earned +%.1f under 'crew' (expected ~%.1f/s)"
+		% [crew_src_after - crew_src_before, exp_sps]
+	)
+
+
+# ==============================================================================
+# 20. 50-Ball Storm Peak Performance Benchmark on Tier 3 Megaplot (96x64x128)
 # ==============================================================================
 func _test_50_ball_storm_tier3_peak_benchmark() -> void:
 	print("--- 50-Ball Storm Tier 3 Megaplot (96x64x128, 192 Chunks) Peak Benchmark ---")

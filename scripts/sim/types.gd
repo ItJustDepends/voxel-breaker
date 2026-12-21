@@ -465,6 +465,7 @@ class BallState extends RefCounted:
 	var last_hit_source: String = "none" # "player", "crew", "clone", "none"
 	var missed_by_player: bool = false
 	var flyby_cooldown: float = 0.0
+	var impact_tier: int = 0 # 0=Standard, 1=Charged, 2=Perfect, 3=Meteor, 4=Cataclysm
 
 
 class GoldenPinataState extends RefCounted:

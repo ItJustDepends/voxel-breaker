@@ -7,6 +7,7 @@ extends Node
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
+const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 
 const ARENA_SCENE_PATH := "res://scenes/arena.tscn"
@@ -25,6 +26,7 @@ var sim: GameSim
 var arena: ArenaController
 var hud: HudController
 var shop_drawer: ShopDrawerScript
+var foreman_report: ForemanReportScript
 var settings_menu: SettingsMenu
 
 var _paused: bool = false
@@ -37,6 +39,7 @@ var _autosave_timer: float = 0.0
 var _has_loaded_save: bool = false
 var _pending_offline_sec: float = 0.0
 var _pending_offline_scrap: float = 0.0
+var _pending_offline_breakdown: Dictionary = {}
 
 var _aim_yaw: float = 0.0
 var _aim_pitch: float = 0.08
@@ -90,8 +93,11 @@ func _ready() -> void:
 	if not _is_headless:
 		var load_res: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge())
 		_has_loaded_save = bool(load_res.get("loaded", false))
+		_apply_loaded_m4_settings(load_res.get("settings", {}))
 		_pending_offline_sec = float(load_res.get("offline_seconds", 0.0))
 		_pending_offline_scrap = float(load_res.get("offline_scrap", 0.0))
+		if _pending_offline_scrap > 0.0 and sim.has_method("build_offline_earnings_breakdown"):
+			_pending_offline_breakdown = sim.call("build_offline_earnings_breakdown", _pending_offline_sec, _pending_offline_sec, _pending_offline_scrap)
 
 	arena = get_node_or_null("Arena") as ArenaController
 	if arena == null:
@@ -125,7 +131,14 @@ func _ready() -> void:
 			settings_menu.name = "SettingsMenu"
 			add_child(settings_menu)
 
+	foreman_report = get_node_or_null("ForemanReport") as ForemanReportScript
+	if foreman_report == null:
+		foreman_report = ForemanReportScript.new()
+		foreman_report.name = "ForemanReport"
+		add_child(foreman_report)
+
 	_connect_signals()
+	_apply_m4_economy_settings()
 
 	# Apply current graphics, tempo & camera look settings & warm up shaders before first gameplay frame
 	var settings_node := _get_settings_manager()
@@ -178,6 +191,7 @@ func _connect_signals() -> void:
 		hud.settings_requested.connect(_on_toggle_pause)
 		hud.guide_requested.connect(_open_guide)
 		hud.shop_requested.connect(_toggle_shop)
+		hud.foreman_report_requested.connect(_toggle_foreman_report)
 		hud.contract_accept_requested.connect(_on_contract_accept)
 		hud.contract_skip_requested.connect(_on_contract_skip)
 
@@ -187,13 +201,23 @@ func _connect_signals() -> void:
 		shop_drawer.farm_tier_toggled.connect(_on_farm_tier_toggled)
 		shop_drawer.closed.connect(_on_shop_closed)
 
+	if foreman_report != null:
+		foreman_report.closed.connect(_on_foreman_closed)
+
 	if settings_menu != null:
 		settings_menu.resume_requested.connect(_on_resume_requested)
 		settings_menu.restart_requested.connect(_on_restart_requested)
 		settings_menu.quit_requested.connect(_on_quit_requested)
 		settings_menu.hide_contract_offers_toggled.connect(_on_hide_contract_offers_toggled)
+		settings_menu.damage_density_changed.connect(_on_damage_density_changed)
+		settings_menu.camera_shake_changed.connect(_on_camera_shake_changed)
+		settings_menu.colorblind_toggled.connect(_on_colorblind_toggled)
+		settings_menu.cinematics_toggled.connect(_on_cinematics_toggled)
+		settings_menu.cosmetic_trail_selected.connect(_on_cosmetic_trail_selected)
+		settings_menu.save_export_requested.connect(_on_save_export_requested)
+		settings_menu.save_import_confirmed.connect(_on_save_import_confirmed)
 		if sim != null and "economy" in sim and sim.get("economy") != null:
-			settings_menu.set_hide_contract_offers(bool(sim.get("economy").get("hide_contract_offers")))
+			settings_menu.sync_m4_economy(sim.get("economy"))
 
 	var settings_node := _get_settings_manager()
 	if settings_node != null and settings_node.has_signal("settings_changed"):
@@ -209,15 +233,19 @@ func _connect_signals() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if (_paused or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
-		if _is_shop_open():
+	if (_paused or _is_foreman_open() or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
+		if _is_foreman_open():
+			foreman_report.close_report()
+		elif _is_shop_open():
 			shop_drawer.close_drawer()
 		else:
 			_set_paused(false)
 		get_viewport().set_input_as_handled()
 		return
 	if _is_action_just_pressed_event(event, "pause"):
-		if _is_shop_open():
+		if _is_foreman_open():
+			foreman_report.close_report()
+		elif _is_shop_open():
 			shop_drawer.close_drawer()
 		else:
 			_on_toggle_pause()
@@ -234,8 +262,8 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
-	# Pointer-lock mouse look during active play when Shop Drawer is closed
-	if event is InputEventMouseMotion and not _is_shop_open():
+	# Pointer-lock mouse look during active play when Shop Drawer & Foreman Report are closed
+	if event is InputEventMouseMotion and not _is_shop_open() and not _is_foreman_open():
 		if _is_live_play_phase(sim.phase):
 			var mm := event as InputEventMouseMotion
 			_aim_yaw = clampf(_aim_yaw - mm.relative.x * _look_sensitivity, -AIM_YAW_MAX_RAD, AIM_YAW_MAX_RAD)
@@ -253,12 +281,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if _is_action_just_pressed_event(event, "restart"):
-		if sim.phase != VoxelTypes.GamePhase.TITLE and not _is_shop_open():
+		if sim.phase != VoxelTypes.GamePhase.TITLE and not _is_shop_open() and not _is_foreman_open():
 			_on_restart_requested()
 			get_viewport().set_input_as_handled()
 			return
 
-	# Live A/B/C Tempo hotkeys (F1-F3), non-pausing Contract hotkeys (C/V/X), Poison [4], Echo Clone [Q/F]
+	# Live A/B/C Tempo hotkeys (F1-F3), Foreman Report (F4), Contract hotkeys (C/V/X), Poison [4], Echo Clone [Q/F]
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -274,10 +302,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				_switch_tempo_live(VoxelTypes.TempoPreset.DELIBERATE)
 				get_viewport().set_input_as_handled()
 				return
+			elif ke.keycode == KEY_F4:
+				if sim.phase != VoxelTypes.GamePhase.TITLE:
+					_toggle_foreman_report()
+					get_viewport().set_input_as_handled()
+					return
 			elif _is_live_play_phase(sim.phase) and _handle_contract_key(ke.keycode):
 				get_viewport().set_input_as_handled()
 				return
-			elif _is_live_play_phase(sim.phase) and not _is_shop_open():
+			elif _is_live_play_phase(sim.phase) and not _is_shop_open() and not _is_foreman_open():
 				if ke.keycode == KEY_Q or ke.keycode == KEY_F:
 					_request_echo_clone()
 					get_viewport().set_input_as_handled()
@@ -295,16 +328,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton:
 		var jb := event as InputEventJoypadButton
 		if jb.pressed and _is_live_play_phase(sim.phase):
-			if not _is_shop_open() and _handle_contract_joypad(jb.button_index):
+			if not _is_shop_open() and not _is_foreman_open() and _handle_contract_joypad(jb.button_index):
 				get_viewport().set_input_as_handled()
 				return
-			if not _is_shop_open() and jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
+			if not _is_shop_open() and not _is_foreman_open() and jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
 				_request_echo_clone()
 				get_viewport().set_input_as_handled()
 				return
 
-	# While Shop Drawer is open, clicks go to Shop UI while 3D arena keeps running live!
-	if _is_shop_open():
+	# While Shop Drawer or Foreman Report is open, clicks go to UI while 3D arena keeps running live!
+	if _is_shop_open() or _is_foreman_open():
 		return
 
 	if _is_live_play_phase(sim.phase) and _is_action_just_pressed_event(event, "deploy_echo_clone"):
@@ -318,13 +351,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 
-	# Jump & Dash are responsive immediately during live play
+	# Jump & Dash are responsive immediately during live play (and skip active dramatic cinematics)
 	if _is_live_play_phase(sim.phase):
 		if _is_action_just_pressed_event(event, "jump"):
+			_try_skip_cinematic()
 			sim.request_jump()
 			get_viewport().set_input_as_handled()
 			return
 		if _is_action_just_pressed_event(event, "dash"):
+			_try_skip_cinematic()
 			sim.request_dash()
 			get_viewport().set_input_as_handled()
 			return
@@ -339,6 +374,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		VoxelTypes.GamePhase.PLAYING:
 			if _is_action_just_pressed_event(event, "swing"):
+				_try_skip_cinematic()
 				if sim.has_method("set_charge_held"):
 					_charge_held = true
 					_last_charge_tier = 0
@@ -408,6 +444,7 @@ func start_new_run() -> void:
 	if sim == null:
 		return
 	_close_shop_silent()
+	_close_foreman_silent()
 	_cancel_charge_input()
 	sim.high_score = maxi(sim.high_score, _steam_load_high_score())
 	sim.start_new_run()
@@ -491,7 +528,7 @@ func _poll_movement_look_and_bunt(delta: float) -> void:
 		or sim.phase == VoxelTypes.GamePhase.EXPANDING
 	)
 	var is_serve: bool = (sim.phase == VoxelTypes.GamePhase.SERVE)
-	if (not is_playing and not is_serve) or _is_shop_open():
+	if (not is_playing and not is_serve) or _is_shop_open() or _is_foreman_open():
 		sim.set_move_input(Vector2.ZERO)
 		if sim.bunt_held:
 			sim.set_bunt(false)
@@ -583,6 +620,7 @@ func _update_mouse_capture() -> void:
 	var should_capture: bool = (
 		not _paused
 		and not _is_shop_open()
+		and not _is_foreman_open()
 		and _is_live_play_phase(sim.phase)
 	)
 	if should_capture != _mouse_captured:
@@ -616,7 +654,7 @@ func _on_shop_closed() -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.set_shop_open_state(false)
-		hud.set_focus_blocked(_paused)
+		hud.set_focus_blocked(_paused or _is_foreman_open())
 	if arena != null and arena.has_method("set_shop_open"):
 		arena.call("set_shop_open", false)
 
@@ -628,6 +666,21 @@ func _close_shop_silent() -> void:
 
 func _is_shop_open() -> bool:
 	return shop_drawer != null and shop_drawer.is_open()
+
+
+func _is_foreman_open() -> bool:
+	return foreman_report != null and foreman_report.is_open()
+
+
+func _close_foreman_silent() -> void:
+	if foreman_report != null and foreman_report.is_open():
+		foreman_report.close_report()
+
+
+func _on_foreman_closed() -> void:
+	_update_mouse_capture()
+	if hud != null:
+		hud.set_focus_blocked(_paused or _is_foreman_open())
 
 
 func _refresh_shop_drawer() -> void:
@@ -776,7 +829,8 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 				_steam_blast_rumble(0.85)
 
 			"collapse":
-				if int(ev.get("count", ev.get("voxel_count", 0))) >= 12:
+				var col_cnt: int = int(ev.get("count", ev.get("voxel_count", 0)))
+				if col_cnt >= 12:
 					_steam_unlock("ACH_TOWER_COLLAPSE")
 					_steam_blast_rumble(0.95)
 
@@ -843,6 +897,12 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 			"explosion":
 				_steam_blast_rumble(0.90)
 
+			"final_core_shatter":
+				_steam_blast_rumble(0.92)
+
+			"tier_evolved":
+				_steam_rumble(0.45, 0.72, 0.16, 3)
+
 			"stage_clear":
 				var cleared_idx: int = int(ev.get("stage_index", sim.stage_index))
 				if cleared_idx == 0:
@@ -882,9 +942,10 @@ func _on_play_requested() -> void:
 		if hud != null:
 			hud.update_from_sim(sim, [])
 			if _pending_offline_scrap > 0.0:
-				hud.show_offline_banner(_pending_offline_sec, _pending_offline_scrap)
+				hud.show_offline_banner(_pending_offline_sec, _pending_offline_scrap, _pending_offline_breakdown)
 				_pending_offline_scrap = 0.0
 				_pending_offline_sec = 0.0
+				_pending_offline_breakdown.clear()
 		_refresh_shop_drawer()
 		_save_incremental_state()
 	else:
@@ -924,6 +985,8 @@ func _on_quit_requested() -> void:
 func _set_paused(paused: bool) -> void:
 	if paused and _is_shop_open():
 		shop_drawer.close_drawer()
+	if paused and _is_foreman_open():
+		foreman_report.close_report()
 	_paused = paused
 	_pause_synced = false
 	if _paused:
@@ -931,7 +994,7 @@ func _set_paused(paused: bool) -> void:
 	_update_mouse_capture()
 	if hud != null:
 		hud.visible = not _paused
-		hud.set_focus_blocked(_paused)
+		hud.set_focus_blocked(_paused or _is_foreman_open())
 	if settings_menu != null:
 		if _paused:
 			if sim != null and "economy" in sim and sim.get("economy") != null:
@@ -1027,6 +1090,143 @@ func _request_select_element(elem_id: int) -> void:
 		return
 	if sim.has_method("request_select_element"):
 		sim.call("request_select_element", elem_id)
+
+
+func _toggle_foreman_report() -> void:
+	if foreman_report == null or sim == null:
+		return
+	if foreman_report.is_open():
+		foreman_report.close_report()
+	else:
+		_cancel_charge_input()
+		foreman_report.open_report(sim.economy)
+		_update_mouse_capture()
+		if hud != null:
+			hud.set_focus_blocked(true)
+
+
+func _try_skip_cinematic() -> void:
+	if arena != null and arena.has_method("skip_active_cinematic"):
+		arena.call("skip_active_cinematic")
+
+
+func _apply_loaded_m4_settings(cfg_v: Variant) -> void:
+	if sim == null or sim.economy == null or not (cfg_v is Dictionary):
+		return
+	var cfg: Dictionary = cfg_v as Dictionary
+	if cfg.is_empty():
+		return
+	if cfg.has("damage_number_density"):
+		sim.economy.damage_number_density = clampi(int(cfg["damage_number_density"]), 0, 2)
+	if cfg.has("camera_shake_scale"):
+		sim.economy.camera_shake_scale = clampf(float(cfg["camera_shake_scale"]), 0.0, 1.0)
+	if cfg.has("colorblind_mode"):
+		sim.economy.colorblind_mode = bool(cfg["colorblind_mode"])
+	if cfg.has("cinematics_enabled"):
+		sim.economy.cinematics_enabled = bool(cfg["cinematics_enabled"])
+
+
+func _apply_m4_economy_settings() -> void:
+	if sim == null or not ("economy" in sim) or sim.get("economy") == null:
+		return
+	var econ := sim.economy
+	if hud != null:
+		hud.set_popup_density(econ.damage_number_density)
+		hud.set_colorblind_mode(econ.colorblind_mode)
+	if arena != null:
+		if arena.has_method("set_camera_shake_scale"):
+			arena.call("set_camera_shake_scale", econ.camera_shake_scale)
+		if arena.has_method("set_cinematics_enabled"):
+			arena.call("set_cinematics_enabled", econ.cinematics_enabled)
+		if arena.has_method("set_colorblind_mode"):
+			arena.call("set_colorblind_mode", econ.colorblind_mode)
+		if arena.has_method("set_cosmetic_trail"):
+			arena.call("set_cosmetic_trail", econ.cosmetic_trail_id)
+	if settings_menu != null:
+		settings_menu.sync_m4_economy(econ)
+
+
+func _on_damage_density_changed(density: int) -> void:
+	if sim == null or sim.economy == null:
+		return
+	sim.economy.damage_number_density = clampi(density, 0, 2)
+	if hud != null:
+		hud.set_popup_density(sim.economy.damage_number_density)
+	_save_incremental_state()
+
+
+func _on_camera_shake_changed(scale: float) -> void:
+	if sim == null or sim.economy == null:
+		return
+	sim.economy.camera_shake_scale = clampf(scale, 0.0, 1.0)
+	if arena != null and arena.has_method("set_camera_shake_scale"):
+		arena.call("set_camera_shake_scale", sim.economy.camera_shake_scale)
+	_save_incremental_state()
+
+
+func _on_colorblind_toggled(enabled: bool) -> void:
+	if sim == null or sim.economy == null:
+		return
+	sim.economy.colorblind_mode = enabled
+	if hud != null:
+		hud.set_colorblind_mode(enabled)
+	if arena != null and arena.has_method("set_colorblind_mode"):
+		arena.call("set_colorblind_mode", enabled)
+	_save_incremental_state()
+
+
+func _on_cinematics_toggled(enabled: bool) -> void:
+	if sim == null or sim.economy == null:
+		return
+	sim.economy.cinematics_enabled = enabled
+	if arena != null and arena.has_method("set_cinematics_enabled"):
+		arena.call("set_cinematics_enabled", enabled)
+	_save_incremental_state()
+
+
+func _on_cosmetic_trail_selected(trail_id: String) -> void:
+	if sim == null or sim.economy == null:
+		return
+	if sim.economy.set_cosmetic_trail(trail_id):
+		if arena != null and arena.has_method("set_cosmetic_trail"):
+			arena.call("set_cosmetic_trail", trail_id)
+		if settings_menu != null:
+			settings_menu.sync_m4_economy(sim.economy)
+		_save_incremental_state()
+
+
+func _on_save_export_requested() -> void:
+	if sim == null or settings_menu == null:
+		return
+	var encoded: String = SaveManagerScript.export_from_sim(sim)
+	if encoded.is_empty():
+		settings_menu.set_import_status(false, "Export failed: unable to encode save state.")
+		return
+	if not _is_headless:
+		DisplayServer.clipboard_set(encoded)
+	settings_menu.set_export_result(encoded)
+
+
+func _on_save_import_confirmed(encoded: String) -> void:
+	if sim == null or settings_menu == null:
+		return
+	var res: Dictionary = SaveManagerScript.import_save_string(encoded, _get_steam_bridge())
+	if not bool(res.get("ok", false)):
+		settings_menu.set_import_status(false, "Import rejected (%s). Existing save preserved." % str(res.get("reason", "error")))
+		return
+	var lres: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge())
+	_apply_loaded_m4_settings(lres.get("settings", {}))
+	if sim.has_method("sync_after_load"):
+		sim.call("sync_after_load")
+	_apply_m4_economy_settings()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+	settings_menu.sync_m4_economy(sim.economy)
+	settings_menu.set_import_status(true, "Import complete! Previous save backed up to .bak1.")
 
 
 func _on_settings_changed(cfg: Dictionary) -> void:

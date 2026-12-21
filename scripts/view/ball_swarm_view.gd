@@ -65,14 +65,33 @@ var _called_shot_mat: StandardMaterial3D
 var _called_shot_spire_mat: StandardMaterial3D
 var _called_shot_mode_cache: int = -1
 var _trail_time: float = 0.0
+var _cosmetic_trail_id: String = "default"
+var _colorblind_mode: bool = false
+var _cb_marker_mm: MultiMesh
+var _cb_marker_inst: MultiMeshInstance3D
 
 
 func setup(parent_arena: Node3D) -> void:
 	_build_multiball_and_trail(parent_arena)
+	_build_colorblind_markers(parent_arena)
 	_build_return_telegraphs(parent_arena)
 	_build_core_beacons(parent_arena)
 	_build_called_shot_beacon(parent_arena)
 	_build_orbs_and_hazards(parent_arena)
+
+
+func set_cosmetic_trail(trail_id: String) -> void:
+	match trail_id:
+		"neon_plasma", "gold_bullion", "prismatic", "void_starlight":
+			_cosmetic_trail_id = trail_id
+		_:
+			_cosmetic_trail_id = "default"
+
+
+func set_colorblind_mode(enabled: bool) -> void:
+	_colorblind_mode = enabled
+	if not _colorblind_mode and _cb_marker_mm != null:
+		_cb_marker_mm.visible_instance_count = 0
 
 
 func reset() -> void:
@@ -100,6 +119,8 @@ func reset() -> void:
 	_core_pillar_mm.visible_instance_count = 0
 	if _called_shot_root != null:
 		_called_shot_root.visible = false
+	if _cb_marker_mm != null:
+		_cb_marker_mm.visible_instance_count = 0
 
 
 func bump_squash(ball_id: int, amount: float) -> void:
@@ -127,6 +148,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 	var core_write: int = 0
 	var shadow_write: int = 0
 	var trail_write: int = 0
+	var cb_write: int = 0
 	var primary_light_set: bool = false
 
 	for b_idx: int in range(n_balls):
@@ -161,20 +183,23 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 
 		var is_poison_ball: bool = (b.element == ELEM_POISON and not b.meteor)
 		var xform := Transform3D(ball_basis, vis_pos)
-		var core_xform: Transform3D = xform
-		if not is_poison_ball:
-			var kind := Models.kind_for(b)
-			_shell_batches[kind].set_instance_transform(_shell_counts[kind], xform)
-			_shell_counts[kind] += 1
-		else:
-			# Poison skips purple Kind.ECHO armor and scales core/outline to full silhouette.
-			core_xform = Transform3D(ball_basis * 1.24, vis_pos)
-		_ball_core_mm.set_instance_transform(core_write, core_xform)
+		var kind := Models.kind_for(b)
+		_shell_batches[kind].set_instance_transform(_shell_counts[kind], xform)
+		_shell_counts[kind] += 1
+		_ball_core_mm.set_instance_transform(core_write, xform)
 		_ball_core_mm.set_instance_color(core_write, b_col)
 		_ball_core_mm.set_instance_custom_data(core_write, Color(emit_pow, 0.0, 0.0, 0.0))
-		_ball_outline_mm.set_instance_transform(core_write, core_xform)
+		_ball_outline_mm.set_instance_transform(core_write, xform)
 		_ball_outline_mm.set_instance_color(core_write, COL_OUTLINE_POISON if is_poison_ball else COL_OUTLINE_DEFAULT)
 		core_write += 1
+
+		if _colorblind_mode and b.element > 0 and cb_write < MAX_BALLS:
+			var cb_rot: float = float(b.element) * (PI * 0.25) + _trail_time * (1.8 if b.element == ELEM_POISON else 0.0)
+			var cb_sc := Vector3(1.15 if b.element == VoxelTypes.Element.FIRE else 0.92, 0.92 if b.element != VoxelTypes.Element.LIGHTNING else 1.45, 0.92)
+			var cb_basis: Basis = Basis(Vector3.UP, cb_rot) * Basis(Vector3.RIGHT, PI * 0.5 if b.element == VoxelTypes.Element.FROST else 0.0) * Basis.from_scale(cb_sc)
+			_cb_marker_mm.set_instance_transform(cb_write, Transform3D(cb_basis, vis_pos + Vector3(0.0, VoxelTypes.BALL_RADIUS + 0.34, 0.0)))
+			_cb_marker_mm.set_instance_color(cb_write, _colorblind_accent(b.element))
+			cb_write += 1
 
 		if not primary_light_set and (b.reserved_for_player or b_idx == 0):
 			primary_light_set = true
@@ -217,6 +242,11 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 					t_pos += Vector3(bub * 0.055 * age_f, age_f * 0.24 + absf(bub) * 0.05, 0.0)
 					sc *= (0.86 + 0.30 * absf(bub))
 					t_col = Color(lerpf(0.12, 0.36, f), lerpf(0.72, 1.0, f), lerpf(0.16, 0.42, f), f * 0.56)
+				elif _cosmetic_trail_id != "default":
+					var c_res: Array = _apply_cosmetic_trail(t_pos, sc, f, b_idx, k)
+					t_pos = c_res[0]
+					sc = float(c_res[1])
+					t_col = c_res[2]
 				_trail_mm.set_instance_transform(trail_write, Transform3D(Basis.IDENTITY * sc, t_pos))
 				_trail_mm.set_instance_color(trail_write, t_col)
 				trail_write += 1
@@ -231,6 +261,8 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 	_ball_outline_mm.visible_instance_count = core_write
 	_ball_shadow_mm.visible_instance_count = shadow_write
 	_trail_mm.visible_instance_count = trail_write
+	if _cb_marker_mm != null:
+		_cb_marker_mm.visible_instance_count = cb_write if _colorblind_mode else 0
 
 
 func update_return_telegraphs(sim: GameSim, time_elapsed: float) -> void:
@@ -499,6 +531,71 @@ void fragment() {
 	_trail_heads.fill(0)
 	_trail_active_balls.resize(MAX_BALLS)
 	_trail_active_balls.fill(0)
+
+
+func _build_colorblind_markers(parent_arena: Node3D) -> void:
+	var marker_torus := TorusMesh.new()
+	marker_torus.inner_radius = 0.14
+	marker_torus.outer_radius = 0.24
+	marker_torus.rings = 4
+	marker_torus.ring_segments = 4
+	var cb_mat := StandardMaterial3D.new()
+	cb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cb_mat.vertex_color_use_as_albedo = true
+	cb_mat.albedo_color = Color.WHITE
+	marker_torus.material = cb_mat
+
+	_cb_marker_mm = MultiMesh.new()
+	_cb_marker_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_cb_marker_mm.use_colors = true
+	_cb_marker_mm.mesh = marker_torus
+	_cb_marker_mm.instance_count = MAX_BALLS
+	_cb_marker_mm.visible_instance_count = 0
+
+	_cb_marker_inst = MultiMeshInstance3D.new()
+	_cb_marker_inst.name = "ColorblindMarkerMM"
+	_cb_marker_inst.multimesh = _cb_marker_mm
+	_cb_marker_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_cb_marker_inst.custom_aabb = AABB(Vector3(-28.0, -2.0, -68.0), Vector3(56.0, 38.0, 86.0))
+	parent_arena.add_child(_cb_marker_inst)
+
+
+func _apply_cosmetic_trail(t_pos: Vector3, sc: float, f: float, b_idx: int, k: int) -> Array:
+	var phase: float = _trail_time * 9.0 + float(b_idx) * 1.7 + float(k) * 0.65
+	match _cosmetic_trail_id:
+		"neon_plasma":
+			var c: Color = Color(0.18, 0.96, 1.0).lerp(Color(1.0, 0.20, 0.92), 1.0 - f)
+			return [t_pos, sc * (1.0 + 0.14 * sin(phase)), Color(c.r, c.g, c.b, f * 0.58)]
+		"gold_bullion":
+			var glint: float = 0.5 + 0.5 * sin(phase * 1.6)
+			var c: Color = Color(1.0, 0.80, 0.16).lerp(Color(1.0, 0.98, 0.62), glint)
+			return [t_pos + Vector3(0.0, (1.0 - f) * 0.08, 0.0), sc * (0.94 + 0.24 * glint), Color(c.r, c.g, c.b, f * 0.60)]
+		"prismatic":
+			var hue: float = fposmod(_trail_time * 0.65 + float(k) * 0.085 + float(b_idx) * 0.07, 1.0)
+			var c: Color = Color.from_hsv(hue, 0.88, 1.0)
+			return [t_pos, sc * 1.08, Color(c.r, c.g, c.b, f * 0.58)]
+		"void_starlight":
+			var tw: float = 0.5 + 0.5 * sin(phase * 2.1)
+			var c: Color = Color(0.32, 0.12, 0.72).lerp(Color(0.86, 0.92, 1.0), tw * f)
+			var drift := Vector3(cos(phase) * 0.05 * (1.0 - f), sin(phase) * 0.05 * (1.0 - f), 0.0)
+			return [t_pos + drift, sc * (0.82 + 0.36 * tw), Color(c.r, c.g, c.b, f * 0.60)]
+		_:
+			return [t_pos, sc, Color(0.32, 0.96, 1.0, f * 0.48)]
+
+
+static func _colorblind_accent(elem: int) -> Color:
+	# Okabe-Ito high-contrast palette for distinct element identification
+	match elem:
+		VoxelTypes.Element.FIRE:
+			return Color(0.90, 0.62, 0.00) # Orange
+		VoxelTypes.Element.FROST:
+			return Color(0.35, 0.70, 0.90) # Sky Blue
+		VoxelTypes.Element.LIGHTNING:
+			return Color(0.95, 0.90, 0.25) # Yellow
+		ELEM_POISON:
+			return Color(0.80, 0.47, 0.65) # Reddish-Purple high-contrast marker
+		_:
+			return Color(1.0, 1.0, 1.0)
 
 
 func _build_return_telegraphs(parent_arena: Node3D) -> void:

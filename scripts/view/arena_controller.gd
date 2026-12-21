@@ -6,6 +6,7 @@ extends Node3D
 ## rendering to BallSwarmView while coordinating VoxelChunkView, FallingBodyPool, VoxelRubbleSim,
 ## PlayerRig, WorkerRigPool, DebrisVfx, AudioManager, biome lighting, and scenic voxel skirt.
 
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const DioramaKitScript := preload("res://scripts/levels/diorama_kit.gd")
 const VoxelChunkViewScript := preload("res://scripts/view/voxel_chunk_view.gd")
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
@@ -13,6 +14,8 @@ const FallingBodyPoolScript := preload("res://scripts/view/falling_voxel_body.gd
 const WorkerRigPoolScript := preload("res://scripts/view/worker_rig_pool.gd")
 const ArenaCameraScript := preload("res://scripts/view/arena_camera.gd")
 const BallSwarmViewScript := preload("res://scripts/view/ball_swarm_view.gd")
+const DestructionCinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
+const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
 
 const BIOME_PRESETS: Dictionary = {
 	VoxelTypes.BiomeId.GOLDEN_VIADUCT: [
@@ -65,6 +68,7 @@ var _time_elapsed: float = 0.0
 
 var _cam_ctrl: ArenaCameraScript = null
 var _ball_swarm: BallSwarmViewScript = null
+var _cinematics: DestructionCinematicsScript = null
 var _chunk_view: VoxelChunkViewScript = null
 var _rubble_sim: VoxelRubbleSimScript = null
 var _falling_pool: FallingBodyPoolScript = null
@@ -73,10 +77,16 @@ var _worker_pool: WorkerRigPoolScript = null
 var _scenic_root: Node3D = null
 var _scenic_skirt_node: Node3D = null
 var _fallback_apron: MeshInstance3D = null
+var _tier_cache: PackedInt32Array = PackedInt32Array([-1, -1, -1, -1, -1])
 
 
 func _ready() -> void:
 	_ensure_built()
+
+
+func _exit_tree() -> void:
+	if _cinematics != null:
+		_cinematics.reset()
 
 
 func _ensure_built() -> void:
@@ -92,6 +102,7 @@ func _ensure_built() -> void:
 	_cam_ctrl.setup(_camera)
 	_ball_swarm = BallSwarmViewScript.new()
 	_ball_swarm.setup(self)
+	_cinematics = DestructionCinematicsScript.new()
 
 
 func _resolve_nodes() -> void:
@@ -208,6 +219,35 @@ func set_shop_open(open: bool) -> void:
 	_ensure_built()
 	if _cam_ctrl != null:
 		_cam_ctrl.set_shop_open(open)
+
+
+func set_camera_shake_scale(scale_val: float) -> void:
+	_ensure_built()
+	if _cam_ctrl != null:
+		_cam_ctrl.set_camera_shake_scale(scale_val)
+
+
+func set_cinematics_enabled(enabled: bool) -> void:
+	_ensure_built()
+	if _cinematics != null:
+		_cinematics.set_cinematics_enabled(enabled)
+
+
+func set_cosmetic_trail(trail_id: String) -> void:
+	_ensure_built()
+	if _ball_swarm != null:
+		_ball_swarm.set_cosmetic_trail(trail_id)
+
+
+func set_colorblind_mode(enabled: bool) -> void:
+	_ensure_built()
+	if _ball_swarm != null:
+		_ball_swarm.set_colorblind_mode(enabled)
+
+
+func skip_active_cinematic() -> void:
+	if _cinematics != null:
+		_cinematics.skip_active_cinematic()
 
 
 func _apply_shadow_distance_for_tier() -> void:
@@ -352,6 +392,10 @@ func setup_from_sim(sim: GameSim) -> void:
 
 	_cam_ctrl.reset_for_sim(sim)
 	_ball_swarm.reset()
+	if _cinematics != null:
+		_cinematics.reset()
+	_tier_cache.fill(-1)
+	_sync_tiers(sim, false)
 
 	if _player_rig != null and sim.player != null and sim.player.state != null:
 		_player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
@@ -374,6 +418,10 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 
 	var dt: float = clampf(render_dt, 0.0, 0.1)
 	_time_elapsed += dt
+	if _cinematics != null:
+		var real_dt: float = clampf(render_dt / maxf(0.05, Engine.time_scale), 0.0, 0.1)
+		_cinematics.tick(real_dt)
+	_sync_tiers(sim, true)
 
 	if sim.grid_rebuilt:
 		var grid_tier: int = sim.grid.plot_tier if sim.grid != null else _current_plot_tier
@@ -418,7 +466,10 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
 	_ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
-	_cam_ctrl.update(sim, _player_rig, _time_elapsed, dt)
+	var cin_pb: float = _cinematics.get_camera_pullback() if _cinematics != null else 0.0
+	var cin_yaw: float = _cinematics.get_camera_yaw_offset() if _cinematics != null else 0.0
+	var cin_pitch: float = _cinematics.get_camera_pitch_offset() if _cinematics != null else 0.0
+	_cam_ctrl.update(sim, _player_rig, _time_elapsed, dt, cin_pb, cin_yaw, cin_pitch)
 	_ball_swarm.update_balls_and_trails(sim, dt)
 	_ball_swarm.update_orbs_and_hazards(sim, _time_elapsed)
 	_ball_swarm.update_return_telegraphs(sim, _time_elapsed)
@@ -472,11 +523,43 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 		_debris_vfx.set_quality_tier(shadow_q)
 	if _rubble_sim != null:
 		_rubble_sim.set_quality_cap(768 if shadow_q == 0 else (1536 if shadow_q == 1 else 2560))
+	if cfg.has("camera_shake_scale"):
+		set_camera_shake_scale(float(cfg["camera_shake_scale"]))
+	if cfg.has("cinematics_enabled"):
+		set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
+	if cfg.has("cosmetic_trail_id"):
+		set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))
+	if cfg.has("colorblind_mode"):
+		set_colorblind_mode(bool(cfg["colorblind_mode"]))
+
+
+func _sync_tiers(sim: GameSim, announce: bool) -> void:
+	if sim == null or sim.economy == null:
+		return
+	var e := sim.economy
+	var res: Dictionary = UpgradeTierVisualsScript.evaluate_tier_changes(
+		e.get_level("upg_ball_dmg") + e.get_level("upg_charge_swing") + e.get_level("upg_crater_radius"),
+		e.get_level("crew_pitching_cannon"), e.get_level("crew_magnet_drone"),
+		e.get_level("crew_rookie_batter") + e.get_level("crew_pro_slugger"),
+		e.get_level("crew_orbital_beam"), _tier_cache
+	)
+	if bool(res["bat_changed"]) and _player_rig != null:
+		_player_rig.set_visual_tier(_tier_cache[0])
+		if announce and bool(res["bat_evolved"]):
+			_debris_vfx.spawn_tier_evolution_burst(_player_rig.global_position, _tier_cache[0])
+			_audio.play_tier_evolution(_tier_cache[0])
+	if bool(res["crew_changed"]) and _worker_pool != null:
+		_worker_pool.set_visual_tiers(_tier_cache[1], _tier_cache[2], _tier_cache[3])
+		var ev_t: int = int(res["crew_evolved"])
+		if announce and ev_t >= 0 and _player_rig != null:
+			_debris_vfx.spawn_tier_evolution_burst(_player_rig.global_position, ev_t)
+			_audio.play_tier_evolution(ev_t)
 
 
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 	var poison_corrode_vfx: int = 0
 	var poison_splash_vfx: int = 0
+	var is_farm: bool = (sim.economy != null and sim.stage_number <= sim.economy.highest_stage_cleared)
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
 		match ev_type:
@@ -535,6 +618,13 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 				_debris_vfx.spawn_collapse_dust(pos, count, spread_x)
 				_audio.play_collapse(pos, count, int(ev.get("dominant_mat", VoxelTypes.AudioMaterial.STONE)), spread_x)
 				_cam_ctrl.add_trauma(clampf(float(count) * 0.004, 0.14, 0.48))
+				if count >= BalanceConfigScript.COLLAPSE_PULLBACK_MIN_VOXELS:
+					if _cinematics != null:
+						_cinematics.trigger_collapse(count, bool(ev.get("is_farm_repeat", is_farm)))
+					_debris_vfx.spawn_collapse_dust_vents(pos, spread_x, count)
+					_debris_vfx.spawn_shockwave_ripple(pos, clampf(spread_x * 1.4, 4.0, 10.0))
+					_audio.play_cascade_bass(count, pos)
+					_audio.play_shockwave_ripple(clampf(float(count) / 260.0, 0.7, 1.5), pos)
 
 			"lightning_arc":
 				var pts_var: Variant = ev.get("points", null)
@@ -583,10 +673,14 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 					_cam_ctrl.add_trauma(0.44)
 					_cam_ctrl.add_fov_punch(1.85)
 					_cam_ctrl.apply_lateral_kick(pos + Vector3(0.0, 0.0, -3.0), 0.14)
+					if _cinematics != null:
+						_cinematics.trigger_hitstop(0.040, is_farm)
 				elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
 					_cam_ctrl.add_trauma(0.32)
 					_cam_ctrl.add_fov_punch(1.45)
 					_cam_ctrl.apply_lateral_kick(pos + Vector3(0.0, 0.0, -3.0), 0.10)
+					if _cinematics != null:
+						_cinematics.trigger_hitstop(0.026, is_farm)
 				elif grade == VoxelTypes.HitGrade.BUNT:
 					_cam_ctrl.add_trauma(0.08)
 				else:
@@ -674,7 +768,7 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 
 			"orbital_strike":
 				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
-				_debris_vfx.spawn_orbital_beam(pos)
+				_debris_vfx.spawn_orbital_beam(pos, maxi(0, _tier_cache[4]))
 				_audio.play_orbital_beam(pos)
 				_cam_ctrl.add_trauma(0.44)
 				_cam_ctrl.add_fov_punch(1.75)
@@ -747,6 +841,19 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 				_debris_vfx.spawn_golden_burst(pos)
 				_cam_ctrl.add_trauma(0.28)
 				_cam_ctrl.add_fov_punch(1.25)
+
+			"final_core_shatter":
+				if _cinematics != null and _cinematics.trigger_final_core_slowmo(bool(ev.get("is_farm_repeat", is_farm))):
+					_audio.play_final_core_slowmo()
+
+			"stage_record", "new_record", "stage_new_record":
+				_audio.play_record_fanfare()
+
+			"tier_evolution", "tier_evolved":
+				var ev_tier: int = int(ev.get("tier", 1))
+				var ev_pos: Vector3 = ev.get("pos", _player_rig.global_position if _player_rig != null else Vector3.ZERO)
+				_debris_vfx.spawn_tier_evolution_burst(ev_pos, ev_tier)
+				_audio.play_tier_evolution(ev_tier)
 
 
 func _forward_rubble_list(ev: Dictionary, origin: Vector3, power: float) -> void:

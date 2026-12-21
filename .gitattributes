@@ -1,0 +1,23 @@
+# Default text normalization: LF in repository and working tree
+* text=auto eol=lf
+
+# Git hooks and POSIX shell scripts must always stay LF
+.githooks/* text eol=lf
+*.sh text eol=lf
+
+# Windows PowerShell scripts use CRLF
+*.ps1 text eol=crlf
+
+# Binary libraries and assets (never line-ending normalized)
+*.dll binary
+*.so binary
+*.dylib binary
+*.exe binary
+*.res binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.wav binary
+*.ogg binary
+*.glb binary
+*.vox binary

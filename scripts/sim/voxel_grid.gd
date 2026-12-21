@@ -63,6 +63,13 @@ var total_cores: int = 0
 var remaining_cores: int = 0
 var remaining_destructible: int = 0
 var remaining_structure_voxels: int = 0
+var building_voxels_initial: int = 0
+var building_voxels_remaining: int = 0
+var _destructible_voxels_initial: int = 0
+
+var structural_integrity: float:
+	get:
+		return get_structural_integrity()
 
 var _slice_stride: int = VoxelTypes.GRID_W * VoxelTypes.GRID_H
 var _chunk_stride_z: int = VoxelTypes.CHUNKS_X * VoxelTypes.CHUNKS_Y
@@ -216,6 +223,9 @@ func clear() -> void:
 	remaining_cores = 0
 	remaining_destructible = 0
 	remaining_structure_voxels = 0
+	building_voxels_initial = 0
+	building_voxels_remaining = 0
+	_destructible_voxels_initial = 0
 
 	_dirty_indices.clear()
 	_cell_to_cluster.clear()
@@ -248,8 +258,19 @@ func begin_bulk_edit() -> void:
 
 func end_bulk_edit() -> void:
 	_bulk_edit = false
+	building_voxels_remaining = remaining_structure_voxels
+	building_voxels_initial = remaining_structure_voxels
+	_destructible_voxels_initial = remaining_destructible
 	_rebuild_core_clusters()
 	dirty_chunks.fill(1)
+
+
+func get_structural_integrity() -> float:
+	if building_voxels_initial > 0:
+		return clampf(float(building_voxels_remaining) / float(building_voxels_initial), 0.0, 1.0)
+	if _destructible_voxels_initial > 0:
+		return clampf(float(remaining_destructible) / float(_destructible_voxels_initial), 0.0, 1.0)
+	return 0.0
 
 
 func in_bounds(x: int, y: int, z: int) -> bool:
@@ -421,8 +442,13 @@ func fill_box_grouped(
 					solid_count += 1
 					if is_new_destr:
 						remaining_destructible += 1
+						if track_dirty:
+							_destructible_voxels_initial = maxi(_destructible_voxels_initial, remaining_destructible)
 					if is_new_struct:
 						remaining_structure_voxels += 1
+						building_voxels_remaining = remaining_structure_voxels
+						if track_dirty:
+							building_voxels_initial = maxi(building_voxels_initial, building_voxels_remaining)
 					if new_kind == VoxelTypes.BrickKind.TURRET:
 						_turret_set[i] = true
 						_turrets_dirty = true
@@ -671,24 +697,11 @@ func damage_cell(cell: Vector3i, dmg: int, force_break: bool = false) -> Diction
 	return _destruction.damage_cell(self, cell, dmg, force_break, EXPLOSION_INITIAL_DELAY, VoxelTypes.Element.NONE)
 
 
-func apply_ball_impact(
-	cell: Vector3i,
-	world_pos: Vector3,
-	dmg: int,
-	force_break: bool = false,
-	element: int = VoxelTypes.Element.NONE,
-	overcharged: bool = false
-) -> Dictionary:
-	return _destruction.apply_ball_impact(self, cell, world_pos, dmg, force_break, element, overcharged)
+func apply_ball_impact(cell: Vector3i, world_pos: Vector3, dmg: int, force_break: bool = false, element: int = VoxelTypes.Element.NONE, overcharged: bool = false, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_override: float = -1.0, crater_power_override: float = -1.0, crater_radius_bonus: float = 0.0) -> Dictionary:
+	return _destruction.apply_ball_impact(self, cell, world_pos, dmg, force_break, element, overcharged, hit_normal, ball_vel, crater_radius_override, crater_power_override, crater_radius_bonus)
 
 
-func queue_crater(
-	center_world: Vector3,
-	radius_voxels: float,
-	power: float,
-	element: int = VoxelTypes.Element.NONE,
-	seed: int = 0
-) -> void:
+func queue_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0) -> void:
 	_destruction.queue_crater(self, center_world, radius_voxels, power, element, seed)
 
 
@@ -696,14 +709,8 @@ func flush_craters(max_per_frame: int = MAX_CRATERS_PER_FRAME) -> Array[Dictiona
 	return _destruction.flush_craters(self, max_per_frame)
 
 
-func carve_crater(
-	center_world: Vector3,
-	radius_voxels: float,
-	power: float,
-	element: int = VoxelTypes.Element.NONE,
-	seed: int = 0
-) -> Dictionary:
-	return _destruction.carve_crater(self, center_world, radius_voxels, power, element, seed)
+func carve_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_bonus: float = 0.0) -> Dictionary:
+	return _destruction.carve_crater(self, center_world, radius_voxels, power, element, seed, hit_normal, ball_vel, crater_radius_bonus)
 
 
 func tick_explosions(dt: float) -> Array[Dictionary]:
@@ -873,6 +880,7 @@ func _finalize_destroyed_cell(cell_i: int, mat_id: int, gid: int) -> void:
 func _finalize_crumble_clear() -> void:
 	remaining_cores = 0
 	remaining_structure_voxels = 0
+	building_voxels_remaining = 0
 	_cell_to_cluster.clear()
 	_cluster_cells.clear()
 	_cluster_centers.clear()
@@ -908,8 +916,13 @@ func _track_added_cell(
 	solid_count += 1
 	if _is_kind_destructible(kind):
 		remaining_destructible += 1
+		if not _bulk_edit:
+			_destructible_voxels_initial = maxi(_destructible_voxels_initial, remaining_destructible)
 		if (cell_flags & FLAG_TERRAIN) == 0:
 			remaining_structure_voxels += 1
+			building_voxels_remaining = remaining_structure_voxels
+			if not _bulk_edit:
+				building_voxels_initial = maxi(building_voxels_initial, building_voxels_remaining)
 	if kind == VoxelTypes.BrickKind.TURRET:
 		_turret_set[i] = true
 		_turrets_dirty = true
@@ -931,6 +944,7 @@ func _untrack_removed_cell(i: int, old_id: int, old_gid: int, update_clusters: b
 		remaining_destructible = maxi(0, remaining_destructible - 1)
 		if (flags[i] & FLAG_TERRAIN) == 0:
 			remaining_structure_voxels = maxi(0, remaining_structure_voxels - 1)
+			building_voxels_remaining = remaining_structure_voxels
 	if old_kind == VoxelTypes.BrickKind.TURRET:
 		_turret_set.erase(i)
 		_turrets_dirty = true

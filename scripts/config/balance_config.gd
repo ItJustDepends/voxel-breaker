@@ -199,7 +199,23 @@ const BASE_SCRAP_BY_KIND: Dictionary = {
 # 6. COLLAPSE, REACTION, FRENZY & RECYCLE MULTIPLIERS
 # =============================================================================
 const COLLAPSE_SCRAP_MULT_BASE: float = 2.0
-const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 0.5
+const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 1.25
+
+# Unified base operational Scrap/s per hired crew unit (before milestones, worker speed,
+# global Scrap multiplier, stage material tier, twin cannons & recycle speed).
+# Single source of truth shared by EconomyState, WorkerSim, UpgradePreview, and progression sim.
+const CREW_BASE_SPS: PackedFloat32Array = [
+	2.5,       # 0 ROOKIE_BATTER
+	8.0,       # 1 PITCHING_CANNON
+	6.0,       # 2 MAGNET_DRONE
+	28.0,      # 3 PRO_SLUGGER
+	180.0,     # 4 PYRO_PITCHER
+	950.0,     # 5 CRYO_GUNNER
+	5200.0,    # 6 TESLA_COIL
+	28000.0,   # 7 DEMO_SAPPER
+	160000.0,  # 8 SPLIT_PROJECTOR
+	1100000.0, # 9 ORBITAL_BEAM
+]
 
 const REACTION_SCRAP_MULT_BASE: float = 2.5
 const REACTION_SCRAP_MULT_PER_THERMAL_LV: float = 0.75
@@ -331,6 +347,15 @@ const COLLAPSE_CHECK_INTERVAL: float = 0.080
 const MAX_CRATERS_PER_FRAME: int = 6
 const FALLING_BODY_VOXEL_THRESHOLD: int = 36
 
+# Ball-Impact Crater Radius Ladder & Inward Penetration (Teardown Demolition)
+const CRATER_RADIUS_STANDARD: float = 2.5
+const CRATER_RADIUS_CHARGED: float = 4.0
+const CRATER_RADIUS_PERFECT: float = 5.0
+const CRATER_RADIUS_METEOR: float = 7.0
+const CRATER_RADIUS_CATACLYSM: float = 10.0
+const CRATER_INWARD_PENETRATION_FRAC: float = 0.48
+const CRATER_MAX_RADIUS: float = 14.0
+
 # =============================================================================
 # 10. MILESTONE 3: ELEMENTS, POISON, FLY-BY LIGHTNING, ECHO CLONE & CONTRACTS
 # =============================================================================
@@ -378,6 +403,84 @@ const CONTRACT_ID_RETURN_TO_SENDER: String = "return_to_sender"
 const CONTRACT_ID_THERMAL_SHOCK: String = "thermal_shock"
 const CONTRACT_ID_CALLED_SHOT: String = "called_shot"
 const BACKLINE_HELPER_Z_OFFSET: float = 1.6
+
+# =============================================================================
+# 11. MILESTONE 4: VISUAL TIERS, COSMETIC TRAILS, COLORBLIND & CINEMATICS
+# =============================================================================
+const VISUAL_TIER_THRESHOLDS: PackedInt32Array = [1, 10, 25, 50, 100, 250]
+
+const COSMETIC_TRAILS: Array[Dictionary] = [
+	{
+		"id": "default",
+		"name": "Standard Chalk",
+		"desc": "Crisp classic slugger ball ribbon.",
+		"unlock_condition": "Unlocked by default",
+		"primary_color": Color(0.95, 0.96, 1.0, 1.0),
+		"secondary_color": Color(0.55, 0.80, 1.0, 0.85),
+		"glow_intensity": 1.0,
+		"is_prismatic": false,
+		"default_unlocked": true,
+	},
+	{
+		"id": "neon_plasma",
+		"name": "Neon Plasma",
+		"desc": "Electric cyan-magenta ionized wake.",
+		"unlock_condition": "Clear Stage 2 or reach 100K Lifetime Scrap",
+		"primary_color": Color(0.18, 0.96, 1.0, 1.0),
+		"secondary_color": Color(1.0, 0.24, 0.82, 0.92),
+		"glow_intensity": 1.65,
+		"is_prismatic": false,
+		"default_unlocked": false,
+	},
+	{
+		"id": "gold_bullion",
+		"name": "Gold Bullion",
+		"desc": "Molten solar-gold ribbon forged from pure Scrap.",
+		"unlock_condition": "Reach 10M Lifetime Scrap or clear Stage 4",
+		"primary_color": Color(1.0, 0.84, 0.22, 1.0),
+		"secondary_color": Color(1.0, 0.52, 0.10, 0.90),
+		"glow_intensity": 1.75,
+		"is_prismatic": false,
+		"default_unlocked": false,
+	},
+	{
+		"id": "prismatic",
+		"name": "Prismatic Spectrum",
+		"desc": "Refracted rainbow cascade cycling across every hit.",
+		"unlock_condition": "Complete 1st Ascension",
+		"primary_color": Color(1.0, 0.40, 0.88, 1.0),
+		"secondary_color": Color(0.32, 0.96, 0.88, 0.95),
+		"glow_intensity": 1.90,
+		"is_prismatic": true,
+		"default_unlocked": false,
+	},
+	{
+		"id": "void_starlight",
+		"name": "Void Starlight",
+		"desc": "Deep obsidian-violet starlight streak from the Relic Vault.",
+		"unlock_condition": "Earn an Obsidian Relic (Post-Ascension Stage 4+)",
+		"primary_color": Color(0.72, 0.42, 1.0, 1.0),
+		"secondary_color": Color(0.18, 0.08, 0.36, 0.95),
+		"glow_intensity": 2.0,
+		"is_prismatic": false,
+		"default_unlocked": false,
+	},
+]
+
+const COLORBLIND_ELEM_GLYPHS: Dictionary = {
+	0: {"glyph": "●", "short": "STD", "label": "Standard", "accent": Color(0.95, 0.96, 0.98, 1.0)},
+	1: {"glyph": "▲", "short": "FIR", "label": "Fire", "accent": Color(1.0, 0.44, 0.14, 1.0)},
+	2: {"glyph": "◆", "short": "ICE", "label": "Frost", "accent": Color(0.38, 0.92, 1.0, 1.0)},
+	3: {"glyph": "⚡", "short": "ZAP", "label": "Lightning", "accent": Color(0.98, 0.88, 0.24, 1.0)},
+	4: {"glyph": "✚", "short": "PSN", "label": "Poison", "accent": Color(0.42, 0.98, 0.36, 1.0)},
+}
+
+# Destruction Cinematics & Camera Juice Caps
+const COLLAPSE_PULLBACK_MIN_VOXELS: int = 120
+const COLLAPSE_EPIC_MIN_VOXELS: int = 350
+const FINAL_CORE_SLOWMO_SCALE: float = 0.28
+const FINAL_CORE_SLOWMO_DUR: float = 0.28
+const FARM_CINEMATIC_SCALE: float = 0.30
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -483,3 +586,71 @@ static func get_echo_clone_rank(rank: int) -> Dictionary:
 
 static func poison_dps_multiplier(corrosion_rank: int) -> float:
 	return 1.0 + POISON_DPS_PER_RANK * float(maxi(0, corrosion_rank))
+
+
+## Maps an upgrade/unit level to its Physical Visual Evolution Tier (0..5):
+## Lv 1..9 -> 0, 10..24 -> 1, 25..49 -> 2, 50..99 -> 3, 100..249 -> 4, 250+ -> 5.
+static func get_visual_tier(level: int) -> int:
+	var lv: int = maxi(0, level)
+	for i: int in range(VISUAL_TIER_THRESHOLDS.size() - 1, -1, -1):
+		if lv >= VISUAL_TIER_THRESHOLDS[i]:
+			return i
+	return 0
+
+
+## Returns the next major milestone target level (10 / 25 / 50 / 100 / 250, then
+## every +250 multiple), clamped to max_level when max_level > 0.
+static func get_next_milestone_target(current_level: int, max_level: int = 0) -> int:
+	var lv: int = maxi(0, current_level)
+	if max_level > 0 and lv >= max_level:
+		return max_level
+	var target: int = 0
+	for i: int in range(1, VISUAL_TIER_THRESHOLDS.size()):
+		var step_lv: int = VISUAL_TIER_THRESHOLDS[i]
+		if lv < step_lv:
+			target = step_lv
+			break
+	if target <= 0:
+		target = ((lv / 250) + 1) * 250
+	if max_level > 0:
+		target = mini(target, max_level)
+	return target
+
+
+static func get_cosmetic_trail(trail_id: String) -> Dictionary:
+	for t: Dictionary in COSMETIC_TRAILS:
+		if str(t["id"]) == trail_id:
+			return t
+	return COSMETIC_TRAILS[0]
+
+
+static func get_colorblind_glyph(element: int) -> Dictionary:
+	return COLORBLIND_ELEM_GLYPHS.get(element, COLORBLIND_ELEM_GLYPHS[0])
+
+
+static func get_crater_radius_for_tier(impact_tier: int) -> float:
+	match clampi(impact_tier, 0, 4):
+		1:
+			return CRATER_RADIUS_CHARGED
+		2:
+			return CRATER_RADIUS_PERFECT
+		3:
+			return CRATER_RADIUS_METEOR
+		4:
+			return CRATER_RADIUS_CATACLYSM
+		_:
+			return CRATER_RADIUS_STANDARD
+
+
+static func get_crater_power_mult_for_tier(impact_tier: int) -> float:
+	match clampi(impact_tier, 0, 4):
+		1:
+			return 1.6
+		2:
+			return 2.0
+		3:
+			return 3.2
+		4:
+			return 4.8
+		_:
+			return 1.0

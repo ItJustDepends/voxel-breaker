@@ -8,11 +8,20 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 ## IconFactory section icons and clean grouped cards.
 
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 
 signal resume_requested
 signal restart_requested
 signal quit_requested
 signal hide_contract_offers_toggled(hidden: bool)
+signal damage_density_changed(density: int)
+signal camera_shake_changed(scale: float)
+signal colorblind_toggled(enabled: bool)
+signal cinematics_toggled(enabled: bool)
+signal cosmetic_trail_selected(trail_id: String)
+signal save_export_requested
+signal save_import_confirmed(encoded: String)
 
 const COL_BG_MODAL := Color(0.044, 0.058, 0.114, 0.96)
 const COL_SUB_BG := Color(0.028, 0.040, 0.082, 0.90)
@@ -37,6 +46,16 @@ var _ssao_chk: CheckButton
 var _shadow_opt: OptionButton
 var _tempo_opt: OptionButton
 var _hide_contracts_chk: CheckButton
+var _dmg_density_opt: OptionButton
+var _colorblind_chk: CheckButton
+var _cinematics_chk: CheckButton
+var _shake_slider: HSlider
+var _shake_pct: Label
+var _trail_btns: Dictionary = {} # trail_id -> Button
+var _save_io_input: LineEdit
+var _save_io_status: Label
+var _save_import_btn: Button
+var _validated_import_str: String = ""
 var _master_slider: HSlider
 var _master_pct: Label
 var _sfx_slider: HSlider
@@ -75,6 +94,7 @@ func open_menu(sim: GameSim = null) -> void:
 		var values := [str(sim.score), str(sim.high_score), "x%d" % sim.max_combo, str(e.highest_stage_cleared), NumberFormat.fmt(e.run_scrap), NumberFormat.fmt(e.lifetime_scrap), str(e.total_ascensions), str(e.total_permits_earned)]
 		for i: int in range(values.size()):
 			_stats[i].text = values[i]
+		sync_m4_economy(e)
 	select_page(0)
 	_is_open = true
 	visible = true
@@ -98,6 +118,68 @@ func set_hide_contract_offers(hidden: bool) -> void:
 	_syncing_ui = true
 	_hide_contracts_chk.button_pressed = hidden
 	_syncing_ui = false
+
+
+func sync_m4_economy(econ: Object) -> void:
+	if econ == null:
+		return
+	_syncing_ui = true
+	if _hide_contracts_chk != null and "hide_contract_offers" in econ:
+		_hide_contracts_chk.button_pressed = bool(econ.get("hide_contract_offers"))
+	if _dmg_density_opt != null and "damage_number_density" in econ:
+		_dmg_density_opt.selected = clampi(int(econ.get("damage_number_density")), 0, 2)
+	if _colorblind_chk != null and "colorblind_mode" in econ:
+		_colorblind_chk.button_pressed = bool(econ.get("colorblind_mode"))
+	if _cinematics_chk != null and "cinematics_enabled" in econ:
+		_cinematics_chk.button_pressed = bool(econ.get("cinematics_enabled"))
+	if _shake_slider != null and "camera_shake_scale" in econ:
+		var sc: float = clampf(float(econ.get("camera_shake_scale")), 0.0, 1.0)
+		_shake_slider.value = sc
+		_shake_pct.text = "%d%%" % int(round(sc * 100.0))
+	_syncing_ui = false
+	_refresh_trail_buttons(econ)
+
+
+func set_export_result(encoded: String) -> void:
+	if _save_io_input != null:
+		_save_io_input.text = encoded
+	if _save_io_status != null:
+		_save_io_status.text = "Exported SHA-256 save (%d chars) & copied to clipboard!" % encoded.length()
+		_save_io_status.add_theme_color_override("font_color", Color(0.28, 0.95, 0.56, 1.0))
+
+
+func set_import_status(ok: bool, msg: String) -> void:
+	if _save_io_status != null:
+		_save_io_status.text = msg
+		_save_io_status.add_theme_color_override("font_color", Color(0.28, 0.95, 0.56, 1.0) if ok else COL_RED)
+	if _save_import_btn != null and ok:
+		_save_import_btn.disabled = true
+		_validated_import_str = ""
+
+
+func _refresh_trail_buttons(econ: Object) -> void:
+	if econ == null or _trail_btns.is_empty():
+		return
+	var active_id: String = str(econ.get("cosmetic_trail_id")) if "cosmetic_trail_id" in econ else "default"
+	for tdef: Dictionary in BalanceConfigScript.COSMETIC_TRAILS:
+		var tid: String = str(tdef["id"])
+		if not _trail_btns.has(tid):
+			continue
+		var btn: Button = _trail_btns[tid]
+		var unlocked: bool = true if tid == "default" else (bool(econ.call("is_trail_unlocked", tid)) if econ.has_method("is_trail_unlocked") else false)
+		var equipped: bool = (tid == active_id)
+		var label_name: String = str(tdef.get("name", tid))
+		var unlock_hint: String = str(tdef.get("unlock_hint", ""))
+		btn.disabled = not unlocked
+		if equipped:
+			btn.text = "✓ %s\nEQUIPPED" % label_name
+			btn.add_theme_color_override("font_color", Club.GOLD)
+		elif unlocked:
+			btn.text = "%s\nClick to equip" % label_name
+			btn.add_theme_color_override("font_color", Club.trail_accent(tid))
+		else:
+			btn.text = "🔒 %s\n%s" % [label_name, unlock_hint]
+			btn.add_theme_color_override("font_color", COL_MUTED)
 
 
 func _get_manager() -> Node:
@@ -179,8 +261,8 @@ func _build_ui() -> void:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 10)
 	root_v.add_child(tabs)
-	for title: String in ["Settings", "Controls", "Projectiles", "Player stats"]:
-		var btn := Club.button(title, Vector2(0, 42), 16)
+	for title: String in ["Settings", "Controls", "Projectiles", "Player stats", "Trails & Save"]:
+		var btn := Club.button(title, Vector2(0, 42), 15)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.pressed.connect(select_page.bind(_tabs.size()))
 		tabs.add_child(btn)
@@ -253,6 +335,38 @@ func _build_ui() -> void:
 	_shadow_opt.item_selected.connect(func(idx: int) -> void: _apply_setting("shadow_quality", idx))
 	gfx_grid.add_child(_shadow_opt)
 
+	gfx_grid.add_child(_make_row_label("Camera Shake"))
+	var shake_row := HBoxContainer.new()
+	shake_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shake_row.add_theme_constant_override("separation", 8)
+	gfx_grid.add_child(shake_row)
+	_shake_slider = HSlider.new()
+	_shake_slider.min_value = 0.0
+	_shake_slider.max_value = 1.0
+	_shake_slider.step = 0.05
+	_shake_slider.value = 1.0
+	_shake_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shake_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_shake_slider.value_changed.connect(func(val: float) -> void:
+		_shake_pct.text = "%d%%" % int(round(val * 100.0))
+		if not _syncing_ui:
+			camera_shake_changed.emit(val)
+	)
+	shake_row.add_child(_shake_slider)
+	_shake_pct = _make_label("100%", 13, COL_TEXT)
+	_shake_pct.custom_minimum_size = Vector2(44, 0)
+	_shake_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	shake_row.add_child(_shake_pct)
+
+	gfx_grid.add_child(_make_row_label("Destruction Cinematics"))
+	_cinematics_chk = CheckButton.new()
+	_cinematics_chk.button_pressed = true
+	_cinematics_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			cinematics_toggled.emit(on)
+	)
+	gfx_grid.add_child(_cinematics_chk)
+
 	# --- SECTION 2: GAMEPLAY & TEMPO ---
 	var gp_v := _make_section(right, "tempo", "GAMEPLAY & TEMPO")
 	var gp_grid := GridContainer.new()
@@ -278,6 +392,28 @@ func _build_ui() -> void:
 			hide_contract_offers_toggled.emit(on)
 	)
 	gp_grid.add_child(_hide_contracts_chk)
+
+	gp_grid.add_child(_make_row_label("Damage Numbers"))
+	_dmg_density_opt = OptionButton.new()
+	_dmg_density_opt.add_item("Off", 0)
+	_dmg_density_opt.add_item("Compact", 1)
+	_dmg_density_opt.add_item("Full", 2)
+	_dmg_density_opt.selected = 2
+	_dmg_density_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dmg_density_opt.item_selected.connect(func(idx: int) -> void:
+		if not _syncing_ui:
+			damage_density_changed.emit(clampi(idx, 0, 2))
+	)
+	gp_grid.add_child(_dmg_density_opt)
+
+	gp_grid.add_child(_make_row_label("Colorblind Glyphs"))
+	_colorblind_chk = CheckButton.new()
+	_colorblind_chk.button_pressed = false
+	_colorblind_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			colorblind_toggled.emit(on)
+	)
+	gp_grid.add_child(_colorblind_chk)
 
 	# --- SECTION 3: AUDIO & CONTROLS ---
 	var aud_v := _make_section(right, "dash", "AUDIO & CONTROLS")
@@ -347,7 +483,7 @@ func _build_ui() -> void:
 	for node: Node in body.find_children("*", "Control", true, false):
 		if node is BaseButton or node is HSlider:
 			node.add_theme_stylebox_override("focus", Club.focus_ring())
-			node.custom_minimum_size.y = 44
+			node.custom_minimum_size.y = 32
 		if node is CheckButton:
 			var toggle := node as CheckButton
 			toggle.text = "On" if toggle.button_pressed else "Off"
@@ -433,7 +569,7 @@ func _build_guide(parent: Control) -> void:
 			var label := Club.label(field, 15, Club.GOLD if fields[0] == "ACTION" else Club.PAPER)
 			label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(label)
-	var shots := _page(parent, 2)
+	var shots := _page(parent, 3)
 	var index := 0
 	for data: Array in [
 		["League", "Red stitches mark the standard ball."],
@@ -443,24 +579,33 @@ func _build_guide(parent: Control) -> void:
 		["Echo", "A smaller copy created by a split."],
 		["Meteor", "Gold armor marks a meteor strike."],
 		["Mine", "Incoming turret shot. Swing to parry."],
-		["Counter", "Cyan fins mark a reflected turret shot."]
+		["Counter", "Cyan fins mark a reflected turret shot."],
+		Club.poison_guide_entry()
 	]:
 		var row := _tile(shots, "")
-		var tile := AtlasTexture.new()
-		tile.atlas = SHOT_ATLAS
-		tile.region = Rect2(index % 4 * 128, index / 4 * 128, 128, 128)
 		var portrait := TextureRect.new()
-		portrait.texture = tile
+		if index < 8:
+			var tile := AtlasTexture.new()
+			tile.atlas = SHOT_ATLAS
+			tile.region = Rect2(index % 4 * 128, index / 4 * 128, 128, 128)
+			portrait.texture = tile
+		else:
+			portrait.texture = IconFactoryScript.get_icon("poison")
+			portrait.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		portrait.custom_minimum_size = Vector2(72, 72)
+		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		portrait.custom_minimum_size = Vector2(54, 54)
 		portrait.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(portrait)
 		index += 1
 		var copy := VBoxContainer.new()
+		copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		copy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(copy)
-		copy.add_child(Club.label(data[0], 18, Club.GOLD))
-		copy.add_child(Club.label(data[1], 15, Club.PAPER))
+		copy.add_child(Club.label(data[0], 16, Club.GOLD))
+		var d_lbl := Club.label(data[1], 12, Club.PAPER)
+		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		copy.add_child(d_lbl)
 	var stats := _page(parent, 2)
 	for text: String in ["Score", "High score", "Best combo this run", "Highest stage cleared", "Run scrap", "Lifetime scrap", "Ascensions", "Permits earned"]:
 		var row := _tile(stats, "")
@@ -470,6 +615,78 @@ func _build_guide(parent: Control) -> void:
 		var value := Club.label("0", 24, Club.GOLD)
 		row.add_child(value)
 		_stats.append(value)
+
+	# Page 4: Cosmetic Ball Trails + SHA-256 Save Export / Import
+	var m4_page := _page(parent, 1)
+	var m4_v := VBoxContainer.new()
+	m4_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	m4_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	m4_v.add_theme_constant_override("separation", 10)
+	m4_page.add_child(m4_v)
+	var trail_sec := _make_section(m4_v, "ball_meteor", "COSMETIC BALL TRAILS")
+	var trail_row := HBoxContainer.new()
+	trail_row.add_theme_constant_override("separation", 8)
+	trail_sec.add_child(trail_row)
+	_trail_btns.clear()
+	for tdef: Dictionary in BalanceConfigScript.COSMETIC_TRAILS:
+		var tid: String = str(tdef["id"])
+		var tb := Club.button(str(tdef.get("name", tid)), Vector2(0, 56), 12)
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.pressed.connect(func() -> void: cosmetic_trail_selected.emit(tid))
+		trail_row.add_child(tb)
+		_trail_btns[tid] = tb
+
+	var save_sec := _make_section(m4_v, "permit", "PORTABLE SAVE EXPORT / IMPORT (SHA-256 SIGNED)")
+	_save_io_input = LineEdit.new()
+	_save_io_input.placeholder_text = "Click Export or paste a VS1:... save string here to preview & import"
+	_save_io_input.custom_minimum_size = Vector2(0, 36)
+	save_sec.add_child(_save_io_input)
+
+	var io_btns := HBoxContainer.new()
+	io_btns.add_theme_constant_override("separation", 10)
+	save_sec.add_child(io_btns)
+	var exp_btn := Club.button("Export Save to Clipboard", Vector2(220, 38), 13, true)
+	exp_btn.pressed.connect(func() -> void: save_export_requested.emit())
+	io_btns.add_child(exp_btn)
+	var val_btn := Club.button("Validate & Preview Import", Vector2(220, 38), 13)
+	val_btn.pressed.connect(_on_validate_import_pressed)
+	io_btns.add_child(val_btn)
+	_save_import_btn = Club.button("Confirm Import", Vector2(160, 38), 13)
+	_save_import_btn.disabled = true
+	_save_import_btn.pressed.connect(func() -> void:
+		if not _validated_import_str.is_empty():
+			save_import_confirmed.emit(_validated_import_str)
+	)
+	io_btns.add_child(_save_import_btn)
+
+	_save_io_status = Club.label("Backups rotate automatically (.bak1-.bak3) before any import.", 13, Club.MUTED)
+	_save_io_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	save_sec.add_child(_save_io_status)
+
+
+func _on_validate_import_pressed() -> void:
+	if _save_io_input == null:
+		return
+	var raw: String = _save_io_input.text.strip_edges()
+	if raw.is_empty() and DisplayServer.get_name() != "headless":
+		raw = DisplayServer.clipboard_get().strip_edges()
+		_save_io_input.text = raw
+	var check: Dictionary = SaveManagerScript.validate_import_string(raw)
+	if not bool(check.get("valid", false)):
+		_validated_import_str = ""
+		_save_import_btn.disabled = true
+		set_import_status(false, "Invalid save string (%s). Current save untouched." % str(check.get("reason", "invalid")))
+		return
+	var prev: Dictionary = check.get("preview", {}) as Dictionary
+	_validated_import_str = raw
+	_save_import_btn.disabled = false
+	_save_io_status.text = "VERIFIED! Stage %d · Lifetime Scrap %s · Permits %d · Ascensions %d — click Confirm Import." % [
+		int(prev.get("stage_number", 1)),
+		NumberFormat.fmt(float(prev.get("lifetime_scrap", 0.0))),
+		int(prev.get("demolition_permits", 0)),
+		int(prev.get("total_ascensions", 0)),
+	]
+	_save_io_status.add_theme_color_override("font_color", COL_CYAN)
 
 
 func _make_section(parent: VBoxContainer, icon_id: String, title: String) -> VBoxContainer:

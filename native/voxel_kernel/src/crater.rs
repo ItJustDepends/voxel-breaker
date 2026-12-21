@@ -6,6 +6,12 @@ pub const BRICK_KIND_INDESTRUCTIBLE: u8 = 5;
 pub const FLAG_SHIELDED: u8 = 8;
 pub const ELEM_LIGHTNING: u8 = 3;
 
+pub const MAX_CRATER_RADIUS: f32 = 14.0;
+const CORE_CLEAN_FRAC: f32 = 0.65;
+const CORE_IMPULSE_DROP: f32 = 0.18;
+const RIM_IMPULSE_BASE: f32 = 1.0 - CORE_IMPULSE_DROP;
+const MAX_RIM_WARP_VOXELS: f32 = 1.6;
+
 /// Output summary returned to GDScript without per-voxel Dictionary overhead.
 #[derive(Debug, Default)]
 pub struct CraterOutput {
@@ -154,12 +160,13 @@ pub fn carve_crater_in_place(
         return out;
     }
 
+    let radius = radius.min(MAX_CRATER_RADIUS);
     let chunks_x = width.div_ceil(16);
     let chunks_y = height.div_ceil(16);
     let chunks_z = depth.div_ceil(16);
     let mut chunk_dirty = vec![0u8; chunks_x * chunks_y * chunks_z];
 
-    let soot_rim = 1.85f32;
+    let soot_rim = (1.85 + radius * 0.12).min(3.2);
     let outer_r = radius + soot_rim;
     let outer_r_ceil = outer_r.ceil() as i32;
 
@@ -175,7 +182,10 @@ pub fn carve_crater_in_place(
     }
 
     let inv_r = 1.0 / radius.max(0.1);
+    let warp_scale = (MAX_RIM_WARP_VOXELS * inv_r).min(1.0);
     let pierce_shield = element == ELEM_LIGHTNING;
+    let yz_cull_sq = (outer_r + 1.0) * (outer_r + 1.0);
+    let dist_cull_sq = (outer_r + 0.8) * (outer_r + 0.8);
 
     for z in min_z..=max_z {
         let dz = z as f32 + 0.5 - center_z;
@@ -185,7 +195,7 @@ pub fn carve_crater_in_place(
         for y in min_y..=max_y {
             let dy = y as f32 + 0.5 - center_y;
             let dyz_sq = dz_sq + dy * dy;
-            if dyz_sq > (outer_r + 1.0) * (outer_r + 1.0) {
+            if dyz_sq > yz_cull_sq {
                 continue;
             }
             let row_off = z_off + y * width;
@@ -199,13 +209,23 @@ pub fn carve_crater_in_place(
 
                 let dx = x as f32 + 0.5 - center_x;
                 let dist_sq = dyz_sq + dx * dx;
-                if dist_sq > (outer_r + 0.8) * (outer_r + 0.8) {
+                if dist_sq > dist_cull_sq {
                     continue;
                 }
 
                 let dist = dist_sq.sqrt();
-                let warp = crater_noise(x as i32, y as i32, z as i32, seed);
-                let d_eff = dist * (1.0 + warp);
+                let raw_norm = dist * inv_r;
+                // Keep the inner 0.65 * r core noise-free so Meteor/Cataclysm shots carve
+                // clean deep tunnels instead of leaving floating Swiss-cheese shells behind.
+                let d_eff = if raw_norm <= CORE_CLEAN_FRAC {
+                    dist
+                } else {
+                    let noise_blend =
+                        ((raw_norm - CORE_CLEAN_FRAC) / (1.0 - CORE_CLEAN_FRAC)).clamp(0.0, 1.0);
+                    let warp =
+                        crater_noise(x as i32, y as i32, z as i32, seed) * noise_blend * warp_scale;
+                    dist * (1.0 + warp)
+                };
                 if d_eff > outer_r {
                     continue;
                 }
@@ -240,7 +260,14 @@ pub fn carve_crater_in_place(
 
                 if d_eff <= radius {
                     let norm_d = (d_eff * inv_r).clamp(0.0, 1.0);
-                    let impulse = power * (1.0 - norm_d.powf(1.55));
+                    let impulse = if norm_d <= CORE_CLEAN_FRAC {
+                        let core_t = norm_d / CORE_CLEAN_FRAC;
+                        power * (1.0 - CORE_IMPULSE_DROP * core_t * core_t)
+                    } else {
+                        let rim_t =
+                            ((norm_d - CORE_CLEAN_FRAC) / (1.0 - CORE_CLEAN_FRAC)).clamp(0.0, 1.0);
+                        power * RIM_IMPULSE_BASE * (1.0 - rim_t.powf(1.35))
+                    };
                     let cur_hp = hp[idx].max(1) as f32;
                     let resistance = cur_hp * (hardness as f32) * 0.48;
                     let is_explosive = kind == BRICK_KIND_EXPLOSIVE;
@@ -323,9 +350,21 @@ pub fn carve_crater_in_place(
         }
     }
 
-    // Collect surviving 6-neighbors around destroyed cavity as structural collapse BFS seeds.
+    // Collect surviving 6-neighbors around destroyed cavity as structural collapse BFS seeds
+    // using a compact local-bbox seen table so large Tier 3 grids stay L1-cache resident.
     if !out.destroyed_indices.is_empty() {
-        let mut seed_seen = vec![0u8; total];
+        let s_min_x = min_x.saturating_sub(1);
+        let s_max_x = (max_x + 1).min(width - 1);
+        let s_min_y = min_y.saturating_sub(1);
+        let s_max_y = (max_y + 1).min(height - 1);
+        let s_min_z = min_z.saturating_sub(1);
+        let s_max_z = (max_z + 1).min(depth - 1);
+        let sw = s_max_x - s_min_x + 1;
+        let sh = s_max_y - s_min_y + 1;
+        let sd = s_max_z - s_min_z + 1;
+        let s_stride_z = sw * sh;
+        let mut seed_seen = vec![0u8; s_stride_z * sd];
+
         for &d_idx in &out.destroyed_indices {
             let i = d_idx as usize;
             let z = i / stride_z;
@@ -334,17 +373,21 @@ pub fn carve_crater_in_place(
             let x = rem - y * width;
 
             let neighbors = [
-                (x > 0).then(|| i - 1),
-                (x + 1 < width).then(|| i + 1),
-                (y > 0).then(|| i - width),
-                (y + 1 < height).then(|| i + width),
-                (z > 0).then(|| i - stride_z),
-                (z + 1 < depth).then(|| i + stride_z),
+                (x > 0).then(|| (i - 1, x - 1, y, z)),
+                (x + 1 < width).then(|| (i + 1, x + 1, y, z)),
+                (y > 0).then(|| (i - width, x, y - 1, z)),
+                (y + 1 < height).then(|| (i + width, x, y + 1, z)),
+                (z > 0).then(|| (i - stride_z, x, y, z - 1)),
+                (z + 1 < depth).then(|| (i + stride_z, x, y, z + 1)),
             ];
-            for n_opt in neighbors.into_iter().flatten() {
-                if materials[n_opt] != 0 && seed_seen[n_opt] == 0 {
-                    seed_seen[n_opt] = 1;
-                    out.support_seeds.push(n_opt as i32);
+            for (n_idx, nx, ny, nz) in neighbors.into_iter().flatten() {
+                if materials[n_idx] == 0 {
+                    continue;
+                }
+                let local_i = (nx - s_min_x) + sw * (ny - s_min_y) + s_stride_z * (nz - s_min_z);
+                if seed_seen[local_i] == 0 {
+                    seed_seen[local_i] = 1;
+                    out.support_seeds.push(n_idx as i32);
                 }
             }
         }
@@ -420,5 +463,159 @@ mod tests {
         assert_eq!(mats[8 + (w * h) * 8], 1);
         assert!(soot[8 + (w * h) * 8] >= 2);
         assert!(!res.dirty_chunks.is_empty());
+    }
+
+    #[test]
+    fn meteor_and_cataclysm_carve_clean_deep_cores_without_swiss_cheese_shells() {
+        let (w, h, d) = (32, 32, 32);
+        let total = w * h * d;
+        // mat 1 = bedrock, mat 2 = heavy stone masonry (hardness 5, hp 3 -> resistance 7.2)
+        let mat_kind = [0u8, BRICK_KIND_INDESTRUCTIBLE, 1];
+        let mat_hardness = [0u8, 255, 5];
+
+        let run_blast = |radius: f32, power: f32| -> (usize, usize) {
+            let mut mats = vec![2u8; total];
+            let mut hp = vec![3u8; total];
+            let mut soot = vec![0u8; total];
+            let flags = vec![0u8; total];
+            for z in 0..d {
+                for x in 0..w {
+                    let fi = x + (w * h) * z;
+                    mats[fi] = 1;
+                    hp[fi] = 255;
+                }
+            }
+            let cx = 16.0f32;
+            let cy = 16.0f32;
+            let cz = 16.0f32;
+            let res = carve_crater_in_place(
+                w,
+                h,
+                d,
+                cx,
+                cy,
+                cz,
+                radius,
+                power,
+                0,
+                77,
+                &mut mats,
+                &mut hp,
+                &mut soot,
+                &flags,
+                &mat_kind,
+                &mat_hardness,
+            );
+
+            // Verify zero surviving floating masonry voxels inside the inner 0.65 * r blast core!
+            let core_r = radius * CORE_CLEAN_FRAC;
+            let core_r_sq = core_r * core_r;
+            let mut core_survivors = 0usize;
+            for z in 0..d {
+                for y in 1..h {
+                    for x in 0..w {
+                        let dx = x as f32 + 0.5 - cx;
+                        let dy = y as f32 + 0.5 - cy;
+                        let dz = z as f32 + 0.5 - cz;
+                        if dx * dx + dy * dy + dz * dz <= core_r_sq
+                            && mats[x + w * y + (w * h) * z] != 0
+                        {
+                            core_survivors += 1;
+                        }
+                    }
+                }
+            }
+            (res.destroyed_indices.len(), core_survivors)
+        };
+
+        let (meteor_destroyed, meteor_core_survivors) = run_blast(7.0, 16.0);
+        let (cataclysm_destroyed, cataclysm_core_survivors) = run_blast(10.0, 24.0);
+
+        assert_eq!(
+            meteor_core_survivors, 0,
+            "Meteor (r=7.0) left {meteor_core_survivors} floating voxels inside 0.65*r core"
+        );
+        assert_eq!(
+            cataclysm_core_survivors, 0,
+            "Cataclysm (r=10.0) left {cataclysm_core_survivors} floating voxels inside 0.65*r core"
+        );
+        assert!(
+            meteor_destroyed >= 800,
+            "Meteor (r=7.0) should carve deep masonry cavity (got {meteor_destroyed})"
+        );
+        assert!(
+            cataclysm_destroyed > meteor_destroyed * 2,
+            "Cataclysm (r=10.0, {cataclysm_destroyed}) must vastly out-carve Meteor (r=7.0, {meteor_destroyed})"
+        );
+    }
+
+    #[test]
+    fn meteor_crater_severing_tower_base_collapses_entire_upper_tower() {
+        let (w, h, d) = (48, 32, 48);
+        let stride_z = w * h;
+        let total = stride_z * d;
+        let mut mats = vec![0u8; total];
+        let mut hp = vec![0u8; total];
+        let mut soot = vec![0u8; total];
+        let flags = vec![0u8; total];
+        let mat_kind = [0u8, BRICK_KIND_INDESTRUCTIBLE, 1];
+        let mat_hardness = [0u8, 255, 4];
+        let idx = |x: usize, y: usize, z: usize| x + w * y + stride_z * z;
+
+        // Ground bedrock at y = 0.
+        for z in 10..38 {
+            for x in 10..38 {
+                let i = idx(x, 0, z);
+                mats[i] = 1;
+                hp[i] = 255;
+            }
+        }
+        // Masonry tower base (x=20..28, z=20..28, y=1..=24; 8x8x24 = 1,536 voxels).
+        for z in 20..28 {
+            for y in 1..=24 {
+                for x in 20..28 {
+                    let i = idx(x, y, z);
+                    mats[i] = 2;
+                    hp[i] = 2;
+                }
+            }
+        }
+
+        // Fire a Meteor (r = 7.0, power = 18.0) centered inward at the base of the 8x8 tower!
+        let crater = carve_crater_in_place(
+            w,
+            h,
+            d,
+            24.0,
+            4.0,
+            24.0,
+            7.0,
+            18.0,
+            0,
+            99,
+            &mut mats,
+            &mut hp,
+            &mut soot,
+            &flags,
+            &mat_kind,
+            &mat_hardness,
+        );
+        assert!(
+            !crater.support_seeds.is_empty(),
+            "carved cavity must emit support_seeds for collapse BFS"
+        );
+
+        let mut ws = crate::collapse::CollapseWorkspace::default();
+        let islands = ws.find_detached_islands([w, h, d], &mats, &flags, &crater.support_seeds, 16);
+        assert!(
+            !islands.is_empty(),
+            "Meteor blast severing tower base must detach upper tower section"
+        );
+        // The entire upper tower (y ~ 11..=24, >= 800 voxels) must drop in one cohesive island!
+        assert!(
+            islands[0].len() >= 800,
+            "expected massive upper tower drop (>= 800 voxels), got {}",
+            islands[0].len()
+        );
     }
 }

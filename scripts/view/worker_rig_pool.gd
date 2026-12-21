@@ -12,6 +12,8 @@ extends Node3D
 ## - Golden Voxel Piñata: faceted HDR gold voxel star-crown + rotating diamond aura + 4 orbiting micro-cubes.
 ## - Echo Clones (up to 3): translucent cyan-rimmed holographic voxel batters + shrinking ground lifetime rings.
 
+const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
+
 const MAX_AI_BATTERS: int = 8
 const MAX_CANNONS: int = 2
 const MAX_DRONES: int = 2
@@ -54,15 +56,24 @@ var _echo_bats: Array[Node3D] = []
 var _echo_rings: Array[MeshInstance3D] = []
 var _echo_ring_mats: Array[StandardMaterial3D] = []
 
-# 2 Flank Pitching Cannons
+# 2 Flank Pitching Cannons (6 physical barrel evolution tiers Lv 1..250)
 var _cannon_roots: Array[Node3D] = []
 var _cannon_barrels: Array[Node3D] = []
+var _cannon_barrel_meshes: Array[MeshInstance3D] = []
+var _cannon_barrel_tier_meshes: Array[ArrayMesh] = []
 var _cannon_recoil: PackedFloat32Array = PackedFloat32Array()
+var _cannon_visual_tier: int = 0
 
-# 2 Hovering Quad-Pod Scrap Magnet Drones
+# 2 Hovering Quad-Pod Scrap Magnet Drones (escalating collector rings by tier)
 var _drone_roots: Array[Node3D] = []
 var _drone_pod_rotors: Array[Array] = []
 var _drone_cores: Array[MeshInstance3D] = []
+var _drone_core_mats: Array[StandardMaterial3D] = []
+var _drone_outer_rings: Array[MeshInstance3D] = []
+var _drone_halo_rings: Array[MeshInstance3D] = []
+var _drone_ring_mats: Array[StandardMaterial3D] = []
+var _drone_visual_tier: int = 0
+var _crew_visual_tier: int = 0
 
 # Sideline Specialists (Pyro Mortar, Cryo Spire, Tesla Coil, Demo Sapper)
 var _pyro_pylon: Node3D
@@ -462,7 +473,10 @@ func _build_pitching_cannons() -> void:
 	_cannon_recoil.fill(0.0)
 
 	var carriage_mesh: ArrayMesh = _make_cannon_carriage_mesh()
-	var barrel_mesh: ArrayMesh = _make_cannon_barrel_mesh()
+	_cannon_barrel_tier_meshes.clear()
+	for t: int in range(6):
+		_cannon_barrel_tier_meshes.append(_build_voxel_mesh(UpgradeTierVisualsScript.build_cannon_barrel_cells(t), 0.125))
+	var barrel_mesh: ArrayMesh = _cannon_barrel_tier_meshes[0]
 
 	var hopper_mat := StandardMaterial3D.new()
 	hopper_mat.albedo_color = Color(0.32, 0.96, 1.0)
@@ -508,6 +522,7 @@ func _build_pitching_cannons() -> void:
 
 		_cannon_roots.append(root)
 		_cannon_barrels.append(barrel_pivot)
+		_cannon_barrel_meshes.append(bar_mi)
 
 
 func _make_cannon_carriage_mesh() -> ArrayMesh:
@@ -632,12 +647,47 @@ func _build_magnet_drones() -> void:
 		hull.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(hull)
 
-		# Pulsing cyan crystal core under central frame
+		# Pulsing cyan crystal core under central frame + tier collector rings
+		var d_core_mat := core_mat.duplicate() as StandardMaterial3D
 		var core_mi := MeshInstance3D.new()
 		core_mi.mesh = core_box
-		core_mi.material_override = core_mat
+		core_mi.material_override = d_core_mat
 		core_mi.position = Vector3(0.0, -0.04, 0.0)
 		root.add_child(core_mi)
+
+		var ring_mat := StandardMaterial3D.new()
+		ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		ring_mat.albedo_color = Color(0.32, 0.94, 1.0, 0.72)
+
+		var outer_torus := TorusMesh.new()
+		outer_torus.inner_radius = 0.88
+		outer_torus.outer_radius = 1.00
+		outer_torus.rings = 8
+		outer_torus.ring_segments = 4
+		var outer_ring := MeshInstance3D.new()
+		outer_ring.name = "DroneOuterRing"
+		outer_ring.mesh = outer_torus
+		outer_ring.material_override = ring_mat
+		outer_ring.position = Vector3(0.0, 0.04, 0.0)
+		outer_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		outer_ring.visible = false
+		root.add_child(outer_ring)
+
+		var halo_torus := TorusMesh.new()
+		halo_torus.inner_radius = 1.12
+		halo_torus.outer_radius = 1.24
+		halo_torus.rings = 8
+		halo_torus.ring_segments = 4
+		var halo_ring := MeshInstance3D.new()
+		halo_ring.name = "DroneHaloRing"
+		halo_ring.mesh = halo_torus
+		halo_ring.material_override = ring_mat
+		halo_ring.position = Vector3(0.0, 0.28, 0.0)
+		halo_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		halo_ring.visible = false
+		root.add_child(halo_ring)
 
 		# 4 spinning ducted pod rotors
 		var pods: Array = []
@@ -666,6 +716,10 @@ func _build_magnet_drones() -> void:
 		_drone_roots.append(root)
 		_drone_pod_rotors.append(pods)
 		_drone_cores.append(core_mi)
+		_drone_core_mats.append(d_core_mat)
+		_drone_outer_rings.append(outer_ring)
+		_drone_halo_rings.append(halo_ring)
+		_drone_ring_mats.append(ring_mat)
 
 
 func _make_drone_body_mesh() -> ArrayMesh:
@@ -1126,6 +1180,39 @@ func trigger_cannon_recoil(slot_idx: int) -> void:
 	_cannon_recoil[idx] = 1.0
 
 
+func set_visual_tiers(cannon_tier: int, drone_tier: int, crew_tier: int) -> void:
+	_ensure_built()
+	var ct: int = clampi(cannon_tier, 0, 5)
+	if ct != _cannon_visual_tier:
+		_cannon_visual_tier = ct
+		if ct < _cannon_barrel_tier_meshes.size():
+			for bmi: MeshInstance3D in _cannon_barrel_meshes:
+				bmi.mesh = _cannon_barrel_tier_meshes[ct]
+
+	var dt_v: int = clampi(drone_tier, 0, 5)
+	if dt_v != _drone_visual_tier:
+		_drone_visual_tier = dt_v
+		var dspec: Dictionary = UpgradeTierVisualsScript.get_drone_tier_visual(dt_v)
+		var r_sc: float = float(dspec["ring_scale"])
+		var show_outer: bool = bool(dspec["show_outer_ring"])
+		var show_halo: bool = bool(dspec["show_halo_ring"])
+		var accent: Color = dspec["accent"]
+		var core_e: float = float(dspec["core_energy"])
+		for i: int in range(_drone_outer_rings.size()):
+			_drone_outer_rings[i].visible = show_outer
+			_drone_outer_rings[i].scale = Vector3(r_sc, 1.0, r_sc)
+			_drone_halo_rings[i].visible = show_halo
+			_drone_halo_rings[i].scale = Vector3(r_sc, 1.0, r_sc)
+			_drone_ring_mats[i].albedo_color = Color(accent.r, accent.g, accent.b, 0.72)
+			_drone_core_mats[i].emission = accent
+			_drone_core_mats[i].emission_energy_multiplier = core_e
+
+	var crt: int = clampi(crew_tier, 0, 5)
+	if crt != _crew_visual_tier:
+		_crew_visual_tier = crt
+		_batter_style_cache.fill(-1)
+
+
 func clear_all() -> void:
 	_ensure_built()
 	for r: Node3D in _batter_roots:
@@ -1272,21 +1359,22 @@ func _sync_ai_batter(idx: int, is_pro: bool, pos: Vector3, vel: Vector3, yaw: fl
 	root.position = pos
 	root.rotation = Vector3(0.0, yaw, 0.0)
 
-	var style_key: int = (10 if is_pro else 0) + rank
+	var style_key: int = (10 if is_pro else 0) + maxi(rank, mini(_crew_visual_tier, RANK_COLORS.size() - 1))
 	if style_key != _batter_style_cache[idx]:
 		_batter_style_cache[idx] = style_key
+		var eff_rank: int = maxi(rank, mini(_crew_visual_tier, RANK_COLORS.size() - 1))
 		_batter_rookie_bodies[idx].visible = not is_pro
 		_batter_pro_bodies[idx].visible = is_pro
-		_batter_visor_nodes[idx].visible = is_pro
-		_batter_crest_nodes[idx].visible = is_pro
-		var r_col: Color = RANK_COLORS[rank]
+		_batter_visor_nodes[idx].visible = is_pro or (_crew_visual_tier >= 3)
+		_batter_crest_nodes[idx].visible = is_pro or (_crew_visual_tier >= 2)
+		var r_col: Color = RANK_COLORS[eff_rank]
 		_batter_hat_mats[idx].albedo_color = r_col
 		_batter_hat_mats[idx].emission = r_col
-		_batter_hat_mats[idx].emission_energy_multiplier = 0.0 if rank == 0 else (0.60 * float(rank))
-		_batter_bat_mats[idx].albedo_color = Color(0.98, 0.84, 0.28) if is_pro else (r_col if rank >= 2 else Color(0.84, 0.64, 0.36))
-		_batter_bat_mats[idx].metallic = 0.85 if (is_pro or rank >= 2) else 0.15
+		_batter_hat_mats[idx].emission_energy_multiplier = 0.0 if eff_rank == 0 else (0.60 * float(eff_rank))
+		_batter_bat_mats[idx].albedo_color = Color(0.98, 0.84, 0.28) if is_pro else (r_col if eff_rank >= 2 else Color(0.84, 0.64, 0.36))
+		_batter_bat_mats[idx].metallic = 0.85 if (is_pro or eff_rank >= 2) else 0.15
 		_batter_bat_mats[idx].emission = r_col
-		_batter_bat_mats[idx].emission_energy_multiplier = 0.85 if is_pro else (0.0 if rank < 2 else (0.65 * float(rank - 1)))
+		_batter_bat_mats[idx].emission_energy_multiplier = 0.85 if is_pro else (0.0 if eff_rank < 2 else (0.65 * float(eff_rank - 1)))
 
 	var spd: float = Vector2(vel.x, vel.z).length()
 	if spd > 0.35:
@@ -1328,6 +1416,10 @@ func _sync_drone(idx: int, pos: Vector3, dt: float) -> void:
 		(r_piv as Node3D).rotation.y += dt * 26.0
 	var pulse: float = 1.0 + 0.12 * sin(_time * 7.5 + float(idx))
 	_drone_cores[idx].scale = Vector3.ONE * pulse
+	if idx < _drone_outer_rings.size() and _drone_outer_rings[idx].visible:
+		_drone_outer_rings[idx].rotation.y -= dt * 3.5
+	if idx < _drone_halo_rings.size() and _drone_halo_rings[idx].visible:
+		_drone_halo_rings[idx].rotation = Vector3(sin(_time * 2.5) * 0.25, _time * 4.2, cos(_time * 2.5) * 0.25)
 
 
 func _sync_specialists(sim: GameSim) -> void:

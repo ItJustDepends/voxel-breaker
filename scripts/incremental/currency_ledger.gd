@@ -10,6 +10,14 @@ extends RefCounted
 
 const IDS: PackedStringArray = ["scrap", "shards", "essence", "permits", "relics"]
 const EMA_BUCKETS: int = 10
+const SCRAP_WINDOW_SECS: int = 60
+const SCRAP_BUCKET_IDS: PackedStringArray = ["manual", "crew", "elemental", "contracts"]
+const SCRAP_BUCKET_LABELS: Dictionary = {
+	"manual": "Manual Batting",
+	"crew": "Hired Crew",
+	"elemental": "Elemental & Reactions",
+	"contracts": "Demolition Contracts",
+}
 
 
 class CurrencyAccount extends RefCounted:
@@ -140,8 +148,17 @@ class CurrencyAccount extends RefCounted:
 
 var _accounts: Dictionary = {}
 
+# 4-bucket rolling 60s Scrap attribution ring (4 x 60 = 240 flat floats, zero alloc)
+var _scrap_ring: PackedFloat64Array = PackedFloat64Array()
+var _scrap_ring_idx: int = 0
+var _scrap_ring_timer: float = 0.0
+var _scrap_ring_elapsed_sec: int = 1
+var best_scrap_per_sec: float = 0.0
+
 
 func _init() -> void:
+	_scrap_ring.resize(SCRAP_BUCKET_IDS.size() * SCRAP_WINDOW_SECS)
+	_scrap_ring.fill(0.0)
 	_build_accounts()
 
 
@@ -176,6 +193,68 @@ func _build_accounts() -> void:
 
 func reset_all() -> void:
 	_build_accounts()
+	_reset_scrap_ring()
+	best_scrap_per_sec = 0.0
+
+
+static func classify_scrap_source(source_tag: String) -> String:
+	var tag: String = source_tag.to_lower()
+	if tag == "contracts" or tag == "contract":
+		return "contracts"
+	if (
+		tag == "crew"
+		or tag == "worker"
+		or tag == "cannon"
+		or tag == "drone"
+		or tag == "sapper"
+		or tag == "orbital"
+		or tag == "auto_refinery"
+		or tag == "offline"
+	):
+		return "crew"
+	if (
+		tag == "elemental"
+		or tag == "reactions"
+		or tag == "reaction"
+		or tag == "poison"
+		or tag == "burn"
+		or tag == "frost"
+		or tag == "lightning"
+		or tag == "shock"
+		or tag == "flyby"
+		or tag == "magma"
+	):
+		return "elemental"
+	return "manual"
+
+
+func _reset_scrap_ring() -> void:
+	if _scrap_ring.size() != SCRAP_BUCKET_IDS.size() * SCRAP_WINDOW_SECS:
+		_scrap_ring.resize(SCRAP_BUCKET_IDS.size() * SCRAP_WINDOW_SECS)
+	_scrap_ring.fill(0.0)
+	_scrap_ring_idx = 0
+	_scrap_ring_timer = 0.0
+	_scrap_ring_elapsed_sec = 1
+
+
+func _record_scrap_bucket(amount: float, source_tag: String) -> void:
+	if amount <= 0.0 or is_nan(amount) or is_inf(amount):
+		return
+	# Exclude offline lump-sum payouts from distorting live 60s Scrap/s rate & peak record
+	if source_tag == "offline":
+		return
+	var bucket: String = classify_scrap_source(source_tag)
+	var b_idx: int = 0
+	match bucket:
+		"crew":
+			b_idx = 1
+		"elemental":
+			b_idx = 2
+		"contracts":
+			b_idx = 3
+		_:
+			b_idx = 0
+	_scrap_ring[b_idx * SCRAP_WINDOW_SECS + _scrap_ring_idx] += amount
 
 
 func get_account(id: String) -> CurrencyAccount:
@@ -264,6 +343,8 @@ func earn(id: String, base_amount: float, source_tag: String = "voxels", extra_m
 	if gained <= 0.0 or is_nan(gained) or is_inf(gained):
 		return 0.0
 	acct.record_credit(gained, source_tag)
+	if id == "scrap":
+		_record_scrap_bucket(gained, source_tag)
 	return gained
 
 
@@ -278,6 +359,8 @@ func grant_raw(id: String, amount: float, source_tag: String = "grant") -> float
 		acct.unlocked = true
 		acct.discovered = true
 	acct.record_credit(val, source_tag)
+	if id == "scrap":
+		_record_scrap_bucket(val, source_tag)
 	return val
 
 
@@ -336,6 +419,63 @@ func _make_unlock_event(acct: CurrencyAccount) -> Dictionary:
 func tick(dt: float) -> void:
 	for id: String in IDS:
 		(_accounts[id] as CurrencyAccount).tick(dt)
+	if dt <= 0.0:
+		return
+	_scrap_ring_timer += dt
+	while _scrap_ring_timer >= 1.0:
+		_scrap_ring_timer -= 1.0
+		var window_sec: float = float(clampi(_scrap_ring_elapsed_sec, 1, SCRAP_WINDOW_SECS))
+		var total_window: float = 0.0
+		for i: int in range(_scrap_ring.size()):
+			total_window += _scrap_ring[i]
+		var cur_rate: float = total_window / window_sec
+		var scrap_ema: float = (_accounts["scrap"] as CurrencyAccount).ema_rate
+		var peak_cand: float = maxf(cur_rate, scrap_ema)
+		if peak_cand > best_scrap_per_sec:
+			best_scrap_per_sec = peak_cand
+		_scrap_ring_idx = (_scrap_ring_idx + 1) % SCRAP_WINDOW_SECS
+		for b: int in range(SCRAP_BUCKET_IDS.size()):
+			_scrap_ring[b * SCRAP_WINDOW_SECS + _scrap_ring_idx] = 0.0
+		_scrap_ring_elapsed_sec = mini(SCRAP_WINDOW_SECS, _scrap_ring_elapsed_sec + 1)
+
+
+func get_production_report() -> Dictionary:
+	var window_sec: float = clampf(float(_scrap_ring_elapsed_sec) + _scrap_ring_timer, 1.0, float(SCRAP_WINDOW_SECS))
+	var sums: PackedFloat64Array = PackedFloat64Array()
+	sums.resize(SCRAP_BUCKET_IDS.size())
+	sums.fill(0.0)
+	var total_sum: float = 0.0
+	for b: int in range(SCRAP_BUCKET_IDS.size()):
+		var base_off: int = b * SCRAP_WINDOW_SECS
+		var b_sum: float = 0.0
+		for s: int in range(SCRAP_WINDOW_SECS):
+			b_sum += _scrap_ring[base_off + s]
+		sums[b] = b_sum
+		total_sum += b_sum
+
+	var total_rate: float = total_sum / window_sec
+	var peak_rate: float = maxf(best_scrap_per_sec, maxf(total_rate, (_accounts["scrap"] as CurrencyAccount).peak_rate))
+	if peak_rate > best_scrap_per_sec:
+		best_scrap_per_sec = peak_rate
+
+	var breakdown: Array[Dictionary] = []
+	for b: int in range(SCRAP_BUCKET_IDS.size()):
+		var bid: String = SCRAP_BUCKET_IDS[b]
+		var b_rate: float = sums[b] / window_sec
+		var pct: float = (sums[b] / total_sum * 100.0) if total_sum > 1e-9 else 0.0
+		breakdown.append({
+			"id": bid,
+			"label": str(SCRAP_BUCKET_LABELS[bid]),
+			"rate": b_rate,
+			"pct": pct,
+		})
+
+	return {
+		"scrap_per_sec": total_rate,
+		"scrap_per_min": total_rate * 60.0,
+		"best_scrap_per_sec": best_scrap_per_sec,
+		"breakdown": breakdown,
+	}
 
 
 func reset_for_ascension(retain_fractions: Dictionary = {}) -> void:
@@ -352,6 +492,7 @@ func reset_for_ascension(retain_fractions: Dictionary = {}) -> void:
 			acct.run_earned = 0.0
 			acct.reset_rate()
 			acct.source_breakdown.clear()
+	_reset_scrap_ring()
 
 
 func get_tooltip_breakdown(id: String) -> Dictionary:
@@ -377,6 +518,7 @@ func to_dict() -> Dictionary:
 	var out: Dictionary = {}
 	for id: String in IDS:
 		out[id] = (_accounts[id] as CurrencyAccount).to_dict()
+	out["best_scrap_per_sec"] = best_scrap_per_sec
 	return out
 
 
@@ -386,5 +528,11 @@ func from_dict(d: Dictionary) -> void:
 	for id: String in IDS:
 		if d.has(id) and d[id] is Dictionary:
 			(_accounts[id] as CurrencyAccount).from_dict(d[id] as Dictionary)
-	(_accounts["scrap"] as CurrencyAccount).unlocked = true
-	(_accounts["scrap"] as CurrencyAccount).discovered = true
+	var scrap_acct: CurrencyAccount = _accounts["scrap"]
+	scrap_acct.unlocked = true
+	scrap_acct.discovered = true
+	_reset_scrap_ring()
+	var saved_best: float = float(d.get("best_scrap_per_sec", scrap_acct.peak_rate))
+	if is_nan(saved_best) or is_inf(saved_best):
+		saved_best = 0.0
+	best_scrap_per_sec = maxf(0.0, maxf(saved_best, scrap_acct.peak_rate))

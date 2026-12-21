@@ -6,6 +6,7 @@ extends RefCounted
 ## forecourt batting zone so they only catch/return balls that slip past the player.
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 
 const PLAYER_RESERVE_RADIUS: float = 3.5
 const PLAYER_RESERVE_CONE_COS: float = 0.9271838545667874 # cos(deg_to_rad(22.0))
@@ -45,7 +46,7 @@ var _backline_min_z: float = VoxelTypes.PLAYER_MAX_Z + BalanceConfigScript.BACKL
 var _backline_max_z: float = VoxelTypes.COURT_MAX.z - 0.85
 
 var _cannon_timers: PackedFloat32Array = PackedFloat32Array([0.0, 0.35])
-var _drone_scrap_timer: float = 0.0
+var _idle_crew_scrap_timer: float = 0.0
 var _pyro_timer: float = 0.0
 var _cryo_timer: float = 0.0
 var _tesla_timer: float = 0.0
@@ -78,7 +79,7 @@ func _init() -> void:
 func reset_timers() -> void:
 	_cannon_timers[0] = 0.15
 	_cannon_timers[1] = 0.50
-	_drone_scrap_timer = 0.0
+	_idle_crew_scrap_timer = 0.0
 	_pyro_timer = 1.5
 	_cryo_timer = 1.0
 	_tesla_timer = 1.8
@@ -295,7 +296,44 @@ func step(sim: GameSim, dt: float) -> Array[Dictionary]:
 	# 8. Step Orbital Wrecking Beam (colossal sky-to-earth strike)
 	_step_orbital_beam(sim, dt, hype_mult, counts, core_positions, events)
 
+	# 9. Step steady 1 Hz idle crew Scrap/s synced 1:1 with EconomyState.get_idle_crew_base_scrap_per_sec()
+	step_idle_income(sim, dt, events)
+
 	return events
+
+
+func step_idle_income(
+	sim: GameSim,
+	dt: float,
+	out_events: Array[Dictionary]
+) -> void:
+	if sim == null or dt <= 0.0 or sim.economy == null:
+		return
+	_idle_crew_scrap_timer += dt
+	if _idle_crew_scrap_timer < 1.0:
+		return
+	var pulses: int = int(floor(_idle_crew_scrap_timer))
+	_idle_crew_scrap_timer -= float(pulses)
+	var base_sps: float = sim.economy.get_idle_crew_base_scrap_per_sec(sim.material_tier)
+	if base_sps <= 0.0:
+		return
+	var gained: float = sim.economy.add_scrap(base_sps * float(pulses), 1.0, "crew")
+	if gained > 0.0:
+		var pop_pos: Vector3 = crew[SLOT_DRONE_START].pos if crew[SLOT_DRONE_START].active else Vector3(0.0, 2.8, _infield_min_z + 1.5)
+		out_events.append({
+			"type": "scrap_gain",
+			"pos": pop_pos,
+			"amount": gained,
+			"source": "crew_idle",
+		})
+
+
+func get_cannon_cadence(econ: EconomyStateScript, hype_mult: float = 1.0) -> float:
+	if econ == null:
+		return 1.15
+	var n_cannon: int = maxi(1, econ.unit_counts[VoxelTypes.CrewUnitId.PITCHING_CANNON])
+	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
+	return maxf(0.08, 1.15 / ((1.0 + 0.30 * float(n_cannon - 1)) * clampf(hype_mult, 1.0, 2.5) * twin_mult))
 
 
 func _tag_player_reserved_balls(
@@ -452,6 +490,7 @@ func _step_ai_batters(
 				target_ball.dmg_mult = maxf(2.0, base_ball_dmg * 2.0 * stack_mult * rank_mult * team_batter_dmg_mult * (2.5 if is_pro else 1.0))
 				target_ball.pierce_charges = 1 if is_pro else 0
 				target_ball.meteor = false
+				target_ball.impact_tier = 0
 				target_ball.speed = out_spd
 				target_ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * out_spd, out_spd)
 				target_ball.pos.z = minf(target_ball.pos.z, m.pos.z - 0.70)
@@ -461,8 +500,7 @@ func _step_ai_batters(
 					target_ball.element = sim.player.state.bat_element
 					target_ball.elem_charges = maxi(target_ball.elem_charges, 3)
 
-				if econ.rally_fever < 2.0:
-					econ.rally_fever = minf(2.0, econ.rally_fever + 0.04)
+				econ.bump_crew_rally_fever(0.08, 4.0)
 
 				out_events.append({
 					"type": "worker_hit",
@@ -517,6 +555,7 @@ func _step_pitching_cannons(
 				b_storm.dmg_mult = maxf(2.0, float(econ.cached_ball_dmg) * 2.0)
 				b_storm.pierce_charges = 1
 				b_storm.meteor = false
+				b_storm.impact_tier = 0
 				b_storm.forecourt_bounces = 0
 				b_storm.split_gen = 0
 				out_events.append({
@@ -538,7 +577,10 @@ func _step_pitching_cannons(
 	var team_batter_dmg_mult: float = 1.0 + 0.12 * float(total_batter_heads)
 	var team_batter_spd_mult: float = minf(1.35, 1.0 + 0.12 * float(total_batter_heads) * 0.25)
 
-	var cadence: float = maxf(0.16, 1.15 / ((1.0 + 0.30 * float(n_cannon - 1)) * clampf(hype_mult, 1.0, 2.5)))
+	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
+	var recycle_mult: float = maxf(1.0, econ.get_recycle_speed_mult())
+	var has_twin_salvo: bool = (econ.get_level("syn_twin_cannons") > 0)
+	var cadence: float = get_cannon_cadence(econ, hype_mult)
 	var vis_cannons: int = mini(SLOT_CANNON_COUNT, n_cannon)
 	for c_i: int in range(vis_cannons):
 		var mc: VoxelTypes.CrewMemberState = crew[SLOT_CANNON_START + c_i]
@@ -550,7 +592,7 @@ func _step_pitching_cannons(
 
 		var ready_ball: VoxelTypes.BallState = _find_free_ball_slot(sim.balls, econ.cached_max_balls, false)
 		if ready_ball == null:
-			_cannon_timers[c_i] = 0.12
+			_cannon_timers[c_i] = maxf(0.03, 0.12 / recycle_mult)
 			continue
 
 		_cannon_timers[c_i] = cadence
@@ -562,6 +604,7 @@ func _step_pitching_cannons(
 			dir = Vector3(dir.x, dir.y, -0.55).normalized()
 
 		var spd: float = minf(sim.tempo.outbound_max_speed, sim.tempo.outbound_base_speed * team_batter_spd_mult)
+		var shot_dmg: float = maxf(2.0, float(econ.cached_ball_dmg) * 2.0 * team_batter_dmg_mult * (1.0 + 0.15 * float(n_cannon - 1)) * twin_mult)
 		ready_ball.active = true
 		ready_ball.is_split_echo = false
 		ready_ball.echo_life = 0.0
@@ -576,14 +619,17 @@ func _step_pitching_cannons(
 		ready_ball.vel = SweptPhysics.enforce_speed_and_min_vz(dir * spd, spd)
 		ready_ball.radius = VoxelTypes.BALL_RADIUS
 		ready_ball.return_gravity = sim.tempo.return_gravity
-		ready_ball.dmg_mult = maxf(2.0, float(econ.cached_ball_dmg) * 2.0 * team_batter_dmg_mult * (1.0 + 0.15 * float(n_cannon - 1)))
+		ready_ball.dmg_mult = shot_dmg
 		ready_ball.pierce_charges = 0
 		ready_ball.meteor = false
+		ready_ball.impact_tier = 0
 		ready_ball.forecourt_bounces = 0
 		ready_ball.split_gen = 0
 		ready_ball.overcharged = false
 		ready_ball.element = VoxelTypes.Element.NONE
 		ready_ball.elem_charges = 0
+
+		econ.bump_crew_rally_fever(0.08, 4.0)
 
 		out_events.append({
 			"type": "cannon_fire",
@@ -594,6 +640,38 @@ func _step_pitching_cannons(
 			"storm": false,
 			"ball_id": ready_ball.id,
 		})
+
+		# Twin-Barrel Synergy: launch a twin-barrel companion echo shot when a pool slot is free!
+		if has_twin_salvo:
+			var twin_ball: VoxelTypes.BallState = _find_free_ball_slot(sim.balls, econ.cached_max_balls, true)
+			if twin_ball != null:
+				var fan_sign: float = 1.0 if c_i == 0 else -1.0
+				var twin_dir: Vector3 = dir.rotated(Vector3.UP, deg_to_rad(5.5 * fan_sign)).normalized()
+				if twin_dir.z > -0.35:
+					twin_dir = Vector3(twin_dir.x, twin_dir.y, -0.55).normalized()
+				twin_ball.active = true
+				twin_ball.is_split_echo = true
+				twin_ball.echo_life = 8.0
+				twin_ball.recycle_timer = 0.0
+				twin_ball.worker_shot = true
+				twin_ball.last_hit_source = "crew"
+				twin_ball.missed_by_player = false
+				twin_ball.reserved_for_player = false
+				twin_ball.pos = muzzle + Vector3(fan_sign * 0.35, 0.0, 0.0)
+				twin_ball.prev_pos = twin_ball.pos
+				twin_ball.speed = spd
+				twin_ball.vel = SweptPhysics.enforce_speed_and_min_vz(twin_dir * spd, spd)
+				twin_ball.radius = VoxelTypes.BALL_RADIUS
+				twin_ball.return_gravity = sim.tempo.return_gravity
+				twin_ball.dmg_mult = shot_dmg * 0.75
+				twin_ball.pierce_charges = 0
+				twin_ball.meteor = false
+				twin_ball.impact_tier = 0
+				twin_ball.forecourt_bounces = 0
+				twin_ball.split_gen = 1
+				twin_ball.overcharged = false
+				twin_ball.element = VoxelTypes.Element.NONE
+				twin_ball.elem_charges = 0
 
 
 func _step_magnet_drones(
@@ -634,20 +712,6 @@ func _step_magnet_drones(
 					"pos": o.pos,
 					"by_drone": true,
 				})
-
-	# Periodic rubble-scrap vacuum collection (1 Hz)
-	_drone_scrap_timer += dt
-	if _drone_scrap_timer >= 1.0:
-		_drone_scrap_timer -= 1.0
-		var base_scrap: float = float(n_drone) * 6.0 * maxf(1.0, float(sim.material_tier))
-		var gained: float = float(sim.economy.add_scrap(base_scrap, 1.0, "drone"))
-		if gained > 0.0:
-			out_events.append({
-				"type": "scrap_gain",
-				"pos": crew[SLOT_DRONE_START].pos,
-				"amount": gained,
-				"source": "drone",
-			})
 
 
 func _step_elemental_specialists(
@@ -929,15 +993,8 @@ static func _stack_to_rank(stack: int) -> int:
 	return 0 # Bronze
 
 
-static func _has_frenzy(econ: Variant, ftype: int) -> bool:
-	if econ == null:
-		return false
-	if econ.has_method("has_frenzy"):
-		return bool(econ.call("has_frenzy", ftype))
-	for f: Dictionary in econ.active_frenzies:
-		if int(f.get("type", 0)) == ftype and float(f.get("remaining", f.get("time_left", 0.0))) > 0.0:
-			return true
-	return false
+static func _has_frenzy(econ: EconomyStateScript, ftype: int) -> bool:
+	return econ != null and econ.has_frenzy(ftype)
 
 
 func _next_hash() -> int:
