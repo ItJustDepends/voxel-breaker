@@ -16,6 +16,7 @@ const COL_FIRE := Color(1.0, 0.42, 0.08)
 const COL_FROST := Color(0.45, 0.94, 1.0)
 const COL_LIGHTNING := Color(0.76, 0.36, 1.0)
 const COL_POISON := Color(0.24, 0.96, 0.34)
+const COL_VOID := Color(0.70, 0.44, 1.0)
 const COL_METEOR := Color(1.0, 0.80, 0.16)
 
 var _built: bool = false
@@ -959,6 +960,8 @@ func _element_color(elem: int, meteor: bool, sweet_imminent: bool) -> Color:
 			return COL_LIGHTNING
 		4:
 			return COL_POISON
+		5:
+			return COL_VOID
 		_:
 			return COL_DEFAULT
 

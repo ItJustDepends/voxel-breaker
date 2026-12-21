@@ -862,7 +862,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 				trigger_callout("CONTRACT READY · CLEAR STAGE!", COL_CYAN, 5, 1.2)
 		"orb_caught":
 			var oe: int = int(ev.get("element", 0))
-			var en: String = "FIRE" if oe == VoxelTypes.Element.FIRE else ("FROST" if oe == VoxelTypes.Element.FROST else ("LIGHTNING" if oe == VoxelTypes.Element.LIGHTNING else ("POISON" if oe == 4 else "NEUTRAL")))
+			var en: String = "FIRE" if oe == VoxelTypes.Element.FIRE else ("FROST" if oe == VoxelTypes.Element.FROST else ("LIGHTNING" if oe == VoxelTypes.Element.LIGHTNING else ("POISON" if oe == 4 else ("VOID" if oe == 5 else "NEUTRAL"))))
 			var ec: Color = Color(1.0, 0.36, 0.10, 1.0) if oe == VoxelTypes.Element.FIRE else (Color(0.42, 0.94, 1.0, 1.0) if oe == VoxelTypes.Element.FROST else (Color(0.84, 0.56, 1.0, 1.0) if oe == VoxelTypes.Element.LIGHTNING else (Color(0.32, 0.96, 0.36, 1.0) if oe == 4 else COL_CYAN)))
 			if _colorblind_mode and oe > 0:
 				var cb: Dictionary = BalanceConfigScript.get_colorblind_glyph(oe)

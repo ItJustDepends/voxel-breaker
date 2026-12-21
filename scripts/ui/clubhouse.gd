@@ -105,3 +105,7 @@ static func trail_accent(trail_id: String) -> Color:
 
 static func poison_guide_entry() -> Array:
 	return ["Venom", "Poison acid splashes corrode voxels over time & prime toxic reactions."]
+
+
+static func void_guide_entry() -> Array:
+	return ["Singularity", "Void impacts open gravity wells that bend balls, crush voxels, then implode."]

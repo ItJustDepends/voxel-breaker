@@ -91,6 +91,8 @@ static func build_all_streams() -> Dictionary:
 	# Milestone 3: Lightning Fly-By, Poison, Echo Clones, Combo Break & Contracts
 	streams[&"lightning_flyby"] = _synth_lightning_flyby()
 	streams[&"poison_splash"] = _synth_poison_splash()
+	streams[&"void_well"] = _synth_void_well()
+	streams[&"void_implode"] = _synth_void_implode()
 	streams[&"echo_clone_deploy"] = _synth_echo_clone_deploy()
 	streams[&"echo_clone_swing"] = _synth_echo_clone_swing()
 	streams[&"combo_break"] = _synth_combo_break()
@@ -2111,6 +2113,81 @@ static func _synth_poison_splash() -> AudioStreamWAV:
 		e_splat *= d_splat
 		e_fizz *= d_fizz
 		e_bub *= d_bub
+	return _make_wav_from_pcm(bytes)
+
+
+# Void well opening: falling sub-bass "suck" + reversed airy swell that tightens into a click
+static func _synth_void_well() -> AudioStreamWAV:
+	var n: int = int(0.42 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var p_sub: float = 0.0
+	var p_mod: float = 0.0
+	var lp: float = 0.0
+	var bp_lo: float = 0.0
+	var s_seed: int = 618033
+	var click_at: int = int(0.36 * SAMPLE_RATE)
+	for i: int in range(n):
+		var t: float = float(i) * inv_n
+		# Pitch falls 180 Hz -> 38 Hz while a slow wobble gives it a vortex feel
+		var f_sub: float = lerpf(180.0, 38.0, sqrt(t))
+		p_sub += TAU * f_sub * inv_sr
+		p_mod += TAU * 7.5 * inv_sr
+		var sub: float = sin(p_sub + 0.6 * sin(p_mod)) * (0.75 * (1.0 - t * 0.35))
+		# Reversed-envelope filtered air: swells toward the end then is cut off
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * lerpf(0.05, 0.32, t)
+		bp_lo += (lp - bp_lo) * 0.04
+		var air: float = (lp - bp_lo) * t * t * 1.3
+		var click: float = 0.0
+		if i >= click_at:
+			var k: float = float(i - click_at) * inv_sr
+			click = sin(TAU * 1450.0 * k) * exp(-90.0 * k) * 0.5
+		var env_in: float = minf(1.0, float(i) / (0.012 * SAMPLE_RATE))
+		var env_out: float = 1.0 - maxf(0.0, (t - 0.9) / 0.1)
+		var s: float = tanh((sub + air + click) * env_in * env_out * 1.1)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Void implosion: inhaled noise pre-swell, hard low thump and a glassy dark crack tail
+static func _synth_void_implode() -> AudioStreamWAV:
+	var n: int = int(0.62 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var hit_at: int = int(0.09 * SAMPLE_RATE)
+	var p_thump: float = 0.0
+	var p_ring: float = 0.0
+	var lp: float = 0.0
+	var hp_prev: float = 0.0
+	var s_seed: int = 141421
+	for i: int in range(n):
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.18
+		var s: float = 0.0
+		if i < hit_at:
+			# Inhale: rising filtered noise
+			var u: float = float(i) / float(hit_at)
+			s = lp * u * u * 0.9
+		else:
+			var k: float = float(i - hit_at) * inv_sr
+			var f_thump: float = 34.0 + 120.0 * exp(-26.0 * k)
+			p_thump += TAU * f_thump * inv_sr
+			p_ring += TAU * 310.0 * inv_sr
+			var thump: float = sin(p_thump) * exp(-6.5 * k) * 1.25
+			var hp: float = w - hp_prev
+			hp_prev = w
+			var crack: float = hp * exp(-38.0 * k) * 0.55
+			var ring: float = sin(p_ring + 2.2 * sin(p_ring * 0.503)) * exp(-9.0 * k) * 0.22
+			s = thump + crack + ring + lp * exp(-14.0 * k) * 0.35
+		var env_out: float = 1.0 - maxf(0.0, (float(i) / float(n) - 0.9) / 0.1)
+		s = tanh(s * env_out * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 	return _make_wav_from_pcm(bytes)
 
 

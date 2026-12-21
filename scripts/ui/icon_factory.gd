@@ -57,6 +57,7 @@ const ALL_ICON_IDS: PackedStringArray = [
 	"refinery",
 	# Milestone 3: Poison, Echo Clone & Demolition Contracts
 	"poison",
+	"void",
 	"echo_clone",
 	"contract_mine",
 	"contract_parry",
@@ -92,6 +93,8 @@ static func _resolve_alias(id: String) -> String:
 			return "ball_lightning"
 		"ball_poison", "elem_poison":
 			return "poison"
+		"ball_void", "elem_void":
+			return "void"
 		"upg_max_balls":
 			return "ball_multi"
 		"upg_ball_dmg":
@@ -412,6 +415,8 @@ static func _build_icon(id: String) -> ImageTexture:
 			_draw_refinery()
 		"poison":
 			_draw_poison()
+		"void":
+			_draw_void()
 		"echo_clone":
 			_draw_echo_clone()
 		"contract_mine":
@@ -1054,6 +1059,22 @@ static func _draw_poison() -> void:
 	_apply_outline()
 	_px(25, 13, 185, 255, 110, 235, 2)
 	_px(6, 14, 150, 255, 92, 225, 2)
+
+
+static func _draw_void() -> void:
+	# Black singularity core with a tilted violet accretion ring and infalling sparks
+	_ring(16.0, 16.0, 10.0, 13.0, 112, 52, 210, 230)
+	_ring(16.0, 16.0, 7.5, 10.0, 176, 112, 255)
+	_shaded_sphere(16.0, 16.0, 7.0, Color(0.02, 0.01, 0.05), Color(0.08, 0.03, 0.16), Color(0.24, 0.10, 0.42), Color(0.78, 0.60, 1.0))
+	_disc(16.0, 16.0, 3.2, 6, 2, 14)
+	# Accretion band cutting across the core
+	_line(4, 19, 28, 13, 2, 214, 176, 255)
+	_line(6, 19, 26, 14, 1, 250, 240, 255)
+	# Infalling sparks
+	_px(5, 6, 230, 200, 255)
+	_px(26, 25, 210, 170, 255)
+	_px(27, 7, 190, 140, 255)
+	_apply_outline()
 
 
 static func _draw_echo_clone() -> void:

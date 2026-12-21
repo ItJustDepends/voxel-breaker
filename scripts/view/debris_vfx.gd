@@ -19,6 +19,10 @@ const MAX_SHOCKWAVES: int = 8
 const MAX_ORBITAL_BEAMS: int = 2
 const SMOKE_PLAYER_EXCLUSION_SQ: float = 3.5 * 3.5
 const ELEM_POISON: int = 4
+const ELEM_VOID: int = 5
+const VOID_CORE := Color(0.70, 0.44, 1.0, 1.0)
+const VOID_DEEP := Color(0.20, 0.06, 0.38, 1.0)
+const VOID_RIM := Color(0.92, 0.80, 1.0, 1.0)
 
 const EMIT_FLAGS: int = (
 	GPUParticles3D.EMIT_FLAG_POSITION
@@ -556,6 +560,10 @@ func spawn_explosion(pos: Vector3, radius: float, element: int = VoxelTypes.Elem
 		light_col = Color(0.24, 0.96, 0.34)
 		flash_col = Color(0.75, 2.4, 0.85)
 		smoke_base = Color(0.24, 0.42, 0.24)
+	elif element == ELEM_VOID:
+		light_col = VOID_CORE
+		flash_col = Color(1.6, 0.9, 2.8)
+		smoke_base = Color(0.16, 0.10, 0.24)
 
 	spawn_blast_light(pos, light_col, r * 4.8, 9.4, 0.24)
 	_spawn_flash_core(pos, r * 0.92, 0.13, flash_col)
@@ -619,6 +627,8 @@ func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelT
 		col = Color(0.78, 0.42, 1.0, 1.0)
 	elif element == ELEM_POISON:
 		col = Color(0.24, 0.96, 0.34, 1.0)
+	elif element == ELEM_VOID:
+		col = VOID_CORE
 	elif grade == VoxelTypes.HitGrade.BUNT:
 		col = Color(0.55, 0.88, 1.0, 1.0)
 		embers = 6
@@ -691,6 +701,14 @@ func spawn_element_fx(element: int, action: String, pos: Vector3, intensity: flo
 				_emit_shards(pos, Color(0.22, 0.88, 0.32), _scaled_count(int(6.0 * intensity)), 3.6, 9.5)
 				_emit_embers(pos, Color(0.38, 1.0, 0.42), _scaled_count(int(7.0 * intensity)), 2.8, 8.0)
 				spawn_blast_light(pos, Color(0.22, 0.96, 0.34), 6.5, 3.2 * intensity, 0.14)
+		ELEM_VOID:
+			if action == "crush":
+				_emit_shards(pos, VOID_DEEP, _scaled_count(2), 1.6, 4.2)
+				_emit_embers(pos, VOID_CORE, _scaled_count(2), 1.4, 3.6)
+			else:
+				_emit_embers(pos, VOID_CORE, _scaled_count(int(9.0 * intensity)), 3.0, 8.5)
+				_emit_shards(pos, VOID_DEEP, _scaled_count(int(5.0 * intensity)), 2.5, 7.0)
+				spawn_blast_light(pos, VOID_CORE, 7.0, 3.6 * intensity, 0.16)
 
 
 func spawn_poison_splash(pos: Vector3, radius: float = 1.6, intensity: float = 1.0) -> void:
@@ -762,8 +780,80 @@ func spawn_reaction_burst(reaction_name: String, pos: Vector3, radius: float = 2
 		_emit_shards(pos, Color(0.72, 0.92, 1.0), _scaled_count(22), 7.5, 18.0)
 		_emit_embers(pos, Color(0.84, 0.52, 1.0), _scaled_count(28), 9.0, 22.0)
 		_spawn_shockwave(pos, Vector3.UP, radius * 1.55, 0.32, Color(0.80, 0.48, 1.0, 0.95))
+	elif rn.contains("SUPERNOVA"):
+		spawn_explosion(pos, radius * 1.25, VoxelTypes.Element.FIRE)
+		_spawn_flash_core(pos, radius * 0.9, 0.16, Color(2.6, 1.4, 2.8))
+		_spawn_shockwave(pos, Vector3.BACK, radius * 1.8, 0.38, Color(1.0, 0.52, 0.86, 0.95))
+		_spawn_shockwave(pos, Vector3.UP, radius * 1.5, 0.34, VOID_CORE)
+	elif rn.contains("SHATTER_POINT"):
+		spawn_blast_light(pos, Color(0.62, 0.70, 1.0), radius * 4.0, 8.0, 0.22)
+		_spawn_flash_core(pos, radius * 0.62, 0.12, Color(1.4, 1.8, 2.8))
+		_emit_shards(pos, Color(0.80, 0.90, 1.0), _scaled_count(30), 8.0, 20.0)
+		_emit_embers(pos, VOID_CORE, _scaled_count(18), 6.0, 15.0)
+		_spawn_shockwave(pos, Vector3.BACK, radius * 1.4, 0.30, Color(0.70, 0.80, 1.0, 0.95))
+	elif rn.contains("EVENT_HORIZON"):
+		spawn_blast_light(pos, VOID_CORE, radius * 4.4, 8.6, 0.26)
+		_spawn_flash_core(pos, radius * 0.55, 0.14, Color(1.5, 0.9, 2.9))
+		for k: int in range(4):
+			var ang: float = float(k) * (TAU / 4.0) + _rng.randf_range(-0.25, 0.25)
+			var src: Vector3 = pos + Vector3(cos(ang) * radius, _rng.randf_range(-0.4, 0.8), sin(ang) * radius)
+			spawn_lightning_arc(src, pos, Color(0.82, 0.56, 1.0))
+		_spawn_shockwave(pos, Vector3.UP, radius * 1.3, 0.36, VOID_RIM)
+	elif rn.contains("ACID_VORTEX"):
+		spawn_poison_splash(pos, radius * 0.8, 1.4)
+		_spawn_flash_core(pos, radius * 0.55, 0.12, Color(1.0, 1.6, 2.4))
+		_emit_embers(pos, VOID_CORE, _scaled_count(16), 5.0, 13.0)
+		_spawn_shockwave(pos, Vector3.UP, radius * 1.3, 0.32, Color(0.48, 0.92, 0.72, 0.95))
 	else:
 		spawn_explosion(pos, radius, VoxelTypes.Element.NONE)
+
+
+## Void well opening: dark flash, violet rim ring and a brief inward ember collapse.
+func spawn_void_well_open(pos: Vector3, radius: float, overcharged: bool = false) -> void:
+	_ensure_initialized()
+	var r: float = clampf(radius, 1.0, 6.0)
+	spawn_blast_light(pos, VOID_CORE, r * 3.2, 4.2 if overcharged else 3.2, 0.20)
+	_spawn_flash_core(pos, r * 0.32, 0.12, Color(1.2, 0.7, 2.4))
+	_spawn_shockwave(pos, Vector3.BACK, r, 0.26, VOID_RIM)
+	_emit_inward_ring(pos, r, VOID_CORE, _scaled_count(14 if overcharged else 10))
+
+
+## Void well swirl burst. Callers throttle this (ArenaController emits ~16x/s per well).
+## life_frac runs 1 -> 0 as the well ages.
+func tick_void_well(pos: Vector3, radius: float, life_frac: float) -> void:
+	_ensure_initialized()
+	var r: float = clampf(radius, 1.0, 6.0)
+	var col: Color = VOID_CORE.lerp(VOID_RIM, clampf(1.0 - life_frac, 0.0, 1.0))
+	_emit_inward_ring(pos, r * lerpf(0.55, 1.0, clampf(life_frac, 0.0, 1.0)), col, _scaled_count(3))
+
+
+## Void implosion: bright collapse flash, double shockwave and violet debris spray.
+func spawn_void_implode(pos: Vector3, radius: float, element: int = ELEM_VOID) -> void:
+	_ensure_initialized()
+	var r: float = clampf(radius, 1.2, 8.0)
+	if element == VoxelTypes.Element.FIRE:
+		spawn_explosion(pos, r, VoxelTypes.Element.FIRE)
+	spawn_blast_light(pos, VOID_CORE, r * 4.6, 9.0, 0.26)
+	_spawn_flash_core(pos, r * 0.85, 0.15, Color(2.0, 1.1, 3.0))
+	_spawn_shockwave(pos, Vector3.BACK, r * 1.5, 0.36, VOID_CORE)
+	_spawn_shockwave(pos, Vector3.UP, r * 1.2, 0.30, VOID_RIM)
+	_emit_embers(pos, VOID_CORE, _scaled_count(26), 7.0, 18.0)
+	_emit_shards(pos, VOID_DEEP, _scaled_count(18), 6.0, 16.0)
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.18, 0.12, 0.26), _scaled_count(clampi(int(r * 3.0), 6, 16)), 2.0, 5.0, 1.0)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, r * 1.4, 12.0 + r)
+
+
+func _emit_inward_ring(center: Vector3, radius: float, color: Color, count: int) -> void:
+	for _i: int in range(count):
+		var ang: float = _rng.randf_range(0.0, TAU)
+		var elev: float = _rng.randf_range(-0.55, 0.75)
+		var dir := Vector3(cos(ang), elev, sin(ang)).normalized()
+		var start: Vector3 = center + dir * radius
+		var tangent: Vector3 = dir.cross(Vector3.UP).normalized() * _rng.randf_range(1.0, 2.6)
+		var vel: Vector3 = -dir * (radius * _rng.randf_range(2.2, 3.4)) + tangent
+		_ember_gpu.emit_particle(Transform3D(Basis.IDENTITY, start), vel, color, Color.BLACK, EMIT_FLAGS)
 
 
 func spawn_lightning_flyby(from_pos: Vector3, to_pos: Vector3, intensity: float = 1.0) -> void:

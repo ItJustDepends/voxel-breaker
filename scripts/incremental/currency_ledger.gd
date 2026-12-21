@@ -217,6 +217,7 @@ static func classify_scrap_source(source_tag: String) -> String:
 		or tag == "reactions"
 		or tag == "reaction"
 		or tag == "poison"
+		or tag == "void"
 		or tag == "burn"
 		or tag == "frost"
 		or tag == "lightning"

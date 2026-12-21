@@ -19,8 +19,10 @@ const BALL_TRAIL_LEN: int = 12
 const RETURN_ARC_PIPS: int = 16
 const MAX_SECONDARY_DOTS: int = 3
 const ELEM_POISON: int = 4
+const ELEM_VOID: int = 5
 const COL_OUTLINE_DEFAULT := Color(0.03, 0.04, 0.07)
 const COL_OUTLINE_POISON := Color(0.03, 0.16, 0.04)
+const COL_OUTLINE_VOID := Color(0.62, 0.42, 1.0)
 
 var _ball_core_mm: MultiMesh
 var _ball_core_inst: MultiMeshInstance3D
@@ -190,11 +192,11 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 		_ball_core_mm.set_instance_color(core_write, b_col)
 		_ball_core_mm.set_instance_custom_data(core_write, Color(emit_pow, 0.0, 0.0, 0.0))
 		_ball_outline_mm.set_instance_transform(core_write, xform)
-		_ball_outline_mm.set_instance_color(core_write, COL_OUTLINE_POISON if is_poison_ball else COL_OUTLINE_DEFAULT)
+		_ball_outline_mm.set_instance_color(core_write, COL_OUTLINE_POISON if is_poison_ball else (COL_OUTLINE_VOID if (b.element == ELEM_VOID and not b.meteor) else COL_OUTLINE_DEFAULT))
 		core_write += 1
 
 		if _colorblind_mode and b.element > 0 and cb_write < MAX_BALLS:
-			var cb_rot: float = float(b.element) * (PI * 0.25) + _trail_time * (1.8 if b.element == ELEM_POISON else 0.0)
+			var cb_rot: float = float(b.element) * (PI * 0.25) + _trail_time * (1.8 if b.element == ELEM_POISON else (-3.2 if b.element == ELEM_VOID else 0.0))
 			var cb_sc := Vector3(1.15 if b.element == VoxelTypes.Element.FIRE else 0.92, 0.92 if b.element != VoxelTypes.Element.LIGHTNING else 1.45, 0.92)
 			var cb_basis: Basis = Basis(Vector3.UP, cb_rot) * Basis(Vector3.RIGHT, PI * 0.5 if b.element == VoxelTypes.Element.FROST else 0.0) * Basis.from_scale(cb_sc)
 			_cb_marker_mm.set_instance_transform(cb_write, Transform3D(cb_basis, vis_pos + Vector3(0.0, VoxelTypes.BALL_RADIUS + 0.34, 0.0)))
@@ -230,6 +232,7 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 
 			var sc_cap: float = (1.06 if b.meteor else 0.86) * echo_sc
 			var is_poison: bool = (b.element == ELEM_POISON and not b.meteor)
+			var is_void: bool = (b.element == ELEM_VOID and not b.meteor)
 			for k: int in range(trail_len_eff):
 				var r_idx: int = (head + k) % BALL_TRAIL_LEN
 				var f: float = 1.0 - float(k) * inv_trail
@@ -242,6 +245,13 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 					t_pos += Vector3(bub * 0.055 * age_f, age_f * 0.24 + absf(bub) * 0.05, 0.0)
 					sc *= (0.86 + 0.30 * absf(bub))
 					t_col = Color(lerpf(0.12, 0.36, f), lerpf(0.72, 1.0, f), lerpf(0.16, 0.42, f), f * 0.56)
+				elif is_void:
+					# Trail spirals inward around the flight path like matter falling into a singularity.
+					var age_v: float = 1.0 - f
+					var ang_v: float = _trail_time * 11.0 + float(b_idx) * 1.7 + float(k) * 0.9
+					t_pos += Vector3(cos(ang_v), sin(ang_v), 0.0) * (0.16 * age_v)
+					sc *= lerpf(1.0, 0.55, age_v)
+					t_col = Color(lerpf(0.10, 0.74, f), lerpf(0.02, 0.46, f), lerpf(0.22, 1.0, f), f * 0.62)
 				elif _cosmetic_trail_id != "default":
 					var c_res: Array = _apply_cosmetic_trail(t_pos, sc, f, b_idx, k)
 					t_pos = c_res[0]
@@ -594,6 +604,8 @@ static func _colorblind_accent(elem: int) -> Color:
 			return Color(0.95, 0.90, 0.25) # Yellow
 		ELEM_POISON:
 			return Color(0.80, 0.47, 0.65) # Reddish-Purple high-contrast marker
+		ELEM_VOID:
+			return Color(0.00, 0.45, 0.70) # Okabe-Ito Blue
 		_:
 			return Color(1.0, 1.0, 1.0)
 
@@ -1022,5 +1034,7 @@ static func ball_accent_color(elem: int, meteor: bool) -> Color:
 			return Color(0.78, 0.40, 1.0)
 		ELEM_POISON:
 			return Color(0.22, 0.98, 0.34)
+		ELEM_VOID:
+			return Color(0.70, 0.44, 1.0)
 		_:
 			return Color(0.32, 0.96, 1.0)

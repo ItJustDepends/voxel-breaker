@@ -421,6 +421,8 @@ func _locked_reason(entry: Dictionary) -> String:
 	var req_id: String = str(entry.get("req_id", ""))
 	if req_id == "elem_poison_unlock":
 		return "LOCKED\nUnlock Poison"
+	if req_id == "elem_void_unlock":
+		return "LOCKED\nUnlock Void"
 	var req_pa: int = int(entry.get("req_post_asc_stage", 0))
 	if req_pa > 0:
 		return "LOCKED\nAsc+Stg%d" % req_pa

@@ -26,7 +26,7 @@ enum Element {
 	FROST = 2,
 	LIGHTNING = 3,
 	POISON = 4,
-	VOID = 4,
+	VOID = 5,
 }
 
 enum ElemStatus {

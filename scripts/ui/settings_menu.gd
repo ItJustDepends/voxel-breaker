@@ -580,7 +580,8 @@ func _build_guide(parent: Control) -> void:
 		["Meteor", "Gold armor marks a meteor strike."],
 		["Mine", "Incoming turret shot. Swing to parry."],
 		["Counter", "Cyan fins mark a reflected turret shot."],
-		Club.poison_guide_entry()
+		Club.poison_guide_entry(),
+		Club.void_guide_entry(),
 	]:
 		var row := _tile(shots, "")
 		var portrait := TextureRect.new()
@@ -590,7 +591,7 @@ func _build_guide(parent: Control) -> void:
 			tile.region = Rect2(index % 4 * 128, index / 4 * 128, 128, 128)
 			portrait.texture = tile
 		else:
-			portrait.texture = IconFactoryScript.get_icon("poison")
+			portrait.texture = IconFactoryScript.get_icon("poison" if index == 8 else "void")
 			portrait.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED

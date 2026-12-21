@@ -7,6 +7,7 @@ const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd"
 const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
+const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -30,6 +31,7 @@ var player: PlayerControllerScript
 var weapon: VoxelTypes.WeaponConfig
 var weapon_solver: WeaponSolver
 var elemental: ElementalResolverScript
+var void_wells: VoidWellSystemScript
 var economy: EconomyStateScript
 var workers: WorkerSimScript
 var contracts: ContractStateScript
@@ -133,6 +135,7 @@ func _init() -> void:
 	weapon = VoxelTypes.WeaponConfig.slugger_bat()
 	weapon_solver = WeaponSolver.new(weapon)
 	elemental = ElementalResolverScript.new()
+	void_wells = VoidWellSystemScript.new()
 	economy = EconomyStateScript.new()
 	workers = WorkerSimScript.new()
 	contracts = ContractStateScript.new()
@@ -200,6 +203,7 @@ func load_stage(index: int) -> void:
 	if grid != null and "plot_tier" in grid:
 		target_tier = clampi(int(grid.plot_tier), 0, 3)
 	elemental.clear()
+	void_wells.clear()
 	_turret_timers.clear()
 	_turret_telegraphed.clear()
 	_pending_events.clear()
@@ -256,6 +260,7 @@ func load_incremental_stage(
 	material_tier = maxi(1, 1 + s_idx / 3) if m_tier < 0 else maxi(1, m_tier)
 
 	elemental.clear()
+	void_wells.clear()
 	_turret_timers.clear()
 	_turret_telegraphed.clear()
 	_clear_orbs_and_hazards()
@@ -908,6 +913,10 @@ func step(dt: float) -> Array[Dictionary]:
 	var poison_events: Array[Dictionary] = grid.step_poison_corrosion(dt)
 	if not poison_events.is_empty():
 		_ingest_secondary_events(poison_events, events, true)
+	if void_wells.get_active_count() > 0:
+		var void_events: Array[Dictionary] = void_wells.step(grid, balls, dt)
+		if not void_events.is_empty():
+			_ingest_secondary_events(void_events, events, true)
 
 	# 9. Step staggered explosions & coalesced structural island collapse
 	if grid.has_pending_explosions():
@@ -1203,7 +1212,12 @@ func _handle_special_brick_impact(
 	var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
 	if hit_elem != VoxelTypes.Element.NONE:
 		var overcharged: bool = bool(ev.get("overcharged", false))
-		if hit_elem == BalanceConfigScript.ELEM_POISON:
+		if hit_elem == BalanceConfigScript.ELEM_VOID:
+			var void_evs: Array[Dictionary] = void_wells.spawn(
+				grid, pos, cell, economy.get_void_gravity_rank(), overcharged, economy.get_poison_dps_mult()
+			)
+			_ingest_secondary_events(void_evs, out_events, true)
+		elif hit_elem == BalanceConfigScript.ELEM_POISON:
 			var p_rad: float = BalanceConfigScript.POISON_SPLASH_RADIUS * (1.25 if overcharged else 1.0)
 			var p_dps: float = BalanceConfigScript.POISON_BASE_DPS * economy.get_poison_dps_mult()
 			var p_cnt: int = grid.apply_poison_splash(
@@ -1790,7 +1804,7 @@ func _ingest_secondary_events(
 			ev["combo"] = combo
 			ev["score_add"] = awarded
 			ev["scrap_add"] = scrap_g
-		elif et == "poison_corrode_break":
+		elif et == "poison_corrode_break" or et == "void_crush_break":
 			var p_awarded: int = 0
 			var p_scrap: float = 0.0
 			if award_score:
@@ -1816,7 +1830,7 @@ func _ingest_secondary_events(
 			var r_name: String = str(ev.get("reaction", "")).to_upper()
 			var sc_mult: float = _get_superconduct_grid_mult() if (r_name == "OVERLOAD" or r_name == "SUPERCONDUCT" or r_name == "ACID_ARC") else 1.0
 			ev["scrap_add"] = _award_voxel_scrap(12.0, economy.cached_reaction_scrap_mult * sc_mult, "elemental")
-			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if (r_name == "OVERLOAD" or r_name == "TOXIC_IGNITION" or r_name == "ACID_ARC" or r_name == "CRYO_BLIGHT") else 4.0)
+			var base_ess: float = 6.0 if r_name == "SUPERCONDUCT" else (5.0 if (r_name == "OVERLOAD" or r_name == "TOXIC_IGNITION" or r_name == "ACID_ARC" or r_name == "CRYO_BLIGHT" or r_name == "SUPERNOVA" or r_name == "SHATTER_POINT" or r_name == "EVENT_HORIZON" or r_name == "ACID_VORTEX") else 4.0)
 			var ess_r: float = economy.add_essence(base_ess, "reactions", 1.0)
 			if ess_r > 0.0:
 				ev["essence_add"] = ess_r
@@ -1827,7 +1841,7 @@ func _ingest_secondary_events(
 					"pos": ev.get("pos", Vector3.ZERO),
 					"source": "reactions",
 				})
-		elif et == "explosion" and award_score:
+		elif (et == "explosion" or et == "void_implode") and award_score:
 			var e_pts: int = int(ev.get("score_add", 0))
 			var e_cnt: int = int(ev.get("destroyed_count", 0))
 			if e_pts > 0 or e_cnt > 0:
@@ -2325,6 +2339,9 @@ func request_select_element(elem_id: int) -> bool:
 		return true
 	if elem_id == BalanceConfigScript.ELEM_POISON:
 		if not economy.is_poison_unlocked():
+			return false
+	elif elem_id == BalanceConfigScript.ELEM_VOID:
+		if not economy.is_void_unlocked():
 			return false
 	elif elem_id < BalanceConfigScript.ELEM_FIRE or elem_id > BalanceConfigScript.ELEM_LIGHTNING:
 		return false

@@ -8,7 +8,7 @@ extends SceneTree
 ## - Permit int64 overflow clamping (1e30/1e120/INF/NAN) + logarithmic >100 permit softcap
 ## - exp_auto_advance (Turbo Advance), syn_superconduct_grid, exp_plot_tier_1/2/3 non-bypass
 ## - SaveManager v2 SHA-256 envelope + offline progress + clock-skew guard (isolated save path)
-## - IconFactory (all 46 procedural 32x32 icons) & all split modules (BalanceConfig, VoxelDestruction,
+## - IconFactory (all 47 procedural 32x32 icons) & all split modules (BalanceConfig, VoxelDestruction,
 ##   StagesEarly, StagesLate, AudioSynthBank, ArenaCamera, BallSwarmView, HudOverlays)
 ## - Rust VoxelKernel 0.3.0 dynamic Tier 0..3 (64x48x80..96x64x128), 50-ball batch (0% overhead),
 ##   Split-Gates + >50 Overcharge, spatial crater & 80ms collapse coalescing
@@ -38,6 +38,7 @@ const BallSwarmViewScript := preload("res://scripts/view/ball_swarm_view.gd")
 const AudioSynthBankScript := preload("res://scripts/view/audio_synth_bank.gd")
 const VoxelChunkViewScript := preload("res://scripts/view/voxel_chunk_view.gd")
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
+const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -64,6 +65,7 @@ func _init() -> void:
 	_test_elements_and_three_reactions()
 	_test_tactical_bricks_multiball_turret_and_parry()
 	_test_milestone3_backline_combo_clones_flyby_and_poison()
+	_test_void_element_gravity_wells()
 	_test_demolition_contracts_section6_matrix()
 	_test_high_impact_teardown_destruction_suite()
 	_test_milestone4_core_analytics_preview_records_and_tiers()
@@ -99,9 +101,9 @@ func _test_split_modules_and_icon_factory() -> void:
 	)
 
 	var all_ids: PackedStringArray = IconFactoryScript.get_all_icon_ids()
-	for icon_id: String in ["poison", "echo_clone", "contract_mine", "contract_parry", "contract_thermal", "contract_target"]:
+	for icon_id: String in ["poison", "void", "echo_clone", "contract_mine", "contract_parry", "contract_thermal", "contract_target"]:
 		_assert(all_ids.has(icon_id), "Workshop and contract icon registered: " + icon_id)
-	_assert(all_ids.size() == 46, "IconFactory exposes all 46 procedural icons (got %d)" % all_ids.size())
+	_assert(all_ids.size() == 47, "IconFactory exposes all 47 procedural icons (got %d)" % all_ids.size())
 	IconFactoryScript.clear_cache()
 	var t0: int = Time.get_ticks_usec()
 	var all_ok: bool = true
@@ -113,7 +115,7 @@ func _test_split_modules_and_icon_factory() -> void:
 	var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
 	var fallback_tex: ImageTexture = IconFactoryScript.get_icon("nonexistent_icon_id_probe")
 	_assert(all_ok and fallback_tex != null and fallback_tex.get_width() == 32,
-		"IconFactory builds all 46 32x32 ImageTextures + safe fallback cleanly (%.2f ms)" % elapsed_ms)
+		"IconFactory builds all 47 32x32 ImageTextures + safe fallback cleanly (%.2f ms)" % elapsed_ms)
 	IconFactoryScript.clear_cache()
 
 
@@ -156,7 +158,7 @@ func _test_economy_catalog_five_currencies_and_hardening() -> void:
 	for item_id: String in ["upg_echo_clone", "elem_poison_unlock", "elem_poison_corrosion"]:
 		var expected_tab := "BALLS_BAT" if item_id == "upg_echo_clone" else "ELEM"
 		_assert(EconomyCatalogScript.get_entry(item_id).get("tab", "") == expected_tab, "Workshop tab for " + item_id)
-	_assert(all_entries.size() == 62, "EconomyCatalog registers all 62 5-currency entries (got %d)" % all_entries.size())
+	_assert(all_entries.size() == 64, "EconomyCatalog registers all 64 5-currency entries (got %d)" % all_entries.size())
 	_assert(EconomyCatalogScript.TABS.size() == 6, "EconomyCatalog exposes 6 crisp shop tabs (%d)" % EconomyCatalogScript.TABS.size())
 
 	var crew_tab: Array[Dictionary] = EconomyCatalogScript.get_tab_entries("CREW")
@@ -168,7 +170,7 @@ func _test_economy_catalog_five_currencies_and_hardening() -> void:
 	_assert(
 		crew_tab.size() == 10
 		and balls_tab.size() == 14
-		and elem_tab.size() == 10
+		and elem_tab.size() == 12
 		and exp_tab.size() == 6
 		and ref_tab.size() == 4
 		and asc_tab.size() == 18,
@@ -1382,6 +1384,184 @@ func _test_milestone3_backline_combo_clones_flyby_and_poison() -> void:
 	var saw_cryo: bool = str((r_cryo.get("poison_reaction", {}) as Dictionary).get("reaction", "")) == "CRYO_BLIGHT"
 	_assert(saw_tox and saw_acid and saw_cryo,
 		"M3 Poison Reactions: TOXIC_IGNITION=%s, ACID_ARC=%s, CRYO_BLIGHT=%s" % [str(saw_tox), str(saw_acid), str(saw_cryo)])
+
+
+# ==============================================================================
+# 16b. Void Element (ELEM_VOID=5): gate, gravity wells, crush, implosion, reactions
+# ==============================================================================
+func _test_void_element_gravity_wells() -> void:
+	_assert(VoxelTypes.Element.VOID == 5 and BalanceConfigScript.ELEM_VOID == 5 and VoxelTypes.Element.VOID != VoxelTypes.Element.POISON,
+		"Void: Element.VOID has its own id (5) and no longer aliases POISON")
+
+	# 1. Selection gate & Event Horizon Lens ranks
+	var sim_v := GameSim.new()
+	sim_v.start_new_run()
+	_assert(not sim_v.request_select_element(BalanceConfigScript.ELEM_VOID),
+		"Void: manual selection blocked until elem_void_unlock purchased")
+	sim_v.economy.scrap = 1e12
+	sim_v.economy.record_stage_clear(2, 0)
+	sim_v.economy.add_core_shards(500)
+	sim_v.economy.evaluate_currency_unlocks()
+	sim_v.economy.ledger.grant_raw("essence", 1e6, "test")
+	sim_v.try_buy_upgrade("elem_void_unlock", 1)
+	_assert(sim_v.economy.is_void_unlocked() and sim_v.request_select_element(BalanceConfigScript.ELEM_VOID)
+		and sim_v.player.state.bat_element == BalanceConfigScript.ELEM_VOID,
+		"Void: elem_void_unlock unlocks & selects ELEM_VOID=5 on player bat")
+	sim_v.try_buy_upgrade("elem_void_gravity", 2)
+	var p0: Dictionary = BalanceConfigScript.void_well_params(0)
+	var p2: Dictionary = BalanceConfigScript.void_well_params(sim_v.economy.get_void_gravity_rank())
+	_assert(sim_v.economy.get_void_gravity_rank() == 2 and float(p2["pull"]) > float(p0["pull"])
+		and float(p2["duration"]) > float(p0["duration"]) and float(p2["implode_radius"]) > float(p0["implode_radius"]),
+		"Void: Event Horizon Lens rank 2 boosts pull, lifetime & implosion radius (not a dead upgrade)")
+
+	# 2. Ball steering: outbound balls bend toward the core, returning balls are untouched
+	var sg: Dictionary = _make_void_test_grid()
+	var vgrid: VoxelGrid = sg["grid"]
+	var center_cell: Vector3i = sg["cell"]
+	var center: Vector3 = vgrid.cell_to_world_center(center_cell)
+	var wells := VoidWellSystemScript.new()
+	var spawn_evs: Array[Dictionary] = wells.spawn(vgrid, center, center_cell, 0)
+	_assert(wells.get_active_count() == 1 and not spawn_evs.is_empty() and str(spawn_evs[0].get("type", "")) == "void_well_spawn",
+		"Void: impact opens a gravity well (void_well_spawn)")
+	var balls: Array[VoxelTypes.BallState] = []
+	var b_out := VoxelTypes.BallState.new()
+	b_out.active = true
+	b_out.pos = center + Vector3(2.0, 0.0, 1.0)
+	b_out.vel = Vector3(0.0, 0.0, -24.0)
+	var b_ret := VoxelTypes.BallState.new()
+	b_ret.active = true
+	b_ret.pos = center + Vector3(-2.0, 0.0, 1.0)
+	b_ret.vel = Vector3(0.0, 2.0, 16.0)
+	balls.append(b_out)
+	balls.append(b_ret)
+	var ret_before: Vector3 = b_ret.vel
+	wells.step(vgrid, balls, DT)
+	_assert(b_out.vel.x < -0.01 and b_out.vel.z < 0.0 and absf(b_out.vel.length() - 24.0) < 0.05,
+		"Void: outbound ball inside the well bends toward the core with speed preserved (vx=%.3f, |v|=%.2f)" % [b_out.vel.x, b_out.vel.length()])
+	_assert(b_ret.vel == ret_before, "Void: returning balls are never pulled (player return path untouched)")
+
+	# 3. Crush DoT + implosion crater
+	var res_a: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.NONE)
+	_assert(int(res_a["crush_breaks"]) > 0, "Void: well crushes nearby voxels over time (%d crushed)" % int(res_a["crush_breaks"]))
+	_assert(int(res_a["implode_destroyed"]) > 0 and int(res_a["active_after"]) == 0,
+		"Void: well implodes into a crater on expiry (%d voxels) and frees its slot" % int(res_a["implode_destroyed"]))
+	_assert(int(res_a["solid_after"]) < int(res_a["solid_before"]), "Void: grid loses solid voxels to crush + implosion")
+
+	# 4. Determinism: identical scenario -> identical results
+	var res_b: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.NONE)
+	_assert(res_a == res_b, "Void: identical scenarios produce identical crush/implosion results (deterministic)")
+
+	# 5. Four Void reactions
+	var r_fire: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.BURNING)
+	_assert(str(r_fire["reaction"]) == "SUPERNOVA" and float(r_fire["implode_time"]) <= 0.4 and int(r_fire["implode_element"]) == VoxelTypes.Element.FIRE,
+		"Void Reaction SUPERNOVA: Fire-primed well implodes almost instantly as Fire (t=%.2fs)" % float(r_fire["implode_time"]))
+	_assert(int(r_fire["implode_destroyed"]) > int(res_a["implode_destroyed"]),
+		"Void Reaction SUPERNOVA: bigger implosion than a plain well (%d > %d)" % [int(r_fire["implode_destroyed"]), int(res_a["implode_destroyed"])])
+	var r_frost: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.FROZEN)
+	_assert(str(r_frost["reaction"]) == "SHATTER_POINT", "Void Reaction SHATTER_POINT: Frost-primed well shatters frozen voxels")
+	var r_shock: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.SHOCKED)
+	_assert(str(r_shock["reaction"]) == "EVENT_HORIZON" and float(r_shock["radius"]) > float(res_a["radius"])
+		and float(r_shock["implode_time"]) > float(res_a["implode_time"]),
+		"Void Reaction EVENT_HORIZON: Lightning-primed well grows wider & lasts longer")
+	var r_psn: Dictionary = _run_void_scenario(VoxelTypes.ElemStatus.POISONED)
+	_assert(str(r_psn["reaction"]) == "ACID_VORTEX" and int(r_psn["poison_cells"]) > 0,
+		"Void Reaction ACID_VORTEX: Poison-primed well spreads acid (%d cells)" % int(r_psn["poison_cells"]))
+
+	# 6. Merge & slot cap
+	var sg2: Dictionary = _make_void_test_grid()
+	var g2: VoxelGrid = sg2["grid"]
+	var w2 := VoidWellSystemScript.new()
+	var c2: Vector3i = sg2["cell"]
+	w2.spawn(g2, g2.cell_to_world_center(c2), c2, 0)
+	var merge_evs: Array[Dictionary] = w2.spawn(g2, g2.cell_to_world_center(c2), c2, 0)
+	_assert(w2.get_active_count() == 1 and str(merge_evs[0].get("type", "")) == "void_well_merge" and int(merge_evs[0].get("stacks", 0)) == 2,
+		"Void: a second hit on the same spot reinforces the well (2 stacks) instead of stacking wells")
+	var displaced_implode: bool = false
+	for k: int in range(1, 5):
+		var ck := Vector3i(c2.x + k * 5, c2.y, c2.z + k * 3)
+		for e: Dictionary in w2.spawn(g2, g2.cell_to_world_center(ck), ck, 0):
+			if str(e.get("type", "")) == "void_implode":
+				displaced_implode = true
+	_assert(w2.get_active_count() == BalanceConfigScript.VOID_MAX_WELLS and displaced_implode,
+		"Void: active wells capped at %d; the displaced well implodes instead of vanishing" % BalanceConfigScript.VOID_MAX_WELLS)
+
+	# 7. GameSim integration: Void hit spawns a well, implosion pays Scrap, stage load clears wells
+	var hit_cell := Vector3i(sim_v.grid.width / 2, 4, sim_v.grid.depth / 2)
+	var out_evs: Array[Dictionary] = []
+	sim_v._handle_special_brick_impact({
+		"cell": hit_cell,
+		"pos": sim_v.grid.cell_to_world_center(hit_cell),
+		"kind": VoxelTypes.BrickKind.STANDARD,
+		"mat_id": 0,
+		"ball_id": 0,
+		"element": BalanceConfigScript.ELEM_VOID,
+	}, false, out_evs)
+	var saw_spawn: bool = false
+	for e: Dictionary in out_evs:
+		if str(e.get("type", "")) == "void_well_spawn":
+			saw_spawn = true
+	_assert(saw_spawn and sim_v.void_wells.get_active_count() == 1, "Void: GameSim routes Void ball impacts into VoidWellSystem")
+	var pay_in: Array[Dictionary] = [{"type": "void_implode", "pos": Vector3.ZERO, "destroyed_count": 30, "score_add": 300}]
+	var pay_evs: Array[Dictionary] = []
+	sim_v._ingest_secondary_events(pay_in, pay_evs, true)
+	_assert(not pay_evs.is_empty() and float(pay_evs[0].get("scrap_add", 0.0)) > 0.0,
+		"Void: implosion events award Scrap through the standard ingest path")
+	sim_v.load_incremental_stage(0, 0, 1, false)
+	_assert(sim_v.void_wells.get_active_count() == 0, "Void: loading a stage clears all active wells")
+
+
+func _make_void_test_grid() -> Dictionary:
+	var g := VoxelGrid.new()
+	g.set_plot_tier(2)
+	g.begin_bulk_edit()
+	g.fill_box(0, 0, 0, g.width - 1, 0, g.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g.fill_box(10, 1, 24, 34, 12, 52, VoxelPalettes.MAT_BRICK_RED)
+	g.end_bulk_edit()
+	return {"grid": g, "cell": Vector3i(22, 6, 38)}
+
+
+func _run_void_scenario(prime_status: int) -> Dictionary:
+	var sg: Dictionary = _make_void_test_grid()
+	var g: VoxelGrid = sg["grid"]
+	var c: Vector3i = sg["cell"]
+	if prime_status == VoxelTypes.ElemStatus.FROZEN:
+		for off: Vector3i in [Vector3i(0, 0, 0), Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 1, 0), Vector3i(0, -1, 0), Vector3i(0, 0, 1)]:
+			g.set_elem_status(c.x + off.x, c.y + off.y, c.z + off.z, prime_status, 5.0)
+	elif prime_status != VoxelTypes.ElemStatus.NONE:
+		g.set_elem_status(c.x, c.y, c.z, prime_status, 5.0)
+	var solid_before: int = g.solid_count
+	var wells := VoidWellSystemScript.new()
+	var no_balls: Array[VoxelTypes.BallState] = []
+	var out: Dictionary = {
+		"reaction": "", "radius": 0.0, "crush_breaks": 0, "implode_destroyed": 0,
+		"implode_time": -1.0, "implode_element": -1, "poison_cells": 0,
+		"solid_before": solid_before, "solid_after": 0, "active_after": 0,
+	}
+	var evs: Array[Dictionary] = wells.spawn(g, g.cell_to_world_center(c), c, 0)
+	out["poison_cells"] = g.get_active_poison_count()
+	var t: float = 0.0
+	var max_ticks: int = int(6.0 / DT)
+	for tick: int in range(max_ticks + 1):
+		for e: Dictionary in evs:
+			match str(e.get("type", "")):
+				"void_well_spawn":
+					out["radius"] = float(e["radius"])
+				"reaction":
+					out["reaction"] = str(e["reaction"])
+					out["radius"] = float(e.get("radius", out["radius"]))
+				"void_crush_break":
+					out["crush_breaks"] = int(out["crush_breaks"]) + 1
+				"void_implode":
+					out["implode_destroyed"] = int(e["destroyed_count"])
+					out["implode_time"] = snappedf(t, 0.0001)
+					out["implode_element"] = int(e["element"])
+		if wells.get_active_count() == 0:
+			break
+		evs = wells.step(g, no_balls, DT)
+		t += DT
+	out["solid_after"] = g.solid_count
+	out["active_after"] = wells.get_active_count()
+	return out
 
 
 # ==============================================================================

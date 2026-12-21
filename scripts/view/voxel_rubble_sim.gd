@@ -218,6 +218,45 @@ func wake_rubble_in_sphere(center: Vector3, radius: float, power: float = 14.0) 
 	return woken
 
 
+## Void gravity well attractor: wakes settled rubble inside `radius` and accelerates every
+## rubble piece in range toward `center` (with gravity compensation so pieces lift off).
+## Cost is O(allocated slots); call once per active well per render frame.
+func apply_attractor(center: Vector3, radius: float, strength: float, dt: float) -> int:
+	_ensure_initialized()
+	if _allocated_slots == 0 or radius <= 0.05 or dt <= 0.0:
+		return 0
+	var r_sq: float = radius * radius
+	var affected: int = 0
+	var woken: int = 0
+	for i: int in range(_allocated_slots):
+		var st: int = _state[i]
+		if st == STATE_DEAD:
+			continue
+		var diff: Vector3 = center - _pos[i]
+		var d_sq: float = diff.length_squared()
+		if d_sq > r_sq or d_sq < 0.0025:
+			continue
+		var dist: float = sqrt(d_sq)
+		var falloff: float = 1.0 - dist / radius
+		if st == STATE_SLEEPING:
+			_release_pile_slot(i)
+			_state[i] = STATE_ACTIVE
+			_sleep_timer[i] = 0.0
+			_spin[i] = _rng.randf_range(-9.0, 9.0)
+			woken += 1
+		var accel: Vector3 = (diff / dist) * (strength * falloff) + Vector3(0.0, GRAVITY * 0.85 * falloff, 0.0)
+		var v: Vector3 = _vel[i] + accel * dt
+		# Damp near the core so rubble orbits/clumps instead of overshooting wildly.
+		_vel[i] = v * (1.0 - clampf(falloff * 2.5 * dt, 0.0, 0.25))
+		affected += 1
+	if woken > 0:
+		_active_count += woken
+		_sleeping_count = maxi(0, _sleeping_count - woken)
+	if affected > 0:
+		_buffer_dirty = true
+	return affected
+
+
 func step_and_upload(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 	_ensure_initialized()
 	var bounces: Array[Dictionary] = []

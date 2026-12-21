@@ -286,7 +286,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
-	# Live A/B/C Tempo hotkeys (F1-F3), Foreman Report (F4), Contract hotkeys (C/V/X), Poison [4], Echo Clone [Q/F]
+	# Live A/B/C Tempo hotkeys (F1-F3), Foreman Report (F4), Contract hotkeys (C/V/X), Poison [4], Void [5], Echo Clone [Q/F]
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -315,8 +315,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_request_echo_clone()
 					get_viewport().set_input_as_handled()
 					return
-				elif ke.keycode == KEY_4:
-					_request_select_element(4)
+				elif ke.keycode == KEY_4 or ke.keycode == KEY_5:
+					_request_select_element(ke.keycode - KEY_0)
 					get_viewport().set_input_as_handled()
 					return
 				elif ke.keycode == KEY_1 or ke.keycode == KEY_2 or ke.keycode == KEY_3:

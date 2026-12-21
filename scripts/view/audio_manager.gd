@@ -30,7 +30,7 @@ const ELEM_FIRE: int = 1
 const ELEM_FROST: int = 2
 const ELEM_LIGHTNING: int = 3
 const ELEM_POISON: int = 4
-const ELEM_VOID: int = 4
+const ELEM_VOID: int = 5
 
 const GRAIN_DEBRIS: int = 0
 const GRAIN_FIRE_CRACKLE: int = 1
@@ -62,7 +62,8 @@ const CD_FINAL_SLOWMO: int = 16
 const CD_TIER_EVO: int = 17
 const CD_RECORD: int = 18
 const CD_SHOCKWAVE: int = 19
-const CD_COUNT: int = 20
+const CD_VOID: int = 20
+const CD_COUNT: int = 21
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
 const GRAVITY_REF: float = 28.0
@@ -505,6 +506,11 @@ func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, 
 				_enqueue_grain(0.018 * float(j + 1) + _rng.randf_range(0.0, 0.012), wpos + off, AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rng.randf_range(0.92, 1.36), GRAIN_LIGHTNING_TICK)
 		ELEM_POISON:
 			play_poison_splash(intensity, wpos)
+		ELEM_VOID:
+			if action == "crush":
+				_play_world(&"void_well", wpos, -11.0 + gain_db, _rng.randf_range(1.35, 1.6))
+			else:
+				play_void_well(wpos)
 		_:
 			_play_impact(&"core_break", -2.5 + gain_db, _rng.randf_range(0.92, 1.08))
 
@@ -638,6 +644,21 @@ func play_poison_splash(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> 
 		return
 	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.0, -4.5, 2.0)
 	_play_world(&"poison_splash", _world_pos(pos), -3.2 + gain_db + duck_db, _rng.randf_range(0.90, 1.14))
+
+
+func play_void_well(pos: Vector3 = Vector3.ZERO) -> void:
+	if not _ready_to_play() or not _try_cooldown_slot(CD_VOID, 70):
+		return
+	_play_world(&"void_well", _world_pos(pos), -2.6, _rng.randf_range(0.94, 1.06))
+
+
+func play_void_implode(pos: Vector3 = Vector3.ZERO, intensity: float = 1.0) -> void:
+	if not _ready_to_play():
+		return
+	var gain_db: float = clampf((clampf(intensity, 0.5, 1.5) - 1.0) * 4.0, -2.5, 2.0)
+	var wpos: Vector3 = _world_pos(pos)
+	_play_world(&"void_implode", wpos, -1.2 + gain_db, _rng.randf_range(0.95, 1.05))
+	_play_impact(&"exp_sub_tail", -6.5 + gain_db, 0.82)
 
 
 func play_echo_clone_deploy(pos: Vector3 = Vector3.ZERO) -> void:

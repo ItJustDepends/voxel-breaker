@@ -567,6 +567,37 @@ static func _ensure_init() -> void:
 		"icon": "poison",
 		"accent": Color(0.24, 0.90, 0.28, 1.0),
 	})
+	_add({
+		"id": "elem_void_unlock",
+		"tab": "ELEM",
+		"name": "Singularity Engine",
+		"desc": "Unlocks Void element [5]: impacts open gravity wells that bend balls, crush voxels & implode!",
+		"currency": "essence",
+		"base_cost": 60.0,
+		"costs": {"essence": 60.0, "shards": 5.0},
+		"growth": 2.00,
+		"max_level": 1,
+		"unit_id": -1,
+		"req_currency": "essence",
+		"icon": "void",
+		"accent": Color(0.70, 0.44, 1.0, 1.0),
+	})
+	_add({
+		"id": "elem_void_gravity",
+		"tab": "ELEM",
+		"name": "Event Horizon Lens",
+		"desc": "+12% Void pull, +0.2s well lifetime & +0.25 implosion radius per rank (8 ranks).",
+		"currency": "essence",
+		"base_cost": 40.0,
+		"costs": {"essence": 40.0},
+		"growth": 1.80,
+		"max_level": 8,
+		"unit_id": -1,
+		"req_currency": "essence",
+		"req_id": "elem_void_unlock",
+		"icon": "void",
+		"accent": Color(0.56, 0.32, 0.96, 1.0),
+	})
 
 	# =========================================================================
 	# TAB 4: EXPAND (Plot Tier Expansions + Auto-Advance + Tech Lab + Offline)

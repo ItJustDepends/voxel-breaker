@@ -304,6 +304,11 @@ static func _eval_upgrade_output(
 			var n_p: float = BalanceConfigScript.poison_dps_multiplier(next_lv)
 			var pct: float = ((n_p - c_p) / maxf(1e-6, c_p)) * 100.0
 			return {"current_output": c_p, "next_output": n_p, "pct_gain": pct, "est_sps_delta": 0.0, "unit": "x"}
+		"elem_void_gravity":
+			var c_v: float = float(BalanceConfigScript.void_well_params(owned)["pull"])
+			var n_v: float = float(BalanceConfigScript.void_well_params(next_lv)["pull"])
+			var pct: float = ((n_v - c_v) / maxf(1e-6, c_v)) * 100.0
+			return {"current_output": c_v, "next_output": n_v, "pct_gain": pct, "est_sps_delta": 0.0, "unit": "x"}
 		"exp_offline_foreman":
 			var c_h: float = BalanceConfigScript.offline_cap_hours(owned)
 			var n_h: float = BalanceConfigScript.offline_cap_hours(next_lv)

@@ -365,6 +365,7 @@ const ELEM_FROST: int = 2
 const ELEM_LIGHTNING: int = 3
 const ELEM_POISON: int = 4
 const ELEM_STATUS_POISONED: int = 4
+const ELEM_VOID: int = 5
 
 # In-flight Lightning Fly-By Shock (Rust ball_physics.rs HIT_LIGHTNING_FLYBY = 6)
 const HIT_LIGHTNING_FLYBY: int = 6
@@ -385,6 +386,35 @@ const REACTION_TOXIC_IGNITION_RADIUS: float = 3.2
 const REACTION_TOXIC_IGNITION_POWER: float = 10.5
 const REACTION_ACID_ARC_JUMPS: int = 5
 const REACTION_CRYO_BLIGHT_DMG_MULT: float = 2.5
+
+# Void Gravity Wells (ELEM_VOID = 5). Radii in world units unless suffixed _VOXELS.
+const VOID_MAX_WELLS: int = 3
+const VOID_WELL_RADIUS: float = 3.6
+const VOID_WELL_DURATION: float = 2.2
+const VOID_WELL_MERGE_DIST: float = 1.5
+const VOID_WELL_MAX_STACKS: int = 3
+const VOID_PULL_STRENGTH: float = 6.0
+const VOID_CRUSH_INTERVAL: float = 0.30
+const VOID_CRUSH_RADIUS_VOXELS: float = 2.2
+const VOID_CRUSH_MAX_CELLS: int = 5
+const VOID_CRUSH_DAMAGE: int = 1
+const VOID_IMPLODE_RADIUS_VOXELS: float = 3.2
+const VOID_IMPLODE_POWER: float = 9.0
+const VOID_IMPLODE_STACK_MULT: float = 0.15
+const VOID_PULL_PER_RANK: float = 0.12
+const VOID_DURATION_PER_RANK: float = 0.20
+const VOID_IMPLODE_RADIUS_PER_RANK: float = 0.25
+const VOID_GRAVITY_MAX_RANK: int = 8
+# Void reactions (Void well spawned on a voxel already holding another element's status)
+const REACTION_SUPERNOVA_RADIUS_MULT: float = 1.5
+const REACTION_SHATTER_POINT_DAMAGE: int = 3
+const REACTION_SHATTER_POINT_MAX_CELLS: int = 48
+const REACTION_EVENT_HORIZON_RADIUS_MULT: float = 1.35
+const REACTION_EVENT_HORIZON_PULL_MULT: float = 1.6
+const REACTION_EVENT_HORIZON_EXTRA_SEC: float = 1.0
+const REACTION_ACID_VORTEX_RADIUS_VOXELS: float = 3.0
+const REACTION_ACID_VORTEX_DPS_MULT: float = 1.5
+const REACTION_ACID_VORTEX_EXTRA_SEC: float = 0.5
 
 # Echo Clone Rank Table (upg_echo_clone ranks 0..5)
 const ECHO_CLONE_RANKS: Array[Dictionary] = [
@@ -473,6 +503,7 @@ const COLORBLIND_ELEM_GLYPHS: Dictionary = {
 	2: {"glyph": "◆", "short": "ICE", "label": "Frost", "accent": Color(0.38, 0.92, 1.0, 1.0)},
 	3: {"glyph": "⚡", "short": "ZAP", "label": "Lightning", "accent": Color(0.98, 0.88, 0.24, 1.0)},
 	4: {"glyph": "✚", "short": "PSN", "label": "Poison", "accent": Color(0.42, 0.98, 0.36, 1.0)},
+	5: {"glyph": "◎", "short": "VOD", "label": "Void", "accent": Color(0.70, 0.44, 1.0, 1.0)},
 }
 
 # Destruction Cinematics & Camera Juice Caps
@@ -582,6 +613,18 @@ static func get_tempo_preset(preset: int) -> Dictionary:
 
 static func get_echo_clone_rank(rank: int) -> Dictionary:
 	return ECHO_CLONE_RANKS[clampi(rank, 0, ECHO_CLONE_RANKS.size() - 1)].duplicate()
+
+
+## Void Gravity Well parameters for an elem_void_gravity rank (0..VOID_GRAVITY_MAX_RANK).
+static func void_well_params(gravity_rank: int) -> Dictionary:
+	var r: float = float(clampi(gravity_rank, 0, VOID_GRAVITY_MAX_RANK))
+	return {
+		"radius": VOID_WELL_RADIUS,
+		"duration": VOID_WELL_DURATION + VOID_DURATION_PER_RANK * r,
+		"pull": VOID_PULL_STRENGTH * (1.0 + VOID_PULL_PER_RANK * r),
+		"implode_radius": VOID_IMPLODE_RADIUS_VOXELS + VOID_IMPLODE_RADIUS_PER_RANK * r,
+		"implode_power": VOID_IMPLODE_POWER,
+	}
 
 
 static func poison_dps_multiplier(corrosion_rank: int) -> float:

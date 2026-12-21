@@ -2,8 +2,8 @@ extends RefCounted
 
 ## Shared, face-culled projectile shells. Local -Z is the leading face.
 ## The ball's bright central mesh is visible through gaps in the armour.
-enum Kind { LEAGUE, EMBER, GLACIER, VOLT, ECHO, METEOR, POISON, MINE, COUNTER }
-const LABELS := ["League", "Ember", "Glacier", "Volt", "Echo", "Meteor", "Venom", "Mine", "Counter"]
+enum Kind { LEAGUE, EMBER, GLACIER, VOLT, ECHO, METEOR, POISON, VOID, MINE, COUNTER }
+const LABELS := ["League", "Ember", "Glacier", "Volt", "Echo", "Meteor", "Venom", "Singularity", "Mine", "Counter"]
 const INK := Color("182039")
 const WHITE := Color("fff4d8")
 const GOLD := Color("ffb231")
@@ -15,6 +15,9 @@ const STEEL := Color("536084")
 const ACID := Color("38f45a")
 const ACID_DARK := Color("145824")
 const ACID_GLOW := Color("b8ff6b")
+const VOID_SHELL := Color("1a0b33")
+const VOID_GLOW := Color("b070ff")
+const VOID_RIM := Color("ebd6ff")
 
 
 static func kind_for(ball: VoxelTypes.BallState) -> int:
@@ -25,6 +28,7 @@ static func kind_for(ball: VoxelTypes.BallState) -> int:
 		VoxelTypes.Element.FROST: return Kind.GLACIER
 		VoxelTypes.Element.LIGHTNING: return Kind.VOLT
 		VoxelTypes.Element.POISON: return Kind.POISON
+		VoxelTypes.Element.VOID: return Kind.VOID
 	return Kind.ECHO if ball.is_split_echo else Kind.LEAGUE
 
 
@@ -44,6 +48,8 @@ static func guide_entry(kind: int) -> Dictionary:
 			return {"kind": kind, "label": LABELS[kind], "accent": GOLD, "summary": "Charged heavy impact meteor shot"}
 		Kind.POISON:
 			return {"kind": kind, "label": LABELS[kind], "accent": ACID, "summary": "Venom bio-vial — splashes corrosive acid DoT"}
+		Kind.VOID:
+			return {"kind": kind, "label": LABELS[kind], "accent": VOID_GLOW, "summary": "Void core — opens a gravity well that bends balls and implodes"}
 		Kind.MINE:
 			return {"kind": kind, "label": LABELS[kind], "accent": RED, "summary": "Enemy turret mine — parry to reflect"}
 		_:
@@ -111,6 +117,14 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 							c = ACID_DARK
 						else:
 							c = ACID if ((x + y + z) & 1) == 0 else ACID_GLOW
+					Kind.VOID:
+						# Obsidian shell cut by a glowing equatorial accretion band
+						if az > 2 and ax + ay <= 2:
+							continue
+						if az == 0:
+							c = VOID_GLOW if (ax + ay) % 2 == 0 else VOID_RIM
+						else:
+							c = VOID_SHELL
 					Kind.MINE, Kind.COUNTER:
 						var friendly := kind == Kind.COUNTER
 						c = STEEL if az == 0 else INK
@@ -150,6 +164,12 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 				cells[arm * 5] = ACID_GLOW
 				cells[arm * 4 + cross] = ACID
 				cells[arm * 4 + Vector3i.BACK] = ACID_DARK
+			Kind.VOID:
+				# Four swept accretion fins trailing behind the core
+				cells[arm * 5] = VOID_GLOW
+				cells[arm * 4 + cross] = VOID_RIM
+				cells[arm * 4 + cross + Vector3i.BACK] = VOID_GLOW
+				cells[arm * 3 + cross * 2 + Vector3i.BACK * 2] = VOID_SHELL
 			Kind.MINE:
 				for i: int in range(2, 5):
 					cells[(arm + cross) * i] = RED if i == 4 else STEEL

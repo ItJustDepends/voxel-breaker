@@ -301,12 +301,12 @@ func _run_all() -> void:
 	_check(main.shop_drawer.is_open() and cc_right < shop_left_at_1280,
 		"Menu Audit (1280x800): ContractCard (right=%.0f) strictly clear of open ShopDrawer (left=%.0f)" % [cc_right, shop_left_at_1280])
 
-	# Cycle all 6 ShopDrawer tabs cleanly & verify all 62 catalog entries present
+	# Cycle all 6 ShopDrawer tabs cleanly & verify all 64 catalog entries present
 	for tab_id: String in ["CREW", "BALLS_BAT", "ELEM", "EXPAND", "REFINE", "ASCEND"]:
 		main.shop_drawer.call("_select_tab", tab_id)
 		main.shop_drawer.refresh(main.sim.economy)
-	_check(main.shop_drawer._cards.size() == 62,
-		"Menu Audit: ShopDrawer cycles all 6 tabs cleanly with all 62 upgrade cards (%d)" % main.shop_drawer._cards.size())
+	_check(main.shop_drawer._cards.size() == 64,
+		"Menu Audit: ShopDrawer cycles all 6 tabs cleanly with all 64 upgrade cards (%d)" % main.shop_drawer._cards.size())
 	main.call("_toggle_shop")
 
 	# Parry a turret fireball to complete Return to Sender, then clear stage to verify settlement!
@@ -449,6 +449,26 @@ func _run_all() -> void:
 	main.arena.set_cosmetic_trail("default")
 	_check(cannon_tiers_ok and poison_mesh != null and guide_entries.size() >= 9,
 		"M4 Integration: 6 Cannon visual tiers, Kind.POISON mesh (%d guide entries), 5 trails & colorblind mode verified" % guide_entries.size())
+
+	# Void element view routing: Kind.VOID shell, HUD element panel, well open/swirl/crush/implode + rubble attractor
+	var void_mesh: ArrayMesh = ProjectileModelsScript.build(ProjectileModelsScript.Kind.VOID, StandardMaterial3D.new())
+	main.hud._update_element_ui(VoxelTypes.Element.VOID, 3)
+	var vc := Vector3i(main.sim.grid.width / 2, 5, main.sim.grid.depth / 2)
+	var vpos: Vector3 = main.sim.grid.cell_to_world_center(vc)
+	main.arena._rubble_sim.spawn_burst(vpos + Vector3(1.5, 0.5, 0.0), Color(0.5, 0.5, 0.5), 12, 2.0, 0.6, false)
+	var v_evs: Array[Dictionary] = main.sim.void_wells.spawn(main.sim.grid, vpos, vc, 0)
+	main.arena.sync_from_sim(main.sim, v_evs, DT)
+	var pulled_rubble: int = main.arena._rubble_sim.apply_attractor(vpos, 6.0, 38.0, DT)
+	var saw_void_implode: bool = false
+	for _vi: int in range(80):
+		var step_evs: Array[Dictionary] = main.sim.void_wells.step(main.sim.grid, main.sim.balls, 0.05)
+		for se: Dictionary in step_evs:
+			if str(se.get("type", "")) == "void_implode":
+				saw_void_implode = true
+		main.arena.sync_from_sim(main.sim, step_evs, 0.05)
+	_check(void_mesh != null and main.hud._elem_label.text.contains("VOID") and pulled_rubble > 0
+		and saw_void_implode and main.sim.void_wells.get_active_count() == 0,
+		"Void view: Kind.VOID shell, HUD VOID panel, rubble attractor (%d pulled) & well lifecycle render through ArenaController" % pulled_rubble)
 
 	# Building-Only STRUCTURE % HUD check (terrain blast leaves STRUCTURE 100%)
 	main.sim.load_incremental_stage(0, 0, 1, false)

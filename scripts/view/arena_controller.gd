@@ -16,6 +16,11 @@ const ArenaCameraScript := preload("res://scripts/view/arena_camera.gd")
 const BallSwarmViewScript := preload("res://scripts/view/ball_swarm_view.gd")
 const DestructionCinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
 const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
+const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
+
+const VOID_SWIRL_INTERVAL: float = 0.06
+const VOID_RUBBLE_RADIUS_MULT: float = 1.25
+const VOID_RUBBLE_PULL: float = 38.0
 
 const BIOME_PRESETS: Dictionary = {
 	VoxelTypes.BiomeId.GOLDEN_VIADUCT: [
@@ -58,6 +63,7 @@ var audio: AudioManager:
 		return _audio
 
 var _built: bool = false
+var _void_vfx_accum: float = 0.0
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
 var _rim_light: DirectionalLight3D
@@ -446,6 +452,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 			_handle_falling_events(fall_evs)
 
 	if _rubble_sim != null:
+		_apply_void_wells_to_view(sim, dt)
 		var bounce_evs: Array[Dictionary] = _rubble_sim.step_and_upload(sim.grid, dt)
 		if not bounce_evs.is_empty():
 			_handle_rubble_bounces(bounce_evs)
@@ -559,6 +566,7 @@ func _sync_tiers(sim: GameSim, announce: bool) -> void:
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 	var poison_corrode_vfx: int = 0
 	var poison_splash_vfx: int = 0
+	var void_crush_vfx: int = 0
 	var is_farm: bool = (sim.economy != null and sim.stage_number <= sim.economy.highest_stage_cleared)
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
@@ -828,6 +836,30 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 					poison_corrode_vfx += 1
 					_debris_vfx.spawn_element_fx(4, "corrode", ev.get("pos", Vector3.ZERO), 0.75)
 
+			"void_well_spawn":
+				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+				_debris_vfx.spawn_void_well_open(pos, float(ev.get("radius", 3.6)), bool(ev.get("overcharged", false)))
+				_audio.play_void_well(pos)
+				_cam_ctrl.add_trauma(0.10)
+
+			"void_well_merge":
+				_debris_vfx.spawn_element_fx(VoxelTypes.Element.VOID, "apply", ev.get("pos", Vector3.ZERO), 0.8)
+
+			"void_crush_break":
+				if void_crush_vfx < 4:
+					void_crush_vfx += 1
+					_debris_vfx.spawn_element_fx(VoxelTypes.Element.VOID, "crush", ev.get("pos", Vector3.ZERO), 0.8)
+
+			"void_implode":
+				var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+				var rad: float = float(ev.get("radius", 1.5))
+				_debris_vfx.spawn_void_implode(pos, rad, int(ev.get("element", VoxelTypes.Element.VOID)))
+				_forward_rubble_list(ev, pos, 12.5 + rad * 1.2)
+				_audio.play_void_implode(pos, clampf(float(int(ev.get("destroyed_count", 12))) / 40.0, 0.6, 1.5))
+				_cam_ctrl.add_trauma(clampf(0.20 + rad * 0.04, 0.20, 0.42))
+				_cam_ctrl.add_fov_punch(1.25)
+				_cam_ctrl.apply_lateral_kick(pos, 0.12)
+
 			"echo_clone_deployed":
 				_debris_vfx.spawn_echo_clone_burst(ev.get("pos", Vector3.ZERO), false)
 
@@ -854,6 +886,22 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 				var ev_pos: Vector3 = ev.get("pos", _player_rig.global_position if _player_rig != null else Vector3.ZERO)
 				_debris_vfx.spawn_tier_evolution_burst(ev_pos, ev_tier)
 				_audio.play_tier_evolution(ev_tier)
+
+
+func _apply_void_wells_to_view(sim: GameSim, dt: float) -> void:
+	if sim.void_wells == null or sim.void_wells.get_active_count() == 0:
+		_void_vfx_accum = 0.0
+		return
+	_void_vfx_accum += dt
+	var emit_swirl: bool = _void_vfx_accum >= VOID_SWIRL_INTERVAL
+	if emit_swirl:
+		_void_vfx_accum = 0.0
+	for w: VoidWellSystemScript.Well in sim.void_wells.get_wells():
+		if not w.active:
+			continue
+		_rubble_sim.apply_attractor(w.pos, w.radius * VOID_RUBBLE_RADIUS_MULT, VOID_RUBBLE_PULL * (w.pull / BalanceConfigScript.VOID_PULL_STRENGTH), dt)
+		if emit_swirl:
+			_debris_vfx.tick_void_well(w.pos, w.radius, clampf(w.ttl / maxf(0.01, w.max_ttl), 0.0, 1.0))
 
 
 func _forward_rubble_list(ev: Dictionary, origin: Vector3, power: float) -> void:

@@ -36,6 +36,7 @@ const COL_FIRE := Color(1.0, 0.36, 0.10, 1.0)
 const COL_FROST := Color(0.42, 0.94, 1.0, 1.0)
 const COL_LIGHTNING := Color(0.84, 0.56, 1.0, 1.0)
 const COL_POISON := Color(0.32, 0.96, 0.36, 1.0)
+const COL_VOID := Color(0.72, 0.46, 1.0, 1.0)
 const COL_MAGENTA := Color(1.0, 0.26, 0.72, 1.0)
 const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
 const COL_TEXT := Color(0.96, 0.97, 1.0, 1.0)
@@ -118,12 +119,12 @@ func _ready() -> void:
 
 
 func _build_cached_styles() -> void:
-	for k: String in ["core_pip_on", "core_pip_off", "ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "ball_meteor", "ball_multi", "bat"]:
+	for k: String in ["core_pip_on", "core_pip_off", "ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "void", "ball_meteor", "ball_multi", "bat"]:
 		_tex[k] = IF.get_icon(k)
 	var ms := HO.make_style; var tr := Color.TRANSPARENT
 	for p: Array in [
 		["pip_0", Color(0.2, 0.25, 0.35, 0.72)], ["pip_g", COL_GOLD], ["pip_o", COL_ORANGE],
-		["ep_f", COL_FIRE], ["ep_i", COL_FROST], ["ep_l", COL_LIGHTNING], ["ep_p", COL_POISON],
+		["ep_f", COL_FIRE], ["ep_i", COL_FROST], ["ep_l", COL_LIGHTNING], ["ep_p", COL_POISON], ["ep_v", COL_VOID],
 	]:
 		_sb[p[0]] = ms.call(p[1], tr, 3, 0, 0, 0)
 	for e: Array in [
@@ -131,6 +132,7 @@ func _build_cached_styles() -> void:
 		["el_0", COL_BG, COL_BORDER, 9, 2, 9, 5, 3], ["el_f", Color(0.22, 0.07, 0.03, 0.94), COL_FIRE, 9, 2, 9, 5, 4],
 		["el_i", Color(0.04, 0.16, 0.24, 0.94), COL_FROST, 9, 2, 9, 5, 4], ["el_l", Color(0.15, 0.06, 0.26, 0.94), COL_LIGHTNING, 9, 2, 9, 5, 4],
 		["el_p", Color(0.04, 0.2, 0.08, 0.94), COL_POISON, 9, 2, 9, 5, 4],
+		["el_v", Color(0.10, 0.04, 0.22, 0.94), COL_VOID, 9, 2, 9, 5, 4],
 		["dsh_1", Color(0.05, 0.17, 0.25, 0.92), COL_CYAN, 8, 2, 9, 4, 2], ["dsh_0", Color(0.06, 0.08, 0.14, 0.8), Color(0.25, 0.32, 0.45, 0.55), 8, 1, 9, 4, 0],
 		["tmp_a", Color(0.2, 0.1, 0.04, 0.9), COL_GOLD, 8, 1, 9, 4, 2], ["tmp_b", Color(0.04, 0.15, 0.16, 0.9), COL_GREEN, 8, 1, 9, 4, 2], ["tmp_c", Color(0.08, 0.09, 0.22, 0.9), COL_LIGHTNING, 8, 1, 9, 4, 2],
 		["sh_1", Color(0.06, 0.3, 0.17, 0.98), COL_GREEN, 9, 2, 10, 5, 4], ["sh_1h", Color(0.11, 0.44, 0.24, 1.0), Color.WHITE, 9, 2, 10, 5, 5],
@@ -380,6 +382,7 @@ func _update_element_ui(elem: int, charges: int) -> void:
 	elif elem == VoxelTypes.Element.FROST: tex = _tex["ball_frost"]; txt = "FROST"; col = COL_FROST; pan_k = "el_i"; pip_k = "ep_i"
 	elif elem == VoxelTypes.Element.LIGHTNING: tex = _tex["ball_lightning"]; txt = "SHOCK"; col = COL_LIGHTNING; pan_k = "el_l"; pip_k = "ep_l"
 	elif elem == 4: tex = _tex["poison"]; txt = "POISON"; col = COL_POISON; pan_k = "el_p"; pip_k = "ep_p"
+	elif elem == 5: tex = _tex["void"]; txt = "VOID"; col = COL_VOID; pan_k = "el_v"; pip_k = "ep_v"
 	if _cb_mode and elem > 0: txt = "%s %s" % [str(BC.get_colorblind_glyph(elem).get("glyph", "")), txt]
 	_elem_icon.texture = tex; _elem_label.text = txt; _fc(_elem_label, col); _psb(_elem_panel, pan_k)
 	var cc: int = clampi(charges, 0, MAX_ELEM_PIPS); var ec: Color = _element_color(elem)
@@ -526,6 +529,7 @@ func _pick_ball_texture(meteor: bool, elem: int, count: int) -> ImageTexture:
 	if elem == VoxelTypes.Element.FROST: return _tex["ball_frost"]
 	if elem == VoxelTypes.Element.LIGHTNING: return _tex["ball_lightning"]
 	if elem == 4: return _tex["poison"]
+	if elem == 5: return _tex["void"]
 	return _tex["ball_multi"] if count >= 2 else _tex["ball_standard"]
 
 static func _element_color(elem: int) -> Color:
@@ -533,6 +537,7 @@ static func _element_color(elem: int) -> Color:
 	if elem == VoxelTypes.Element.FROST: return COL_FROST
 	if elem == VoxelTypes.Element.LIGHTNING: return COL_LIGHTNING
 	if elem == 4: return COL_POISON
+	if elem == 5: return COL_VOID
 	return COL_CYAN
 
 static func _frenzy_name(f_type: int) -> String:

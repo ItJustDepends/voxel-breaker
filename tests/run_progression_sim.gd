@@ -38,8 +38,8 @@ func _init() -> void:
 	print("================================================================================")
 
 	_build_scrap_entries_cache()
-	_assert_hard(EconomyCatalogScript.get_all_entries().size() == 62,
-		"EconomyCatalog registers all 62 Milestone 3 entries (got %d)" % EconomyCatalogScript.get_all_entries().size())
+	_assert_hard(EconomyCatalogScript.get_all_entries().size() == 64,
+		"EconomyCatalog registers all 64 catalog entries (got %d)" % EconomyCatalogScript.get_all_entries().size())
 	var t0: int = Time.get_ticks_msec()
 	_profile_real_stages()
 	var t1: int = Time.get_ticks_msec()
@@ -1499,6 +1499,10 @@ func _run_per_upgrade_roi_audit() -> void:
 				dead_upgrades.append(id)
 		elif id == "elem_poison_unlock" or id == "elem_poison_corrosion":
 			status = "POISON (+%.1f DPS, +%.2f ESS/s)" % [d_dps, d_ess] if (d_dps > 0.001 or d_ess > 0.001) else "POISON PREREQ"
+		elif id == "elem_void_unlock" or id == "elem_void_gravity":
+			# Void value is spatial (ball steering, crush DoT, implosion) and is verified by the
+			# VoidWellSystem sim tests rather than this analytic Scrap/s model.
+			status = "VOID UTILITY (wells/implosion)"
 		elif id == "syn_superconduct_grid":
 			status = "SYNERGY (+20% Lightning/Overcharge)" if d_scr > 0.001 else "DEAD/UNWIRED"
 			if d_scr <= 0.001:
@@ -1793,10 +1797,10 @@ func _verify_upgrade_preview_roi_parity() -> void:
 			if d_out <= 0.0 or pb <= 0.0 or is_nan(pb) or is_inf(pb):
 				core_positive_ok = false
 
-	# Verify exact zero mutation after scanning all 62 entries
+	# Verify exact zero mutation after scanning all 64 entries
 	if not is_equal_approx(econ.scrap, snap_scrap) or not is_equal_approx(econ.lifetime_scrap, snap_life) or econ.levels != snap_levels:
 		all_pure = false
-	_assert_hard(all_pure, "UpgradePreview: strictly read-only purity across all 62 entries (zero EconomyState mutation, 0 NaN)")
+	_assert_hard(all_pure, "UpgradePreview: strictly read-only purity across all 64 entries (zero EconomyState mutation, 0 NaN)")
 	_assert_hard(core_positive_ok, "UpgradePreview: all 8 core Scrap/Crew upgrades report positive delta_output & finite payback_sec")
 
 	# Verify visual tier evolution detection at 9 -> 10 boundary

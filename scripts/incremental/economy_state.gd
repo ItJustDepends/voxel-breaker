@@ -171,6 +171,8 @@ var cached_elem_magma_mult: float = 1.0
 var cached_elem_trinity_lv: int = 0
 var cached_poison_unlocked: bool = false
 var cached_poison_dps_mult: float = 1.0
+var cached_void_unlocked: bool = false
+var cached_void_gravity_rank: int = 0
 var cached_echo_clone_rank: int = 0
 var cached_relic_twin_pinata: int = 0
 var cached_relic_overcharge_lv: int = 0
@@ -347,6 +349,14 @@ func is_poison_unlocked() -> bool:
 
 func get_poison_dps_mult() -> float:
 	return BalanceConfigScript.poison_dps_multiplier(get_level("elem_poison_corrosion"))
+
+
+func is_void_unlocked() -> bool:
+	return get_level("elem_void_unlock") > 0
+
+
+func get_void_gravity_rank() -> int:
+	return clampi(get_level("elem_void_gravity"), 0, BalanceConfigScript.VOID_GRAVITY_MAX_RANK)
 
 
 func add_contract_bonus_scrap(amount: float) -> float:
@@ -1030,6 +1040,8 @@ func recompute_stats() -> void:
 	cached_elem_trinity_lv = get_level("elem_trinity_overclock")
 	cached_poison_unlocked = get_level("elem_poison_unlock") > 0
 	cached_poison_dps_mult = 1.0 + 0.35 * float(get_level("elem_poison_corrosion"))
+	cached_void_unlocked = get_level("elem_void_unlock") > 0
+	cached_void_gravity_rank = get_void_gravity_rank()
 	cached_echo_clone_rank = clampi(get_level("upg_echo_clone"), 0, 5)
 
 	cached_relic_twin_pinata = get_level("rel_twin_pinata")
