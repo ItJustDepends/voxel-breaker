@@ -4,6 +4,7 @@ extends RefCounted
 const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 const _StagesEarly := preload("res://scripts/levels/stages_early.gd")
 const _StagesLate := preload("res://scripts/levels/stages_late.gd")
+const _Proc := preload("res://scripts/levels/procedural_stage_builder.gd")
 
 const STAGE_NAMES: Array[String] = [
 	"Timber Mill & Stone Viaduct",
@@ -88,6 +89,38 @@ static func build_stage_with_meta(index: int, grid: VoxelGrid) -> VoxelTypes.Sta
 	return get_stage_metadata(index)
 
 
+static func build_procedural_stage(
+	grid: VoxelGrid,
+	seed_val: int,
+	tier: int,
+	biome_id: int,
+	stage_num: int = 0,
+	material_tier: int = 1
+) -> VoxelTypes.StageMetadata:
+	return _Proc.build_procedural_stage(grid, seed_val, tier, biome_id, stage_num, material_tier)
+
+
+static func build_daily_challenge_stage(
+	grid: VoxelGrid,
+	utc_date_str: String = ""
+) -> Dictionary:
+	var daily: Dictionary = _Proc.compute_daily_seed_utc(utc_date_str)
+	var daily_tier: int = int(daily["tier"])
+	var meta: VoxelTypes.StageMetadata = _Proc.build_procedural_stage(
+		grid,
+		int(daily["seed"]),
+		daily_tier,
+		int(daily["biome_id"]),
+		daily_tier,
+		1
+	)
+	meta.name = "Daily %s — %s" % [String(daily["date_utc"]), meta.name]
+	return {
+		"meta": meta,
+		"daily": daily,
+	}
+
+
 static func _roman_mk(mat_tier: int) -> String:
 	if mat_tier <= 1:
 		return ""
@@ -114,8 +147,14 @@ static func get_incremental_stage_metadata(
 ) -> VoxelTypes.StageMetadata:
 	var s: int = maxi(0, stage_num)
 	var tier: int = get_recommended_plot_tier(s) if plot_tier < 0 else clampi(plot_tier, 0, 3)
-	var mk: String = _roman_mk(material_tier)
-	var seed_val: int = 10001 + s * 7919 + tier * 313 + material_tier * 97
+	var mat_tier: int = maxi(1, material_tier)
+	if s >= 7:
+		var proc_biome: int = (s * 3 + 1) % 5
+		var proc_seed: int = 10001 + s * 7919 + tier * 313
+		return _Proc.preview_procedural_metadata(proc_seed, tier, proc_biome, s, mat_tier)
+
+	var mk: String = _roman_mk(mat_tier)
+	var seed_val: int = 10001 + s * 7919 + tier * 313 + mat_tier * 97
 
 	if tier == 0:
 		if (s % 2) == 0:
@@ -190,6 +229,11 @@ static func build_incremental_stage(
 	var s: int = maxi(0, stage_num)
 	var tier: int = get_recommended_plot_tier(s) if plot_tier < 0 else clampi(plot_tier, 0, 3)
 	var mat_tier: int = maxi(1, material_tier)
+	if s >= 7:
+		var proc_biome: int = (s * 3 + 1) % 5
+		var proc_seed: int = 10001 + s * 7919 + tier * 313
+		return _Proc.build_procedural_stage(grid, proc_seed, tier, proc_biome, s, mat_tier)
+
 	var meta: VoxelTypes.StageMetadata = get_incremental_stage_metadata(s, tier, mat_tier)
 
 	VoxelPalettes.ensure_initialized()

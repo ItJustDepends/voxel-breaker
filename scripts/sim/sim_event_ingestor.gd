@@ -10,6 +10,7 @@ extends RefCounted
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 
 const STAGE_CLEAR_BONUS: int = 2500
 const CRUMBLE_VOXEL_BONUS: int = 15
@@ -373,6 +374,8 @@ func step_collapse(
 					cev["score_add"] = bonus
 					cev["scrap_add"] = sim._award_voxel_scrap(float(cnt) * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
 					sim.workers.shave_orbital_cooldown(2.0)
+					if sim.replay != null and sim.replay.is_recording() and cnt >= BalanceConfigScript.FALLING_BODY_VOXEL_THRESHOLD:
+						sim.replay.record_collapse_bookmark(sim.sim_tick, cnt, cev.get("center", sim.grid.last_blast_world))
 		out_events.append(cev)
 
 
@@ -513,7 +516,10 @@ func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
 
 	_emit_stage_clear_events(sim, before_u, clear_scrap, contract_settle, contract_bonus_scrap, clear_res, rec_res, crumbled, out_events)
 
-	if sim.economy.auto_advance_enabled:
+	if sim.daily != null and sim.daily.active:
+		sim.daily.on_stage_clear(sim, out_events)
+		sim.phase = VoxelTypes.GamePhase.STAGE_CLEAR
+	elif sim.economy.auto_advance_enabled:
 		sim.phase = VoxelTypes.GamePhase.EXPANDING
 		sim._clear_avalanche_timer = CLEAR_AVALANCHE_DURATION * (0.40 if has_turbo_adv else 1.0)
 	else:
@@ -800,13 +806,72 @@ static func build_offline_earnings_breakdown(
 		drone_scrap = maxf(0.0, clean_total - crew_scrap - cannon_scrap)
 	elif clean_total > 0.0:
 		crew_scrap = clean_total
+	var est_away: Dictionary = estimate_offline_demolition(sim, capped_sec, clean_total)
 	return {
 		"elapsed_sec": maxf(0.0, elapsed_sec),
 		"capped_sec": maxf(0.0, capped_sec),
 		"cap_hours": cap_hours,
 		"idle_crew_sps": idle_crew_sps,
+		"stages_cleared": int(est_away["stages_cleared"]),
+		"voxels_flattened": int(est_away["voxels_flattened"]),
 		"crew_scrap": crew_scrap,
 		"cannon_scrap": cannon_scrap,
 		"drone_scrap": drone_scrap,
 		"total_scrap": clean_total,
+		"summary_line": str(est_away["summary_line"]),
 	}
+
+
+static func estimate_offline_demolition(
+	sim: Variant,
+	capped_sec: float,
+	total_scrap: float
+) -> Dictionary:
+	var clean_scrap: float = maxf(0.0, total_scrap)
+	var clean_sec: float = maxf(0.0, capped_sec)
+	if clean_scrap <= 0.0 or clean_sec < BalanceConfigScript.OFFLINE_MIN_PAYOUT_SEC:
+		return {"stages_cleared": 0, "voxels_flattened": 0, "summary_line": "No offline progress"}
+	var p_tier: int = clampi(int(sim.plot_tier), 0, 3)
+	var m_tier: int = maxi(1, int(sim.material_tier))
+	var scrap_mult: float = maxf(1.0, float(sim.economy.cached_scrap_mult)) if sim.economy != null else 1.0
+	var avg_stage_voxels: float = 14000.0 * (1.0 + 0.55 * float(p_tier))
+	var stage_scrap_val: float = maxf(
+		600.0,
+		avg_stage_voxels * 0.45 * pow(1.38, float(maxi(0, m_tier - 1))) * scrap_mult
+	)
+	var max_by_time: int = maxi(0, int(floor(clean_sec / 12.0)))
+	var stages_cleared: int = mini(max_by_time, int(floor(clean_scrap / stage_scrap_val)))
+	var rem_frac: float = clampf(fposmod(clean_scrap, stage_scrap_val) / stage_scrap_val, 0.0, 0.95)
+	var voxels_flattened: int = int(roundf((float(stages_cleared) + rem_frac) * avg_stage_voxels))
+	var summary_line: String
+	if stages_cleared > 0:
+		var noun: String = "stage" if stages_cleared == 1 else "stages"
+		summary_line = "%d %s cleared · %s Scrap" % [stages_cleared, noun, BigNumScript.fmt(clean_scrap)]
+	else:
+		summary_line = "%s voxels flattened · %s Scrap" % [BigNumScript.fmt(float(voxels_flattened)), BigNumScript.fmt(clean_scrap)]
+	return {
+		"stages_cleared": stages_cleared,
+		"voxels_flattened": voxels_flattened,
+		"summary_line": summary_line,
+	}
+
+
+static func apply_offline_progress_with_report(sim: Variant, elapsed_sec: float) -> Dictionary:
+	var clean_elapsed: float = maxf(0.0, elapsed_sec)
+	var econ: Variant = sim.economy
+	var foreman_lv: int = econ.get_level("exp_offline_foreman") if econ != null else 0
+	var cap_hours: float = BalanceConfigScript.offline_cap_hours(foreman_lv)
+	var capped_sec: float = clampf(clean_elapsed, 0.0, cap_hours * 3600.0)
+	var idle_sps: float = econ.get_idle_crew_scrap_per_sec(sim.material_tier) if econ != null else 0.0
+	var eff: float = clampf(float(econ.cached_offline_eff), 0.0, 1.0) if econ != null else 0.60
+	var total_scrap: float = 0.0
+	if capped_sec >= BalanceConfigScript.OFFLINE_MIN_PAYOUT_SEC and idle_sps > 0.0:
+		total_scrap = floor(capped_sec * idle_sps * eff)
+	if total_scrap > 0.0 and econ != null:
+		econ.add_offline_scrap(total_scrap)
+	var report: Dictionary = build_offline_earnings_breakdown(sim, clean_elapsed, capped_sec, total_scrap)
+	var cleared: int = int(report.get("stages_cleared", 0))
+	if cleared > 0 and econ != null and econ.auto_advance_enabled and not econ.farm_current_tier:
+		econ.highest_stage_cleared = maxi(econ.highest_stage_cleared, sim.stage_number + cleared - 1)
+	sim.last_away_report = report.duplicate(true)
+	return report

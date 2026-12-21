@@ -148,10 +148,13 @@ static func _build_raw_payload_from_sim(
 	elif econ_dict.has("settings") and econ_dict["settings"] is Dictionary:
 		raw_payload["settings"] = econ_dict["settings"]
 
+	if "daily_records" in sim and sim.get("daily_records") is Dictionary:
+		raw_payload["daily_records"] = sim.get("daily_records")
+
 	return raw_payload
 
 
-static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
+static func load_game(sim: Object, steam_bridge: Node = null, apply_offline_payout: bool = true) -> Dictionary:
 	var empty_result: Dictionary = {
 		"loaded": false,
 		"offline_seconds": 0.0,
@@ -227,12 +230,16 @@ static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
 		elapsed = clampf(now_unix - saved_unix, 0.0, max_hours * 3600.0)
 
 	var offline_scrap: float = 0.0
-	if elapsed >= MIN_OFFLINE_PAYOUT_SEC and saved_rate > 0.05:
+	if apply_offline_payout and elapsed >= MIN_OFFLINE_PAYOUT_SEC and saved_rate > 0.05:
 		offline_scrap = elapsed * saved_rate * eff
 		if is_nan(offline_scrap) or is_inf(offline_scrap) or offline_scrap < 0.0:
 			offline_scrap = 0.0
 		elif econ.has_method("add_offline_scrap"):
 			econ.call("add_offline_scrap", offline_scrap)
+
+	var loaded_daily: Dictionary = (best_dict.get("daily_records", {}) as Dictionary).duplicate(true) if best_dict.get("daily_records") is Dictionary else {}
+	if "daily_records" in sim and not loaded_daily.is_empty():
+		sim.set("daily_records", loaded_daily)
 
 	return {
 		"loaded": true,
@@ -245,6 +252,7 @@ static func load_game(sim: Object, steam_bridge: Node = null) -> Dictionary:
 		"migrated_from_v1": bool(chosen.get("migrated_from_v1", false)),
 		"conflict_resolved": bool(chosen.get("conflict_resolved", false)),
 		"settings": (best_dict.get("settings", {}) as Dictionary).duplicate(true) if best_dict.get("settings") is Dictionary else {},
+		"daily_records": loaded_daily,
 	}
 
 
@@ -1016,11 +1024,34 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 	}
 	if src.has("contracts") and src["contracts"] is Dictionary:
 		clean_payload["contracts"] = _sanitize_contracts_dict(src["contracts"] as Dictionary)
+	if src.has("daily_records") and src["daily_records"] is Dictionary:
+		clean_payload["daily_records"] = _sanitize_daily_records(src["daily_records"] as Dictionary)
 
 	return {
 		"payload": clean_payload,
 		"migrated_from_v1": migrated_from_v1,
 	}
+
+
+static func _sanitize_daily_records(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	var count: int = 0
+	for k: Variant in raw.keys():
+		if count >= 64:
+			break
+		var ks: String = str(k).strip_edges().left(32)
+		if ks.is_empty():
+			continue
+		var v: Variant = raw[k]
+		if not (v is Dictionary):
+			continue
+		var d: Dictionary = v as Dictionary
+		var sc: int = _sanitize_int(d.get("score", 0), 0, 2000000000, 0)
+		var ms: int = _sanitize_int(d.get("clear_ms", 0), 0, 86400000, 0)
+		if sc > 0:
+			out[ks] = {"score": sc, "clear_ms": ms}
+			count += 1
+	return out
 
 
 static func _sanitize_stage_records(val: Variant) -> Dictionary:

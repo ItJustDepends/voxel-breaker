@@ -39,6 +39,7 @@ const AudioSynthBankScript := preload("res://scripts/view/audio_synth_bank.gd")
 const VoxelChunkViewScript := preload("res://scripts/view/voxel_chunk_view.gd")
 const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
+const ProceduralStageBuilderScript := preload("res://scripts/levels/procedural_stage_builder.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -69,6 +70,7 @@ func _init() -> void:
 	_test_demolition_contracts_section6_matrix()
 	_test_high_impact_teardown_destruction_suite()
 	_test_milestone4_core_analytics_preview_records_and_tiers()
+	_test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -2070,3 +2072,180 @@ func _test_50_ball_storm_tier3_peak_benchmark() -> void:
 
 	rubble.free()
 	chunk_view.free()
+
+
+# ==============================================================================
+# 21. Wave A/B Features: F1 Away Report, F2 Procedural & Daily, F3 Replay, F4 X-Ray
+# ==============================================================================
+func _test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray() -> void:
+	print("--- F1 Away Report, F2 Procedural/Daily, F3 120Hz Replay & F4 Rust X-Ray ---")
+
+	# F2: Same (seed, tier, biome) -> byte-identical SHA-256 hash; distinct seeds differ
+	var g_a := VoxelGrid.new()
+	var g_b := VoxelGrid.new()
+	var g_c := VoxelGrid.new()
+	var meta_a: VoxelTypes.StageMetadata = ProceduralStageBuilderScript.build_procedural_stage(g_a, 424242, 1, 2, 7, 1)
+	var meta_b: VoxelTypes.StageMetadata = ProceduralStageBuilderScript.build_procedural_stage(g_b, 424242, 1, 2, 7, 1)
+	var meta_c: VoxelTypes.StageMetadata = ProceduralStageBuilderScript.build_procedural_stage(g_c, 989898, 1, 2, 7, 1)
+	var hash_a: String = ProceduralStageBuilderScript.compute_grid_hash(g_a)
+	var hash_b: String = ProceduralStageBuilderScript.compute_grid_hash(g_b)
+	var hash_c: String = ProceduralStageBuilderScript.compute_grid_hash(g_c)
+	_assert(
+		hash_a.length() == 64
+		and hash_a == hash_b
+		and hash_a != hash_c
+		and meta_a.name == meta_b.name
+		and g_a.remaining_destructible == g_b.remaining_destructible
+		and g_a.remaining_destructible > 500
+		and meta_c != null,
+		"F2 Procedural: Same (seed, tier, biome) byte-identical SHA-256 (%s) & distinct seeds differ" % hash_a.substr(0, 12)
+	)
+
+	# F2: Deterministic UTC Daily seed
+	var d1: Dictionary = ProceduralStageBuilderScript.compute_daily_seed_utc("2026-12-20")
+	var d2: Dictionary = ProceduralStageBuilderScript.compute_daily_seed_utc("2026-12-20")
+	var d3: Dictionary = ProceduralStageBuilderScript.compute_daily_seed_utc("2026-12-21")
+	_assert(
+		int(d1["seed"]) == int(d2["seed"])
+		and int(d1["tier"]) == int(d2["tier"])
+		and int(d1["biome_id"]) == int(d2["biome_id"])
+		and str(d1["leaderboard_name"]) == "DAILY_2026_12_20"
+		and int(d1["seed"]) != int(d3["seed"]),
+		"F2 Daily UTC Seed: Deterministic per date (seed=%d, lb=%s) & changes across days" % [int(d1["seed"]), str(d1["leaderboard_name"])]
+	)
+
+	# F2: Daily Challenge isolated fixed loadout + zero career mutation on exit
+	var sim_d := GameSim.new()
+	sim_d.load_incremental_stage(2, 1, 2, false)
+	sim_d.economy.scrap = 777777.0
+	sim_d.economy.run_scrap = 555555.0
+	sim_d.economy.lifetime_scrap = 999999.0
+	sim_d.score = 12345
+	sim_d.high_score = 54321
+	var career_scrap_before: float = sim_d.economy.scrap
+	var career_stage_before: int = sim_d.stage_number
+	var career_tier_before: int = sim_d.plot_tier
+	var career_score_before: int = sim_d.score
+	var career_hi_before: int = sim_d.high_score
+
+	var daily_snap: Dictionary = sim_d.start_daily_challenge("2026-12-20")
+	var daily_active_ok: bool = sim_d.is_daily_challenge_active() and bool(daily_snap.get("active", false))
+	var daily_isolated_scrap: bool = not is_equal_approx(sim_d.economy.scrap, career_scrap_before)
+	# Mutate Daily economy/score heavily during run
+	sim_d.economy.scrap = 123.0
+	sim_d.score = 999999
+	sim_d.exit_daily_challenge()
+	_assert(
+		daily_active_ok
+		and daily_isolated_scrap
+		and not sim_d.is_daily_challenge_active()
+		and is_equal_approx(sim_d.economy.scrap, career_scrap_before)
+		and sim_d.stage_number == career_stage_before
+		and sim_d.plot_tier == career_tier_before
+		and sim_d.score == career_score_before
+		and sim_d.high_score == career_hi_before,
+		"F2 Daily Challenge: Isolated fixed loadout & zero career mutation after exit"
+	)
+
+	# F3 Prerequisite: 120 Hz Determinism Test (record -> playback -> byte-identical grid hash, voxels, score, ball pos)
+	var sim_rec := GameSim.new()
+	sim_rec.load_incremental_stage(0, 0, 1, false)
+	sim_rec.set_tempo_preset(VoxelTypes.TempoPreset.BALANCED)
+	var init_rem_rec: int = sim_rec.grid.remaining_destructible
+	var det_cores: Array[Vector3] = sim_rec.grid.get_core_world_positions()
+	var det_target: Vector3 = det_cores[0] if not det_cores.is_empty() else Vector3(0.0, 4.0, -20.0)
+	sim_rec.start_replay_recording()
+	var total_det_ticks: int = 240
+	for t: int in range(total_det_ticks):
+		if t == 2:
+			sim_rec.set_aim(0.0, 0.05, det_target)
+			sim_rec.launch_serve()
+		elif t == 20:
+			sim_rec.set_move_input(Vector2(0.5, -0.2))
+		elif t == 45:
+			sim_rec.set_move_input(Vector2(-0.4, 0.1))
+			sim_rec.request_select_element(BalanceConfigScript.ELEM_FIRE)
+		elif t == 75:
+			sim_rec.set_move_input(Vector2.ZERO)
+			sim_rec.trigger_swing()
+		elif t == 140:
+			sim_rec.set_aim(-0.04, 0.06, det_target)
+			sim_rec.trigger_swing()
+		sim_rec.step(DT)
+	sim_rec.replay.record_collapse_bookmark(90, 42, Vector3(1.0, 4.0, -18.0))
+	var rec_data: Dictionary = sim_rec.stop_replay_recording()
+	var hash_rec: String = ProceduralStageBuilderScript.compute_grid_hash(sim_rec.grid)
+	var rem_rec: int = sim_rec.grid.remaining_destructible
+	var score_rec: int = sim_rec.score
+	var bpos_rec: Vector3 = sim_rec.balls[0].pos
+
+	var sim_play := GameSim.new()
+	var play_started: bool = sim_play.start_replay_playback(rec_data)
+	var play_ticks: int = sim_play.replay.get_playback_total_ticks()
+	for _pt: int in range(play_ticks):
+		sim_play.step(DT)
+	var hash_play: String = ProceduralStageBuilderScript.compute_grid_hash(sim_play.grid)
+	var rem_play: int = sim_play.grid.remaining_destructible
+	var score_play: int = sim_play.score
+	var bpos_play: Vector3 = sim_play.balls[0].pos
+	var bpos_delta: float = bpos_rec.distance_to(bpos_play)
+	var best_bm: Dictionary = sim_play.replay.get_best_collapse_bookmark()
+	sim_play.stop_replay_playback()
+	_assert(
+		play_started
+		and play_ticks == total_det_ticks
+		and rem_rec < init_rem_rec
+		and hash_rec == hash_play
+		and rem_rec == rem_play
+		and score_rec == score_play
+		and bpos_delta < 1e-5
+		and int(best_bm.get("mass", 0)) == 42,
+		"F3 120Hz Determinism: Replay matches grid SHA-256 (%s), rem=%d/%d, score=%d, ball_delta=%.8f"
+		% [hash_play.substr(0, 12), rem_play, init_rem_rec, score_play, bpos_delta]
+	)
+
+	# F1: apply_offline_progress_with_report(3600.0) clears stages while away & populates last_away_report
+	var sim_away := GameSim.new()
+	sim_away.load_incremental_stage(0, 0, 1, false)
+	sim_away.economy.scrap = 1e12
+	sim_away.economy.run_scrap = 1e12
+	sim_away.economy.lifetime_scrap = 1e12
+	sim_away.try_buy_upgrade("crew_rookie_batter", 15)
+	sim_away.try_buy_upgrade("crew_pitching_cannon", 10)
+	sim_away.try_buy_upgrade("crew_magnet_drone", 8)
+	var away_rep: Dictionary = sim_away.apply_offline_progress_with_report(3600.0)
+	_assert(
+		int(away_rep.get("stages_cleared", 0)) > 0
+		and int(away_rep.get("voxels_flattened", 0)) > 0
+		and float(away_rep.get("total_scrap", 0.0)) > 0.0
+		and not str(away_rep.get("summary_line", "")).is_empty()
+		and int(sim_away.last_away_report.get("stages_cleared", -1)) == int(away_rep.get("stages_cleared", -2)),
+		"F1 Away Report: 1h offline cleared %d stages, flattened %d voxels (%s)"
+		% [int(away_rep.get("stages_cleared", 0)), int(away_rep.get("voxels_flattened", 0)), str(away_rep.get("summary_line", ""))]
+	)
+
+	# F4: VoxelKernel.compute_structural_xray() returns pillar stress & keystone hotspots without mutating grid
+	var g_xr := VoxelGrid.new()
+	ProceduralStageBuilderScript.build_procedural_stage(g_xr, 202612, 1, 0, 7, 1)
+	var xr_hash_before: String = ProceduralStageBuilderScript.compute_grid_hash(g_xr)
+	var has_kernel: bool = ClassDB.class_exists(&"VoxelKernel")
+	var xr_res: Dictionary = {}
+	if has_kernel:
+		var vk: Variant = ClassDB.instantiate(&"VoxelKernel")
+		xr_res = vk.compute_structural_xray(g_xr.materials, g_xr.flags, g_xr.width, g_xr.height, g_xr.depth, 12)
+	var xr_hash_after: String = ProceduralStageBuilderScript.compute_grid_hash(g_xr)
+	var p_cells: PackedInt32Array = xr_res.get("pillar_cells", PackedInt32Array())
+	var p_stress: PackedFloat32Array = xr_res.get("pillar_stress", PackedFloat32Array())
+	var h_cells: PackedInt32Array = xr_res.get("hotspot_cells", PackedInt32Array())
+	var h_mass: PackedInt32Array = xr_res.get("hotspot_mass", PackedInt32Array())
+	_assert(
+		has_kernel
+		and p_cells.size() > 0
+		and p_cells.size() == p_stress.size()
+		and h_cells.size() > 0
+		and h_cells.size() <= 12
+		and h_cells.size() == h_mass.size()
+		and xr_hash_before == xr_hash_after,
+		"F4 Rust Structural X-Ray: %d pillar cells, %d keystone hotspots, 0 grid mutation"
+		% [p_cells.size(), h_cells.size()]
+	)

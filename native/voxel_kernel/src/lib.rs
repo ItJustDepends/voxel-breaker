@@ -432,6 +432,50 @@ impl VoxelKernel {
         out
     }
 
+    /// Computes read-only structural load stress and top keystone leverage hotspots for X-Ray view.
+    #[func]
+    fn compute_structural_xray(
+        &mut self,
+        materials: PackedByteArray,
+        flags: PackedByteArray,
+        w: i32,
+        h: i32,
+        d: i32,
+        max_hotspots: i32,
+    ) -> VarDictionary {
+        let mut dict = VarDictionary::new();
+        if w <= 0 || h <= 0 || d <= 0 {
+            dict.set("pillar_cells", &PackedInt32Array::new().to_variant());
+            dict.set("pillar_stress", &PackedFloat32Array::new().to_variant());
+            dict.set("hotspot_cells", &PackedInt32Array::new().to_variant());
+            dict.set("hotspot_mass", &PackedInt32Array::new().to_variant());
+            return dict;
+        }
+        let res = self.collapse_ws.compute_structural_xray(
+            [w as usize, h as usize, d as usize],
+            materials.as_slice(),
+            flags.as_slice(),
+            max_hotspots.max(0) as usize,
+        );
+        dict.set(
+            "pillar_cells",
+            &PackedInt32Array::from(res.pillar_cells.as_slice()).to_variant(),
+        );
+        dict.set(
+            "pillar_stress",
+            &PackedFloat32Array::from(res.pillar_stress.as_slice()).to_variant(),
+        );
+        dict.set(
+            "hotspot_cells",
+            &PackedInt32Array::from(res.hotspot_cells.as_slice()).to_variant(),
+        );
+        dict.set(
+            "hotspot_mass",
+            &PackedInt32Array::from(res.hotspot_mass.as_slice()).to_variant(),
+        );
+        dict
+    }
+
     /// Steps persistent voxel rubble shards against `materials` and writes packed 16-float
     /// `MultiMesh` transform+color entries in one batch.
     #[allow(clippy::too_many_arguments)]

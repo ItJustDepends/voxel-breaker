@@ -14,6 +14,10 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal play_requested
+signal daily_challenge_requested
+signal exit_daily_requested
+signal photo_screenshot_requested
+signal photo_exit_requested
 signal next_stage_requested
 signal restart_requested
 signal settings_requested
@@ -98,8 +102,13 @@ var _pulse_time: float = 0.0
 # Full-screen Modals
 var _title_overlay: ColorRect
 var _title_play_btn: Button
+var _title_daily_btn: Button
 var _steam_status_dot: Panel
 var _steam_status_label: Label
+var _daily_wrap: CenterContainer
+var _daily_lbl: Label
+var _photo_wrap: CenterContainer
+var _photo_lbl: Label
 
 var _stage_clear_overlay: ColorRect
 var _clear_subtitle: Label
@@ -141,6 +150,7 @@ func _ready() -> void:
 	_sb_steam_online = _make_style(COL_GREEN, Color.TRANSPARENT, 6, 0, 0, 0)
 	_sb_steam_offline = _make_style(COL_MUTED, Color.TRANSPARENT, 6, 0, 0, 0)
 	_build_banners_and_cues()
+	_build_daily_and_photo_bars()
 	_build_title_overlay()
 	_build_stage_clear_overlay()
 	_build_end_overlay()
@@ -267,7 +277,7 @@ func set_colorblind_mode(enabled: bool) -> void:
 
 
 func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
-	if _offline_wrap == null or scrap_earned <= 0.0:
+	if _offline_wrap == null or (scrap_earned <= 0.0 and int(breakdown.get("stages_cleared", 0)) <= 0):
 		return
 	var cap_h: float = float(breakdown.get("cap_hours", 0.0))
 	var away_str: String = BigNumScript.fmt_duration(seconds)
@@ -275,7 +285,15 @@ func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Diction
 		_offline_title.text = "WELCOME BACK, FOREMAN! (AWAY %s · CAP %.0fh)" % [away_str, cap_h]
 	else:
 		_offline_title.text = "WELCOME BACK, FOREMAN!"
-	if breakdown.has("crew_scrap") or breakdown.has("cannon_scrap") or breakdown.has("drone_scrap"):
+	var stages_c: int = int(breakdown.get("stages_cleared", 0))
+	var vox_f: int = int(breakdown.get("voxels_flattened", 0))
+	if stages_c > 0 or vox_f > 0:
+		_offline_sub.text = "%d STAGES CLEARED · +%s SCRAP · %s VOXELS FLATTENED" % [
+			stages_c,
+			BigNumScript.fmt(scrap_earned),
+			BigNumScript.fmt(float(vox_f)),
+		]
+	elif breakdown.has("crew_scrap") or breakdown.has("cannon_scrap") or breakdown.has("drone_scrap"):
 		var crew_s: float = float(breakdown.get("crew_scrap", 0.0))
 		var can_s: float = float(breakdown.get("cannon_scrap", 0.0))
 		var drn_s: float = float(breakdown.get("drone_scrap", 0.0))
@@ -294,6 +312,23 @@ func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Diction
 	_offline_panel.modulate.a = 1.0
 	_offline_wrap.visible = true
 	_offline_active = true
+
+
+func set_daily_status(active: bool, date_utc: String = "") -> void:
+	if _daily_wrap == null:
+		return
+	_daily_wrap.visible = active
+	if active:
+		var d: String = date_utc.strip_edges()
+		_daily_lbl.text = "DAILY · %s · FIXED LOADOUT" % (d if not d.is_empty() else "TODAY")
+
+
+func set_photo_mode(active: bool, status_text: String = "") -> void:
+	if _photo_wrap == null:
+		return
+	_photo_wrap.visible = active
+	if active:
+		_photo_lbl.text = status_text if not status_text.is_empty() else "PHOTO MODE  ·  WASD/QE Fly · Shift Fast · F12/Space Save PNG · P/Esc Exit"
 
 
 func show_stage_summary(ev: Dictionary) -> void:
@@ -563,6 +598,44 @@ func _build_banners_and_cues() -> void:
 	sv.add_child(hint)
 
 
+func _build_daily_and_photo_bars() -> void:
+	# F2 Daily Challenge Active Status Pill (top-center below stage pill)
+	_daily_wrap = _make_center_band(0.11, 0.17)
+	_daily_wrap.visible = false
+	var d_panel := PanelContainer.new()
+	d_panel.add_theme_stylebox_override("panel", _make_style(Color(0.18, 0.11, 0.03, 0.94), COL_GOLD, 10, 2, 14, 5, 4))
+	_daily_wrap.add_child(d_panel)
+	var dh := HBoxContainer.new()
+	dh.add_theme_constant_override("separation", 10)
+	d_panel.add_child(dh)
+	_daily_lbl = _make_label("DAILY · FIXED LOADOUT", 13, COL_GOLD)
+	dh.add_child(_daily_lbl)
+	var exit_btn := _make_button("EXIT DAILY", COL_RED, Vector2(96, 26), 11)
+	exit_btn.focus_mode = Control.FOCUS_NONE
+	exit_btn.pressed.connect(func() -> void: exit_daily_requested.emit())
+	dh.add_child(exit_btn)
+
+	# F3 Minimal Photo Mode Bottom Bar
+	_photo_wrap = _make_center_band(0.90, 0.98)
+	_photo_wrap.visible = false
+	var p_panel := PanelContainer.new()
+	p_panel.add_theme_stylebox_override("panel", _make_style(Color(0.03, 0.05, 0.10, 0.88), COL_CYAN, 10, 1, 16, 6, 4))
+	_photo_wrap.add_child(p_panel)
+	var ph := HBoxContainer.new()
+	ph.add_theme_constant_override("separation", 10)
+	p_panel.add_child(ph)
+	_photo_lbl = _make_label("PHOTO MODE  ·  WASD/QE Fly · Shift Fast · F12/Space Save PNG · P/Esc Exit", 12, COL_CYAN)
+	ph.add_child(_photo_lbl)
+	var snap_btn := _make_button("SAVE PNG", COL_GOLD, Vector2(88, 26), 11)
+	snap_btn.focus_mode = Control.FOCUS_NONE
+	snap_btn.pressed.connect(func() -> void: photo_screenshot_requested.emit())
+	ph.add_child(snap_btn)
+	var pexit_btn := _make_button("EXIT [P]", COL_BORDER, Vector2(76, 26), 11)
+	pexit_btn.focus_mode = Control.FOCUS_NONE
+	pexit_btn.pressed.connect(func() -> void: photo_exit_requested.emit())
+	ph.add_child(pexit_btn)
+
+
 func _build_title_overlay() -> void:
 	_title_overlay = ColorRect.new()
 	_title_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -595,7 +668,7 @@ func _build_title_overlay() -> void:
 	var sub := Club.label("Swing for the cores. Build your crew.", 17, Club.MUTED)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sub)
-	_title_play_btn = Club.button("PLAY", Vector2(0, 60), 24, true)
+	_title_play_btn = Club.button("PLAY", Vector2(0, 56), 24, true)
 	_title_play_btn.pressed.connect(func() -> void: play_requested.emit())
 	v.add_child(_title_play_btn)
 	var grid := GridContainer.new()
@@ -616,6 +689,12 @@ func _build_title_overlay() -> void:
 		else:
 			btn.pressed.connect(guide_requested.emit.bind(i))
 		grid.add_child(btn)
+	_title_daily_btn = Club.button(Club.daily_button_label(), Vector2(0, 42), 15)
+	_title_daily_btn.icon = IconFactoryScript.get_icon("ball_meteor")
+	_title_daily_btn.expand_icon = true
+	_title_daily_btn.add_theme_constant_override("icon_max_width", 22)
+	_title_daily_btn.pressed.connect(func() -> void: daily_challenge_requested.emit())
+	v.add_child(_title_daily_btn)
 	Club.seam(v)
 	var pill_center := CenterContainer.new()
 	v.add_child(pill_center)
@@ -762,6 +841,11 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 	## Returns non-transparent hit-confirm Color if crosshair X should flash.
 	var ev_type: String = str(ev.get("type", ""))
 	match ev_type:
+		"daily_challenge_complete":
+			var d_score: int = int(ev.get("score", 0))
+			var d_sec: float = float(ev.get("clear_sec", 0.0))
+			trigger_callout("DAILY COMPLETE! SCORE %d (%.1fs)" % [d_score, d_sec], COL_GOLD, 6, 3.0)
+			return COL_GOLD
 		"bat_hit":
 			var grade: int = int(ev.get("grade", 0))
 			var charge_val: float = float(ev.get("charge_ratio", 0.0))

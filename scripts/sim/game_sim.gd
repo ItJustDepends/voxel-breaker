@@ -13,6 +13,8 @@ const InterceptPredictorScript := preload("res://scripts/sim/intercept_predictor
 const PinataFrenzySystemScript := preload("res://scripts/sim/pinata_frenzy_system.gd")
 const EchoCloneSystemScript := preload("res://scripts/sim/echo_clone_system.gd")
 const SimEventIngestorScript := preload("res://scripts/sim/sim_event_ingestor.gd")
+const DailyChallengeStateScript := preload("res://scripts/sim/daily_challenge_state.gd")
+const ReplayRecorderScript := preload("res://scripts/sim/replay_recorder.gd")
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 
 const STARTING_LIVES: int = 3
@@ -41,6 +43,10 @@ var void_wells: VoidWellSystemScript
 var economy: EconomyStateScript
 var workers: WorkerSimScript
 var contracts: ContractStateScript
+var daily: DailyChallengeStateScript
+var replay: ReplayRecorderScript
+var last_away_report: Dictionary = {}
+var sim_tick: int = 0
 
 # Cohesive RefCounted simulation sub-systems (zero Node/rendering dependencies)
 var _turret_sys: TurretHazardSystemScript
@@ -155,6 +161,8 @@ func _init() -> void:
 	economy = EconomyStateScript.new()
 	workers = WorkerSimScript.new()
 	contracts = ContractStateScript.new()
+	daily = DailyChallengeStateScript.new()
+	replay = ReplayRecorderScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -469,20 +477,24 @@ func next_stage() -> void:
 
 func set_move_input(move_2d: Vector2) -> void:
 	player.set_move_input(move_2d)
+	replay.note_move(move_2d)
 
 
 func set_aim(yaw: float, pitch: float, world_point: Vector3) -> void:
 	player.set_aim(yaw, pitch, world_point)
+	replay.note_aim(yaw, pitch, world_point)
 
 
 func request_jump() -> void:
 	if phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING:
 		player.request_jump()
+		replay.note_jump()
 
 
 func request_dash() -> void:
 	if phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING:
 		player.request_dash()
+		replay.note_dash()
 
 
 # Backward-compatible strike-plane aim shim (for legacy test callers)
@@ -495,6 +507,7 @@ func set_bat_target(x: float, y: float) -> void:
 
 
 func set_charge_held(held: bool) -> void:
+	replay.note_charge(held)
 	if phase == VoxelTypes.GamePhase.SERVE:
 		if not held and weapon_solver.charge_held:
 			weapon_solver.charge_held = false
@@ -513,6 +526,7 @@ func set_charge_held(held: bool) -> void:
 
 
 func trigger_swing() -> void:
+	replay.note_swing()
 	if phase == VoxelTypes.GamePhase.SERVE:
 		launch_serve()
 		return
@@ -526,11 +540,13 @@ func set_bunt(active: bool) -> void:
 	bunt_held = active
 	player.set_bunt(active)
 	weapon_solver.set_bunt(active)
+	replay.note_bunt(active)
 
 
 func launch_serve() -> void:
 	if phase != VoxelTypes.GamePhase.SERVE:
 		return
+	replay.note_serve()
 
 	var serve_pos: Vector3 = player.get_serve_ball_pos()
 	var launch_vel: Vector3 = weapon_solver.compute_serve_velocity(player, serve_pos)
@@ -590,9 +606,14 @@ func step(dt: float) -> Array[Dictionary]:
 		_pending_events.clear()
 	if emergence_timer > 0.0:
 		emergence_timer = maxf(0.0, emergence_timer - dt)
+	if replay.is_playing():
+		replay.apply_playback_tick(self, sim_tick)
+	elif replay.is_recording():
+		replay.flush_recorded_tick(sim_tick)
 
 	if phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.EXPANDING:
 		economy.tick(dt)
+		sim_tick += 1
 	if phase != VoxelTypes.GamePhase.PLAYING:
 		_step_non_playing(dt, events)
 		return events
@@ -861,12 +882,51 @@ func build_offline_earnings_breakdown(
 	return SimEventIngestorScript.build_offline_earnings_breakdown(self, elapsed_sec, capped_sec, total_scrap)
 
 
+func apply_offline_progress_with_report(elapsed_sec: float) -> Dictionary:
+	return SimEventIngestorScript.apply_offline_progress_with_report(self, elapsed_sec)
+
+
+func start_daily_challenge(utc_date_str: String = "") -> Dictionary:
+	return daily.start(self, utc_date_str)
+
+
+func exit_daily_challenge() -> void:
+	daily.exit(self)
+
+
+func is_daily_challenge_active() -> bool:
+	return daily != null and daily.active
+
+
+func start_replay_recording() -> void:
+	replay.start_recording_for_sim(self)
+
+
+func stop_replay_recording() -> Dictionary:
+	return replay.stop_recording()
+
+
+func start_replay_playback(recording: Dictionary) -> bool:
+	return replay.start_playback_on_sim(self, recording)
+
+
+func stop_replay_playback() -> void:
+	replay.stop_playback()
+
+
+func is_replay_playing() -> bool:
+	return replay != null and replay.is_playing()
+
+
 func request_echo_clone() -> bool:
 	return deploy_echo_clone()
 
 
 func deploy_echo_clone(world_pos: Vector3 = Vector3.INF) -> bool:
-	return _echo_clones_sys.deploy(self, world_pos)
+	var ok: bool = _echo_clones_sys.deploy(self, world_pos)
+	if ok:
+		replay.note_echo()
+	return ok
 
 
 func get_echo_clone_state() -> Dictionary:
@@ -891,6 +951,7 @@ func request_select_element(elem_id: int) -> bool:
 
 	player.state.bat_element = elem_id
 	player.state.bat_elem_swings = 4 + economy.cached_elem_bat_charge_bonus
+	replay.note_elem(elem_id)
 	_pending_events.append({
 		"type": "orb_caught",
 		"element": elem_id,
@@ -918,6 +979,8 @@ func skip_contract() -> void:
 
 
 func _reset_stage_counters() -> void:
+	sim_tick = 0
+	_serve_bob_time = 0.0
 	initial_destructible = maxi(1, grid.remaining_destructible)
 	initial_structure_voxels = maxi(1, grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid.remaining_structure_voxels)
 	grid.consume_dirty_cells()

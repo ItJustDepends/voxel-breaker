@@ -56,6 +56,9 @@ var _steam_bridge: Node = null
 var _has_bunt_action: bool = false
 var _has_move_actions: bool = false
 var _has_shop_action: bool = false
+var _photo_mode: bool = false
+var _photo_look_delta: Vector2 = Vector2.ZERO
+var _last_recording: Dictionary = {}
 
 
 func _bind_menu_controls() -> void:
@@ -89,15 +92,16 @@ func _ready() -> void:
 	sim = GameSim.new()
 	sim.high_score = _steam_load_high_score()
 
-	# Restore persisted Incremental Demolition save & compute Offline Progress (desktop/Deck)
+	# Restore persisted Incremental Demolition save & compute F1 Offline Progress (desktop/Deck)
 	if not _is_headless:
-		var load_res: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge())
+		var load_res: Dictionary = SaveManagerScript.load_game(sim, _get_steam_bridge(), false)
 		_has_loaded_save = bool(load_res.get("loaded", false))
 		_apply_loaded_m4_settings(load_res.get("settings", {}))
 		_pending_offline_sec = float(load_res.get("offline_seconds", 0.0))
-		_pending_offline_scrap = float(load_res.get("offline_scrap", 0.0))
-		if _pending_offline_scrap > 0.0 and sim.has_method("build_offline_earnings_breakdown"):
-			_pending_offline_breakdown = sim.call("build_offline_earnings_breakdown", _pending_offline_sec, _pending_offline_sec, _pending_offline_scrap)
+		if _pending_offline_sec > 0.0:
+			var away_rep: Dictionary = sim.apply_offline_progress_with_report(_pending_offline_sec)
+			_pending_offline_scrap = float(away_rep.get("total_scrap", 0.0))
+			_pending_offline_breakdown = away_rep
 
 	arena = get_node_or_null("Arena") as ArenaController
 	if arena == null:
@@ -139,6 +143,8 @@ func _ready() -> void:
 
 	_connect_signals()
 	_apply_m4_economy_settings()
+	if foreman_report != null and not sim.last_away_report.is_empty():
+		foreman_report.set_away_report(sim.last_away_report)
 
 	# Apply current graphics, tempo & camera look settings & warm up shaders before first gameplay frame
 	var settings_node := _get_settings_manager()
@@ -186,6 +192,10 @@ func _exit_tree() -> void:
 func _connect_signals() -> void:
 	if hud != null:
 		hud.play_requested.connect(_on_play_requested)
+		hud.daily_challenge_requested.connect(_start_daily_challenge)
+		hud.exit_daily_requested.connect(_exit_daily_challenge)
+		hud.photo_screenshot_requested.connect(_save_photo_screenshot)
+		hud.photo_exit_requested.connect(func() -> void: _set_photo_mode(false))
 		hud.next_stage_requested.connect(_on_next_stage_requested)
 		hud.restart_requested.connect(_on_restart_requested)
 		hud.settings_requested.connect(_on_toggle_pause)
@@ -233,6 +243,25 @@ func _connect_signals() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _photo_mode:
+		if event is InputEventMouseMotion:
+			_photo_look_delta += (event as InputEventMouseMotion).relative
+		elif event is InputEventKey:
+			var pke := event as InputEventKey
+			if pke.pressed and not pke.echo:
+				if pke.keycode == KEY_P or pke.keycode == KEY_ESCAPE:
+					_set_photo_mode(false)
+					get_viewport().set_input_as_handled()
+					return
+				elif pke.keycode == KEY_F12 or pke.keycode == KEY_SPACE:
+					_save_photo_screenshot()
+					get_viewport().set_input_as_handled()
+					return
+		elif event.is_action_pressed("ui_cancel"):
+			_set_photo_mode(false)
+			get_viewport().set_input_as_handled()
+			return
+		return
 	if (_paused or _is_foreman_open() or _is_shop_open()) and event.is_action_pressed("ui_cancel"):
 		if _is_foreman_open():
 			foreman_report.close_report()
@@ -305,6 +334,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif ke.keycode == KEY_F4:
 				if sim.phase != VoxelTypes.GamePhase.TITLE:
 					_toggle_foreman_report()
+					get_viewport().set_input_as_handled()
+					return
+			elif ke.keycode == KEY_F5:
+				if sim.phase != VoxelTypes.GamePhase.TITLE:
+					_toggle_xray_mode()
+					get_viewport().set_input_as_handled()
+					return
+			elif ke.keycode == KEY_F6:
+				if sim.phase != VoxelTypes.GamePhase.TITLE:
+					_toggle_collapse_replay()
+					get_viewport().set_input_as_handled()
+					return
+			elif ke.keycode == KEY_P:
+				if _is_live_play_phase(sim.phase) and not _is_shop_open() and not _is_foreman_open():
+					_set_photo_mode(not _photo_mode)
 					get_viewport().set_input_as_handled()
 					return
 			elif _is_live_play_phase(sim.phase) and _handle_contract_key(ke.keycode):
@@ -392,11 +436,12 @@ func _physics_process(delta: float) -> void:
 	if _input_lock_timer > 0.0:
 		_input_lock_timer = maxf(0.0, _input_lock_timer - delta)
 
-	if _paused or sim == null:
+	if _paused or _photo_mode or sim == null:
 		return
 
 	# NOTE: ShopDrawer NEVER pauses GameSim — 50-ball demolition & hired crew keep running live!
-	_poll_movement_look_and_bunt(delta)
+	if not sim.is_replay_playing():
+		_poll_movement_look_and_bunt(delta)
 
 	var clamped_dt: float = minf(delta, 1.0 / 30.0)
 	var events: Array[Dictionary] = step_simulation(clamped_dt)
@@ -415,6 +460,18 @@ func _process(delta: float) -> void:
 	if sim.grid_rebuilt and arena != null:
 		arena.setup_from_sim(sim)
 		sim.grid_rebuilt = false
+
+	if _photo_mode and arena != null:
+		var pm := Vector3.ZERO
+		if Input.is_key_pressed(KEY_W): pm.z -= 1.0
+		if Input.is_key_pressed(KEY_S): pm.z += 1.0
+		if Input.is_key_pressed(KEY_A): pm.x -= 1.0
+		if Input.is_key_pressed(KEY_D): pm.x += 1.0
+		if Input.is_key_pressed(KEY_E): pm.y += 1.0
+		if Input.is_key_pressed(KEY_Q): pm.y -= 1.0
+		arena.step_photo_camera(delta, pm, _photo_look_delta, Input.is_key_pressed(KEY_SHIFT))
+		_photo_look_delta = Vector2.ZERO
+		return
 
 	if _paused:
 		if _pause_synced and _pending_events.is_empty():
@@ -621,7 +678,7 @@ func _update_mouse_capture() -> void:
 		not _paused
 		and not _is_shop_open()
 		and not _is_foreman_open()
-		and _is_live_play_phase(sim.phase)
+		and (_photo_mode or _is_live_play_phase(sim.phase))
 	)
 	if should_capture != _mouse_captured:
 		_mouse_captured = should_capture
@@ -872,6 +929,15 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 				_steam_unlock("ACH_PARRY_FIREBALL")
 				_steam_rumble(0.62, 0.90, 0.18, 4)
 
+			"daily_challenge_complete":
+				var d_lb: String = str(ev.get("leaderboard_name", ""))
+				var d_score: int = int(ev.get("score", 0))
+				var d_ms: int = int(round(float(ev.get("clear_sec", 0.0)) * 1000.0))
+				var s_node := _get_steam_bridge()
+				if s_node != null and s_node.has_method("submit_daily_leaderboard_score"):
+					s_node.call("submit_daily_leaderboard_score", d_lb, d_score, d_ms)
+				_steam_rumble(0.65, 0.95, 0.25, 4)
+
 			"combo_break":
 				_play_audio("play_combo_break", [])
 
@@ -1099,10 +1165,114 @@ func _toggle_foreman_report() -> void:
 		foreman_report.close_report()
 	else:
 		_cancel_charge_input()
-		foreman_report.open_report(sim.economy)
+		foreman_report.open_report(sim.economy, sim.last_away_report)
 		_update_mouse_capture()
 		if hud != null:
 			hud.set_focus_blocked(true)
+
+
+func _start_daily_challenge() -> void:
+	if sim == null:
+		return
+	_set_paused(false)
+	_close_shop_silent()
+	_close_foreman_silent()
+	var info: Dictionary = sim.start_daily_challenge()
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.set_daily_status(true, str(info.get("date_utc", "")))
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func _exit_daily_challenge() -> void:
+	if sim == null or not sim.is_daily_challenge_active():
+		return
+	sim.exit_daily_challenge()
+	_aim_yaw = 0.0
+	_aim_pitch = 0.08
+	_push_aim_to_sim()
+	_pending_events.clear()
+	_last_phase = sim.phase
+	_update_mouse_capture()
+	if arena != null:
+		arena.setup_from_sim(sim)
+		sim.grid_rebuilt = false
+	if hud != null:
+		hud.set_daily_status(false)
+		hud.update_from_sim(sim, [])
+	_refresh_shop_drawer()
+
+
+func _toggle_xray_mode() -> void:
+	if arena == null:
+		return
+	var next_on: bool = not arena.is_xray_mode()
+	arena.set_xray_mode(next_on)
+	if hud != null:
+		hud.trigger_callout("STRUCTURAL X-RAY ON [F5]" if next_on else "STRUCTURAL X-RAY OFF", Color(0.22, 0.92, 1.0), 4, 1.1)
+
+
+func _toggle_collapse_replay() -> void:
+	if sim == null:
+		return
+	if sim.is_replay_playing():
+		sim.stop_replay_playback()
+		if hud != null:
+			hud.trigger_callout("REPLAY STOPPED", Color(0.7, 0.85, 1.0), 4, 1.0)
+		return
+	var rec: Dictionary = sim.stop_replay_recording()
+	if not rec.is_empty():
+		_last_recording = rec
+	if _last_recording.is_empty():
+		sim.start_replay_recording()
+		if hud != null:
+			hud.trigger_callout("RECORDING REPLAY [F6]", Color(1.0, 0.82, 0.24), 4, 1.1)
+		return
+	if sim.start_replay_playback(_last_recording):
+		if arena != null:
+			arena.setup_from_sim(sim)
+			sim.grid_rebuilt = false
+		if hud != null:
+			hud.trigger_callout("PLAYING REPLAY [F6 STOP]", Color(1.0, 0.82, 0.24), 4, 1.4)
+
+
+func _set_photo_mode(enabled: bool) -> void:
+	if arena == null or sim == null:
+		return
+	if _photo_mode == enabled:
+		return
+	_photo_mode = enabled
+	_photo_look_delta = Vector2.ZERO
+	if _photo_mode:
+		_cancel_charge_input()
+		_close_shop_silent()
+		_close_foreman_silent()
+	arena.set_photo_mode(_photo_mode)
+	if hud != null:
+		hud.set_photo_mode(_photo_mode)
+	_update_mouse_capture()
+
+
+func _save_photo_screenshot() -> void:
+	if _is_headless:
+		return
+	var dir_path := "user://screenshots"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_path))
+	var out_path := "%s/voxel_slugger_%d.png" % [dir_path, int(Time.get_unix_time_from_system())]
+	var tex: ViewportTexture = get_viewport().get_texture()
+	if tex != null:
+		var img: Image = tex.get_image()
+		if img != null and img.save_png(out_path) == OK and hud != null:
+			hud.set_photo_mode(true, "SAVED %s  ·  P/Esc Exit" % out_path)
 
 
 func _try_skip_cinematic() -> void:

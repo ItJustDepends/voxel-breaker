@@ -32,6 +32,14 @@ var _cam_initialized: bool = false
 var _shop_open: bool = false
 var _shop_pan_t: float = 0.0
 var _shake_scale: float = 1.0
+var _photo_mode: bool = false
+var _photo_pos: Vector3 = Vector3.ZERO
+var _photo_yaw: float = 0.0
+var _photo_pitch: float = 0.0
+var _saved_ots_transform: Transform3D = Transform3D.IDENTITY
+var _saved_ots_fov: float = CAM_BASE_FOV
+var _photo_min: Vector3 = Vector3(-28.0, 0.8, -68.0)
+var _photo_max: Vector3 = Vector3(28.0, 34.0, 22.0)
 var _rng := RandomNumberGenerator.new()
 
 
@@ -63,6 +71,54 @@ func set_shop_open(open: bool) -> void:
 
 func set_camera_shake_scale(scale_val: float) -> void:
 	_shake_scale = clampf(scale_val, 0.0, 1.0)
+
+
+func set_photo_mode(enabled: bool, grid: VoxelGrid = null) -> void:
+	if _camera == null:
+		_photo_mode = enabled
+		return
+	if enabled == _photo_mode:
+		return
+	if enabled:
+		_saved_ots_transform = _camera.global_transform
+		_saved_ots_fov = _camera.fov
+		_photo_pos = _camera.global_position
+		var fwd: Vector3 = (-_camera.global_basis.z).normalized()
+		_photo_yaw = atan2(-fwd.x, -fwd.z)
+		_photo_pitch = clampf(asin(clampf(fwd.y, -0.99, 0.99)), deg_to_rad(-82.0), deg_to_rad(82.0))
+		if grid != null:
+			_photo_min = Vector3(grid.court_min.x - 10.0, 0.7, grid.court_min.z - 10.0)
+			_photo_max = Vector3(grid.court_max.x + 10.0, grid.court_max.y + 18.0, grid.court_max.z + 14.0)
+		_photo_mode = true
+	else:
+		_photo_mode = false
+		_camera.global_transform = _saved_ots_transform
+		_camera.fov = _saved_ots_fov
+
+
+func is_photo_mode() -> bool:
+	return _photo_mode
+
+
+func step_photo_camera(dt: float, move_vec: Vector3, look_delta: Vector2, fast: bool) -> void:
+	if not _photo_mode or _camera == null:
+		return
+	var step_dt: float = clampf(dt, 0.0, 0.1)
+	_photo_yaw -= look_delta.x
+	_photo_pitch = clampf(_photo_pitch - look_delta.y, deg_to_rad(-85.0), deg_to_rad(85.0))
+	var cam_b: Basis = Basis(Vector3.UP, _photo_yaw) * Basis(Vector3.RIGHT, _photo_pitch)
+	var m: Vector3 = move_vec
+	if m.length_squared() > 1.0:
+		m = m.normalized()
+	var spd: float = 26.0 if fast else 12.5
+	var delta_p: Vector3 = (cam_b.x * m.x + Vector3.UP * m.y + cam_b.z * m.z) * (spd * step_dt)
+	_photo_pos = Vector3(
+		clampf(_photo_pos.x + delta_p.x, _photo_min.x, _photo_max.x),
+		clampf(_photo_pos.y + delta_p.y, _photo_min.y, _photo_max.y),
+		clampf(_photo_pos.z + delta_p.z, _photo_min.z, _photo_max.z)
+	)
+	_camera.global_position = _photo_pos
+	_camera.global_basis = cam_b
 
 
 func add_trauma(amount: float) -> void:
@@ -97,6 +153,10 @@ func update(
 	cin_pitch: float = 0.0
 ) -> void:
 	if _camera == null or sim == null:
+		return
+	if _photo_mode:
+		if player_rig != null:
+			player_rig.set_camera_distance_fade(1.0)
 		return
 
 	if _trauma > 0.0:

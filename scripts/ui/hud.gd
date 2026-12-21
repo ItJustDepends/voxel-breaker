@@ -2,10 +2,6 @@ class_name HudController
 extends CanvasLayer
 
 const Club := preload("res://scripts/ui/clubhouse.gd")
-
-## Live in-game HUD orchestrator (Top Bar, 5-Currency Strip, Crosshair, ContractCard, FloatingPopups).
-## Overlays/callouts live in HudOverlays; zero per-frame allocations.
-
 const BigNum := preload("res://scripts/incremental/big_num.gd")
 const BC := preload("res://scripts/config/balance_config.gd")
 const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
@@ -14,6 +10,10 @@ const HO := preload("res://scripts/ui/hud_overlays.gd")
 const ContractCardScript := preload("res://scripts/ui/contract_card.gd")
 
 signal play_requested
+signal daily_challenge_requested
+signal exit_daily_requested
+signal photo_screenshot_requested
+signal photo_exit_requested
 signal next_stage_requested
 signal restart_requested
 signal settings_requested
@@ -23,93 +23,32 @@ signal foreman_report_requested
 signal contract_accept_requested(contract_id: String)
 signal contract_skip_requested
 
-const MAX_CORE_PIPS: int = 12
-const MAX_ELEM_PIPS: int = 6
-const EXTRA_CUR_IDS: PackedStringArray = ["shards", "essence", "permits", "relics"]
+const MAX_CORE_PIPS := 12; const MAX_ELEM_PIPS := 6; const EXTRA_CUR_IDS: PackedStringArray = ["shards", "essence", "permits", "relics"]
 
-const COL_BG := Color(0.042, 0.056, 0.105, 0.90)
-const COL_BORDER := Color(0.24, 0.44, 0.68, 0.76)
-const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
-const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
-const COL_ORANGE := Color(1.0, 0.48, 0.14, 1.0)
-const COL_FIRE := Color(1.0, 0.36, 0.10, 1.0)
-const COL_FROST := Color(0.42, 0.94, 1.0, 1.0)
-const COL_LIGHTNING := Color(0.84, 0.56, 1.0, 1.0)
-const COL_POISON := Color(0.32, 0.96, 0.36, 1.0)
-const COL_VOID := Color(0.72, 0.46, 1.0, 1.0)
-const COL_MAGENTA := Color(1.0, 0.26, 0.72, 1.0)
-const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
-const COL_TEXT := Color(0.96, 0.97, 1.0, 1.0)
-const COL_MUTED := Color(0.65, 0.75, 0.88, 1.0)
+const COL_BG := Color(0.042, 0.056, 0.105, 0.90); const COL_BORDER := Color(0.24, 0.44, 0.68, 0.76); const COL_CYAN := Color(0.22, 0.92, 1.0)
+const COL_GOLD := Color(1.0, 0.82, 0.24); const COL_ORANGE := Color(1.0, 0.48, 0.14); const COL_FIRE := Color(1.0, 0.36, 0.10)
+const COL_FROST := Color(0.42, 0.94, 1.0); const COL_LIGHTNING := Color(0.84, 0.56, 1.0); const COL_POISON := Color(0.32, 0.96, 0.36)
+const COL_VOID := Color(0.72, 0.46, 1.0); const COL_MAGENTA := Color(1.0, 0.26, 0.72); const COL_GREEN := Color(0.28, 0.95, 0.56)
+const COL_TEXT := Color(0.96, 0.97, 1.0); const COL_MUTED := Color(0.65, 0.75, 0.88)
 
-var _root: Control
-var _popups: FloatingPopupsScript
-var _overlays: HO
-var _contract_card: ContractCardScript
-var _top_bar: MarginContainer
-var _scrap_box: Control
-var _scrap_val: Label
-var _scrap_rate_val: Label
-var _cur_boxes := {}
-var _cur_vals := {}
-var _cur_last_vis := {}
-var _cur_last_str := {}
-var _combo_pill: PanelContainer
-var _combo_label: Label
-var _balls_icon: TextureRect
-var _balls_label: Label
-var _rally_fill: ColorRect
-var _rally_label: Label
-var _stage_label: Label
-var _cores_pill: PanelContainer
-var _cores_label: Label
-var _core_pips: Array[TextureRect] = []
-var _structure_label: Label
-var _frenzy_panel: PanelContainer
-var _frenzy_label: Label
-var _frenzy_fill: ColorRect
-var _shop_btn: Button
-var _weapon_icon: TextureRect
-var _weapon_label: Label
-var _meteor_pips: Array[Panel] = []
-var _weapon_panel: PanelContainer
-var _elem_panel: PanelContainer
-var _elem_icon: TextureRect
-var _elem_label: Label
-var _elem_pips: Array[Panel] = []
-var _dash_panel: PanelContainer
-var _dash_label: Label
-var _clone_panel: PanelContainer
-var _clone_label: Label
-var _tempo_panel: PanelContainer
-var _tempo_label: Label
-var _xh_root: Control
-var _xh_t: ColorRect
-var _xh_b: ColorRect
-var _xh_l: ColorRect
-var _xh_r: ColorRect
-var _xh_dot: ColorRect
-var _xh_hit: Label
-var _xh_crow: HBoxContainer
-var _xh_cpips: Array[ColorRect] = []
-var _xh_cbg: Panel
-var _xh_cfill: ColorRect
-var _xh_clbl: Label
-var _xh_ht := 0.0
-var _xh_ha := false
-var _xh_blm := 0.0
-var _tex := {}
-var _sb := {}
-var _c := {}
-var _cached_stage_upper := "ARENA"
-var _tooltip_accum := 0.0
-var _pulse_time := 0.0
-var _upgrade_ready := false
-var _shop_open_state := false
-var _cores_flash_timer := 0.0
-var _cores_flashing := false
-var _focus_blocked := false
-var _cb_mode := false
+var _root: Control; var _popups: FloatingPopupsScript; var _overlays: HO; var _contract_card: ContractCardScript
+var _top_bar: MarginContainer; var _scrap_box: Control; var _scrap_val: Label; var _scrap_rate_val: Label
+var _cur_boxes := {}; var _cur_vals := {}; var _cur_last_vis := {}; var _cur_last_str := {}
+var _combo_pill: PanelContainer; var _combo_label: Label; var _balls_icon: TextureRect; var _balls_label: Label
+var _rally_fill: ColorRect; var _rally_label: Label; var _stage_label: Label; var _cores_pill: PanelContainer
+var _cores_label: Label; var _core_pips: Array[TextureRect] = []; var _structure_label: Label
+var _frenzy_panel: PanelContainer; var _frenzy_label: Label; var _frenzy_fill: ColorRect; var _shop_btn: Button
+var _weapon_icon: TextureRect; var _weapon_label: Label; var _meteor_pips: Array[Panel] = []; var _weapon_panel: PanelContainer
+var _elem_panel: PanelContainer; var _elem_icon: TextureRect; var _elem_label: Label; var _elem_pips: Array[Panel] = []
+var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label
+var _tempo_panel: PanelContainer; var _tempo_label: Label; var _xh_root: Control
+var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: ColorRect; var _xh_dot: ColorRect
+var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
+var _xh_cbg: Panel; var _xh_cfill: ColorRect; var _xh_clbl: Label
+var _xh_ht := 0.0; var _xh_ha := false; var _xh_blm := 0.0; var _tex := {}; var _sb := {}; var _c := {}
+var _cached_stage_upper := "ARENA"; var _tooltip_accum := 0.0; var _pulse_time := 0.0; var _upgrade_ready := false
+var _shop_open_state := false; var _cores_flash_timer := 0.0; var _cores_flashing := false
+var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false
 
 
 func _ready() -> void:
@@ -173,39 +112,34 @@ func set_focus_blocked(blocked: bool) -> void:
 
 func refresh_steam_status() -> void:
 	if _overlays != null: _overlays.refresh_steam_status()
-
-func show_achievement_toast(achievement_id: String) -> void:
-	if _overlays != null: _overlays.show_achievement_toast(achievement_id)
-
-func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
-	if _overlays != null: _overlays.show_offline_banner(seconds, scrap_earned, breakdown)
-
-func set_popup_density(density: int) -> void:
-	if _popups != null: _popups.set_density(density)
-
-func set_colorblind_mode(enabled: bool) -> void:
-	_cb_mode = enabled; _c["el"] = -1
-	if _overlays != null: _overlays.set_colorblind_mode(enabled)
-
-func show_currency_unlock_banner(display_name: String, icon_id: String, desc: String, accent: Color = COL_GOLD) -> void:
-	if _overlays != null: _overlays.show_currency_unlock_banner(display_name, icon_id, desc, accent)
-
-func show_stage_banner(stage_num: int, stage_title_upper: String, core_count: int) -> void:
-	if _overlays != null: _overlays.show_stage_banner(stage_num, stage_title_upper, core_count)
-
-func show_tempo_toast(code: String, label: String, preset: int) -> void:
-	var col: Color = COL_GOLD if preset == VoxelTypes.TempoPreset.FAST else (COL_LIGHTNING if preset == VoxelTypes.TempoPreset.DELIBERATE else COL_GREEN)
-	trigger_callout("TEMPO %s: %s" % [code, label], col, 4, 1.1)
-
-func trigger_callout(text: String, color: Color, priority: int = 1, duration: float = 0.95) -> void:
-	if _overlays != null: _overlays.trigger_callout(text, color, priority, duration)
-
-func get_contract_card() -> ContractCardScript:
-	return _contract_card
-
-func _trigger_hit_confirm(color: Color) -> void:
+func show_achievement_toast(id: String) -> void:
+	if _overlays != null: _overlays.show_achievement_toast(id)
+func show_offline_banner(s: float, scr: float, b: Dictionary = {}) -> void:
+	if _overlays != null: _overlays.show_offline_banner(s, scr, b)
+func set_popup_density(d: int) -> void:
+	if _popups != null: _popups.set_density(d)
+func set_colorblind_mode(on: bool) -> void:
+	_cb_mode = on; _c["el"] = -1; if _overlays != null: _overlays.set_colorblind_mode(on)
+func set_daily_status(on: bool, d: String = "") -> void:
+	if _overlays != null: _overlays.set_daily_status(on, d)
+func set_photo_mode(on: bool, st: String = "") -> void:
+	_photo_mode = on; _c["hud_vis"] = -1; _c["xh_vis"] = -1
+	if _top_bar != null: _top_bar.visible = not on
+	if _xh_root != null and on: _xh_root.visible = false
+	if _contract_card != null: _contract_card.visible = not on
+	if _overlays != null: _overlays.set_photo_mode(on, st)
+func show_currency_unlock_banner(dn: String, ic: String, ds: String, ac: Color = COL_GOLD) -> void:
+	if _overlays != null: _overlays.show_currency_unlock_banner(dn, ic, ds, ac)
+func show_stage_banner(sn: int, st: String, cc: int) -> void:
+	if _overlays != null: _overlays.show_stage_banner(sn, st, cc)
+func show_tempo_toast(code: String, lbl: String, p: int) -> void:
+	trigger_callout("TEMPO %s: %s" % [code, lbl], COL_GOLD if p == VoxelTypes.TempoPreset.FAST else (COL_LIGHTNING if p == VoxelTypes.TempoPreset.DELIBERATE else COL_GREEN), 4, 1.1)
+func trigger_callout(t: String, col: Color, prio: int = 1, dur: float = 0.95) -> void:
+	if _overlays != null: _overlays.trigger_callout(t, col, prio, dur)
+func get_contract_card() -> ContractCardScript: return _contract_card
+func _trigger_hit_confirm(col: Color) -> void:
 	if _xh_hit == null: return
-	_fc(_xh_hit, color); _xh_ht = 0.22; _xh_hit.visible = true; _xh_hit.modulate.a = 1.0; _xh_ha = true
+	_fc(_xh_hit, col); _xh_ht = 0.22; _xh_hit.visible = true; _xh_hit.modulate.a = 1.0; _xh_ha = true
 
 func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	if sim == null or _root == null: return
@@ -224,10 +158,10 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 			var hcol: Color = _overlays.handle_event_callout(ev, rem_cores, plot_tier, _popups)
 			if hcol.a > 0.01: _trigger_hit_confirm(hcol)
 	var phase: int = sim.phase; _c["phase"] = phase
-	var show_hud_i: int = 1 if phase != VoxelTypes.GamePhase.TITLE else 0
+	var show_hud_i: int = 1 if (not _photo_mode and phase != VoxelTypes.GamePhase.TITLE) else 0
 	if show_hud_i != int(_c.get("hud_vis", -1)): _c["hud_vis"] = show_hud_i; _top_bar.visible = (show_hud_i == 1)
 	var is_live: bool = (phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING)
-	var show_xh: int = 1 if (not _focus_blocked and not _shop_open_state and is_live) else 0
+	var show_xh: int = 1 if (not _photo_mode and not _focus_blocked and not _shop_open_state and is_live) else 0
 	if show_xh != int(_c.get("xh_vis", -1)): _c["xh_vis"] = show_xh; _xh_root.visible = (show_xh == 1)
 	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xh_blm < 0.75: _xh_blm = 0.75; _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	_sync_charge_meter(sim)
@@ -390,14 +324,10 @@ func _update_element_ui(elem: int, charges: int) -> void:
 	_xh_crow.visible = (elem != VoxelTypes.Element.NONE and cc > 0)
 	for i: int in range(_xh_cpips.size()): _xh_cpips[i].visible = (i < cc); _xh_cpips[i].color = ec
 
-func _fc(c: Control, col: Color) -> void:
-	c.add_theme_color_override("font_color", col)
-
-func _psb(c: Control, key: String) -> void:
-	c.add_theme_stylebox_override("panel", _sb[key])
-
-func _apply_xh_gap(gap: float) -> void:
-	_xh_t.position = Vector2(-1, -gap - 7); _xh_b.position = Vector2(-1, gap); _xh_l.position = Vector2(-gap - 7, -1); _xh_r.position = Vector2(gap, -1)
+func _fc(c: Control, col: Color) -> void: c.add_theme_color_override("font_color", col)
+func _psb(c: Control, key: String) -> void: c.add_theme_stylebox_override("panel", _sb[key])
+func _apply_xh_gap(g: float) -> void:
+	_xh_t.position = Vector2(-1, -g - 7); _xh_b.position = Vector2(-1, g); _xh_l.position = Vector2(-g - 7, -1); _xh_r.position = Vector2(g, -1)
 
 
 # --- UI Construction ---
@@ -412,10 +342,8 @@ func _build_ui() -> void:
 	_contract_card.contract_skip_requested.connect(contract_skip_requested.emit)
 	_root.add_child(_contract_card)
 	_overlays = HO.new(); _overlays.name = "HudOverlays"
-	_overlays.play_requested.connect(play_requested.emit)
-	_overlays.next_stage_requested.connect(next_stage_requested.emit)
-	_overlays.restart_requested.connect(restart_requested.emit)
-	_overlays.settings_requested.connect(settings_requested.emit)
+	for sig: String in ["play_requested", "daily_challenge_requested", "exit_daily_requested", "photo_screenshot_requested", "photo_exit_requested", "next_stage_requested", "restart_requested", "settings_requested"]:
+		_overlays.connect(sig, Callable(self, "emit_signal").bind(sig))
 	_overlays.guide_requested.connect(guide_requested.emit)
 	_root.add_child(_overlays)
 
@@ -498,52 +426,33 @@ func _build_top_bar() -> void:
 	var dp: Array = _make_pill(drow, "dsh_1", "dash", "DASH READY", COL_CYAN); _dash_panel = dp[0]; _dash_label = dp[1]
 	var cp: Array = _make_pill(drow, "dsh_1", "echo_clone", "CLONE [Q]", COL_CYAN); _clone_panel = cp[0]; _clone_label = cp[1]; _clone_panel.visible = false
 
-func _clbl(parent: Control, txt: String, sz: int, col: Color) -> Label:
-	var l := HO.make_label(txt, sz, col); l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; parent.add_child(l); return l
-
-func _make_pips(parent: Control, n: int, sep: int, sz: Vector2) -> Array[Panel]:
-	var row := _make_hbox(parent, sep); row.alignment = BoxContainer.ALIGNMENT_CENTER; var out: Array[Panel] = []
-	for _i: int in range(n): var p := Panel.new(); p.custom_minimum_size = sz; row.add_child(p); out.append(p)
+func _clbl(p: Control, t: String, sz: int, col: Color) -> Label:
+	var l := HO.make_label(t, sz, col); l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; p.add_child(l); return l
+func _make_pips(p: Control, n: int, sep: int, sz: Vector2) -> Array[Panel]:
+	var r := _make_hbox(p, sep); r.alignment = BoxContainer.ALIGNMENT_CENTER; var out: Array[Panel] = []
+	for _i: int in range(n): var b := Panel.new(); b.custom_minimum_size = sz; r.add_child(b); out.append(b)
 	return out
-
-func _make_pill(parent: Control, sb_k: String, icon_id: String, txt: String, col: Color) -> Array:
-	var p := _make_panel(parent, _sb[sb_k]); var h := _make_hbox(p, 5); h.add_child(HO.make_icon(icon_id, 15))
-	var l := HO.make_label(txt, 11, col); h.add_child(l); return [p, l]
-
-
-func _make_hbox(p: Control, sep: int) -> HBoxContainer:
-	var b := HBoxContainer.new(); b.add_theme_constant_override("separation", sep); b.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(b); return b
-
-func _make_vbox(p: Control, sep: int) -> VBoxContainer:
-	var b := VBoxContainer.new(); b.add_theme_constant_override("separation", sep); b.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(b); return b
-
+func _make_pill(p: Control, k: String, ic: String, t: String, col: Color) -> Array:
+	var b := _make_panel(p, _sb[k]); var h := _make_hbox(b, 5); h.add_child(HO.make_icon(ic, 15))
+	var l := HO.make_label(t, 11, col); h.add_child(l); return [b, l]
+func _make_hbox(p: Control, s: int) -> HBoxContainer:
+	var b := HBoxContainer.new(); b.add_theme_constant_override("separation", s); b.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(b); return b
+func _make_vbox(p: Control, s: int) -> VBoxContainer:
+	var b := VBoxContainer.new(); b.add_theme_constant_override("separation", s); b.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(b); return b
 func _make_panel(p: Control, st: StyleBoxFlat) -> PanelContainer:
 	var c := PanelContainer.new(); c.add_theme_stylebox_override("panel", st); c.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(c); return c
-
 func _make_rect(sz: Vector2, pos: Vector2, col: Color, p: Control) -> ColorRect:
 	var r := ColorRect.new(); r.size = sz; r.position = pos; r.color = col; r.mouse_filter = Control.MOUSE_FILTER_IGNORE; p.add_child(r); return r
 
-func _pick_ball_texture(meteor: bool, elem: int, count: int) -> ImageTexture:
-	if meteor: return _tex["ball_meteor"]
-	if elem == VoxelTypes.Element.FIRE: return _tex["ball_fire"]
-	if elem == VoxelTypes.Element.FROST: return _tex["ball_frost"]
-	if elem == VoxelTypes.Element.LIGHTNING: return _tex["ball_lightning"]
-	if elem == 4: return _tex["poison"]
-	if elem == 5: return _tex["void"]
-	return _tex["ball_multi"] if count >= 2 else _tex["ball_standard"]
-
-static func _element_color(elem: int) -> Color:
-	if elem == VoxelTypes.Element.FIRE: return COL_FIRE
-	if elem == VoxelTypes.Element.FROST: return COL_FROST
-	if elem == VoxelTypes.Element.LIGHTNING: return COL_LIGHTNING
-	if elem == 4: return COL_POISON
-	if elem == 5: return COL_VOID
-	return COL_CYAN
-
-static func _frenzy_name(f_type: int) -> String:
-	match f_type:
-		VoxelTypes.FrenzyType.DEMOLITION_FRENZY: return "7x DEMOLITION FRENZY"
-		VoxelTypes.FrenzyType.BALL_STORM: return "+15 BALL STORM"
-		VoxelTypes.FrenzyType.CRATER_JACKPOT: return "CRATER JACKPOT"
-		VoxelTypes.FrenzyType.SLUGGER_FEVER: return "50x SLUGGER FEVER"
-		_: return "GOLDEN FRENZY"
+func _pick_ball_texture(m: bool, e: int, n: int) -> ImageTexture:
+	if m: return _tex["ball_meteor"]
+	if e == 1: return _tex["ball_fire"]
+	if e == 2: return _tex["ball_frost"]
+	if e == 3: return _tex["ball_lightning"]
+	if e == 4: return _tex["poison"]
+	if e == 5: return _tex["void"]
+	return _tex["ball_multi"] if n >= 2 else _tex["ball_standard"]
+static func _element_color(e: int) -> Color:
+	return [COL_CYAN, COL_FIRE, COL_FROST, COL_LIGHTNING, COL_POISON, COL_VOID][e] if e >= 0 and e <= 5 else COL_CYAN
+static func _frenzy_name(t: int) -> String:
+	return ["7x DEMOLITION FRENZY", "+15 BALL STORM", "CRATER JACKPOT", "50x SLUGGER FEVER"][t] if t >= 0 and t <= 3 else "GOLDEN FRENZY"

@@ -43,8 +43,10 @@ var unlocked_achievements: Dictionary = {}
 
 var _steam: Object = null
 var _cached_high_score: int = 0
+var _daily_records: Dictionary = {} # leaderboard_name -> {"score": int, "clear_ms": int, "persona": String, "updated_unix": int}
 var _leaderboard_handle: int = 0
 var _pending_leaderboard_score: int = -1
+var _pending_daily_uploads: Dictionary = {} # leaderboard_name -> {"score": int, "clear_ms": int}
 var _is_headless: bool = false
 var _rumble_enabled: bool = true
 var _settings_mgr: Node = null
@@ -425,12 +427,75 @@ func _sanitize_cloud_filename(filename: String) -> String:
 	return trimmed
 
 
+func submit_daily_leaderboard_score(leaderboard_name: String, score: int, clear_ms: int) -> void:
+	var lb: String = leaderboard_name.strip_edges()
+	if lb.is_empty() or score <= 0:
+		return
+	var clean_ms: int = maxi(0, clear_ms)
+	var prev: Dictionary = _daily_records.get(lb, {}) as Dictionary
+	var prev_score: int = int(prev.get("score", 0))
+	var prev_ms: int = int(prev.get("clear_ms", 0))
+	var is_better: bool = (score > prev_score) or (score == prev_score and (prev_ms <= 0 or (clean_ms > 0 and clean_ms < prev_ms)))
+	if is_better:
+		_daily_records[lb] = {
+			"score": score,
+			"clear_ms": clean_ms,
+			"persona": persona_name,
+			"updated_unix": int(Time.get_unix_time_from_system()),
+		}
+		_save_local_save()
+	if steam_available and _steam != null:
+		_pending_daily_uploads[lb] = {"score": score, "clear_ms": clean_ms}
+		if _steam.has_method("findOrCreateLeaderboard"):
+			_steam.call("findOrCreateLeaderboard", lb, 2, 1)
+		elif _steam.has_method("findLeaderboard"):
+			_steam.call("findLeaderboard", lb)
+
+
+func get_daily_leaderboard_entries(leaderboard_name: String) -> Array[Dictionary]:
+	var lb: String = leaderboard_name.strip_edges()
+	var out: Array[Dictionary] = []
+	if not lb.is_empty() and _daily_records.has(lb):
+		var rec: Dictionary = _daily_records[lb] as Dictionary
+		out.append({
+			"rank": 1,
+			"leaderboard": lb,
+			"persona": str(rec.get("persona", persona_name)),
+			"score": int(rec.get("score", 0)),
+			"clear_ms": int(rec.get("clear_ms", 0)),
+			"updated_unix": int(rec.get("updated_unix", 0)),
+		})
+	elif lb.is_empty():
+		var keys: Array = _daily_records.keys()
+		keys.sort()
+		keys.reverse()
+		var rank_idx: int = 1
+		for k: Variant in keys:
+			var rec: Dictionary = _daily_records[k] as Dictionary
+			out.append({
+				"rank": rank_idx,
+				"leaderboard": str(k),
+				"persona": str(rec.get("persona", persona_name)),
+				"score": int(rec.get("score", 0)),
+				"clear_ms": int(rec.get("clear_ms", 0)),
+				"updated_unix": int(rec.get("updated_unix", 0)),
+			})
+			rank_idx += 1
+	return out
+
+
 func _on_leaderboard_find_result(handle: int, found: int) -> void:
 	if found == 1 and handle > 0:
 		_leaderboard_handle = handle
 		if _pending_leaderboard_score > 0 and _steam != null and _steam.has_method("uploadLeaderboardScore"):
 			_steam.call("uploadLeaderboardScore", _pending_leaderboard_score, true)
 			_pending_leaderboard_score = -1
+		if not _pending_daily_uploads.is_empty() and _steam != null and _steam.has_method("uploadLeaderboardScore"):
+			var lb_keys: Array = _pending_daily_uploads.keys()
+			var first_lb: String = str(lb_keys[0])
+			var item: Dictionary = _pending_daily_uploads[first_lb] as Dictionary
+			_steam.call("uploadLeaderboardScore", int(item.get("score", 0)), true)
+			_pending_daily_uploads.erase(first_lb)
 
 
 func _load_local_save() -> void:
@@ -441,6 +506,9 @@ func _load_local_save() -> void:
 		return
 
 	_cached_high_score = maxi(0, int(cfg.get_value("progress", "high_score", 0)))
+	var saved_daily: Variant = cfg.get_value("progress", "daily_records", {})
+	if saved_daily is Dictionary:
+		_daily_records = (saved_daily as Dictionary).duplicate(true)
 	var saved_achs: Variant = cfg.get_value("progress", "achievements", [])
 	if saved_achs is Array:
 		for ach_id: Variant in saved_achs:
@@ -450,6 +518,7 @@ func _load_local_save() -> void:
 func _save_local_save() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("progress", "high_score", _cached_high_score)
+	cfg.set_value("progress", "daily_records", _daily_records)
 	var ach_list: Array[String] = []
 	for k: Variant in unlocked_achievements.keys():
 		if bool(unlocked_achievements[k]):

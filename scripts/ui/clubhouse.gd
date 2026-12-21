@@ -109,3 +109,8 @@ static func poison_guide_entry() -> Array:
 
 static func void_guide_entry() -> Array:
 	return ["Singularity", "Void impacts open gravity wells that bend balls, crush voxels, then implode."]
+
+
+static func daily_button_label(date_utc: String = "") -> String:
+	var d: String = date_utc.strip_edges()
+	return "DAILY CHALLENGE · %s" % d if not d.is_empty() else "DAILY CHALLENGE (FIXED LOADOUT)"

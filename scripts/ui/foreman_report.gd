@@ -31,10 +31,14 @@ const BUCKET_COLORS: Dictionary = {
 
 var _open: bool = false
 var _last_econ: EconomyStateScript = null
+var _last_away_report: Dictionary = {}
 var _refresh_accum: float = 0.0
 
 var _root: Control
 var _panel: PanelContainer
+var _away_panel: PanelContainer
+var _away_summary_lbl: Label
+var _away_detail_lbl: Label
 var _sps_lbl: Label
 var _spm_lbl: Label
 var _peak_lbl: Label
@@ -67,20 +71,28 @@ func is_open() -> bool:
 	return _open
 
 
-func toggle(econ: EconomyStateScript = null) -> void:
+func set_away_report(report: Dictionary) -> void:
+	_last_away_report = report.duplicate(true) if report != null else {}
+	_refresh_away_section()
+
+
+func toggle(econ: EconomyStateScript = null, away_report: Dictionary = {}) -> void:
 	if _open:
 		close_report()
 	else:
-		open_report(econ)
+		open_report(econ, away_report)
 
 
-func open_report(econ: EconomyStateScript = null) -> void:
+func open_report(econ: EconomyStateScript = null, away_report: Dictionary = {}) -> void:
 	_open = true
 	if econ != null:
 		_last_econ = econ
+	if not away_report.is_empty():
+		_last_away_report = away_report.duplicate(true)
 	if _root != null:
 		_root.visible = true
 	_refresh_accum = 0.0
+	_refresh_away_section()
 	if _last_econ != null:
 		refresh(_last_econ)
 
@@ -204,6 +216,20 @@ func _build_ui() -> void:
 	close_btn.pressed.connect(close_report)
 	hdr.add_child(close_btn)
 
+	# Section 0: While You Were Gone (F1 Visible Idle Demolition)
+	_away_panel = PanelContainer.new()
+	_away_panel.add_theme_stylebox_override("panel", Club.box(Color(0.06, 0.16, 0.11, 0.94), Club.GOLD, 12, 8, 1))
+	_away_panel.visible = false
+	v.add_child(_away_panel)
+	var aw_v := VBoxContainer.new()
+	aw_v.add_theme_constant_override("separation", 2)
+	_away_panel.add_child(aw_v)
+	aw_v.add_child(Club.label("WHILE YOU WERE GONE", 11, Club.GOLD))
+	_away_summary_lbl = Club.label("0 stages cleared · +0 Scrap", 14, COL_GREEN)
+	aw_v.add_child(_away_summary_lbl)
+	_away_detail_lbl = Club.label("", 11, Club.MUTED)
+	aw_v.add_child(_away_detail_lbl)
+
 	# Section 1: KPI Strip
 	var kpi_grid := GridContainer.new()
 	kpi_grid.columns = 4
@@ -309,6 +335,36 @@ func _build_ui() -> void:
 		var tl := Club.label("0:00 (0x)", 12, COL_CYAN)
 		hb.add_child(tl)
 		_stage_rows.append({"box": hb, "stage": sl, "time": tl})
+
+
+	_refresh_away_section()
+
+
+func _refresh_away_section() -> void:
+	if _away_panel == null:
+		return
+	var total_s: float = float(_last_away_report.get("total_scrap", 0.0))
+	var stages: int = int(_last_away_report.get("stages_cleared", 0))
+	var vox: int = int(_last_away_report.get("voxels_flattened", 0))
+	if total_s <= 0.0 and stages <= 0:
+		_away_panel.visible = false
+		return
+	_away_panel.visible = true
+	var summary: String = str(_last_away_report.get("summary_line", ""))
+	if summary.is_empty():
+		summary = "%d stages cleared · +%s Scrap" % [stages, BigNumScript.fmt(total_s)]
+	_away_summary_lbl.text = summary
+	var away_s: float = float(_last_away_report.get("elapsed_sec", 0.0))
+	var crew_s: float = float(_last_away_report.get("crew_scrap", 0.0))
+	var can_s: float = float(_last_away_report.get("cannon_scrap", 0.0))
+	var drn_s: float = float(_last_away_report.get("drone_scrap", 0.0))
+	_away_detail_lbl.text = "Away %s · %s voxels flattened · Crew +%s · Cannons +%s · Drones +%s" % [
+		BigNumScript.fmt_duration(away_s),
+		BigNumScript.fmt(float(vox)),
+		BigNumScript.fmt(crew_s),
+		BigNumScript.fmt(can_s),
+		BigNumScript.fmt(drn_s),
+	]
 
 
 func _make_kpi(grid: GridContainer, title: String, init_val: String, col: Color) -> Label:

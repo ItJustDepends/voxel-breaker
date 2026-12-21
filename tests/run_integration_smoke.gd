@@ -479,6 +479,54 @@ func _run_all() -> void:
 	_check(main.hud._structure_label.text.find("100%") != -1,
 		"M4 Integration: HUD STRUCTURE displays building-only 100%% after terrain crater (%s)" % main.hud._structure_label.text)
 
+	# F3 Free-Cam Photo Mode & F4 Structural X-Ray 3D Overlay integration checks
+	var cam_node: Camera3D = main.arena.get_node_or_null("MainCamera") as Camera3D
+	var ots_xf_before: Transform3D = cam_node.global_transform if cam_node != null else Transform3D.IDENTITY
+	main.arena.set_photo_mode(true)
+	var photo_on: bool = main.arena.is_photo_mode()
+	main.arena.step_photo_camera(0.25, Vector3(1.0, 0.5, -1.0), Vector2(0.2, -0.1), true)
+	var photo_moved_dist: float = cam_node.global_transform.origin.distance_to(ots_xf_before.origin) if cam_node != null else 0.0
+	main.arena.set_photo_mode(false)
+	var photo_off: bool = not main.arena.is_photo_mode()
+	var ots_restore_err: float = cam_node.global_transform.origin.distance_to(ots_xf_before.origin) if cam_node != null else 99.0
+	_check(
+		photo_on and photo_moved_dist > 1.0 and photo_off and ots_restore_err < 1e-3,
+		"F3 Photo Mode: 6-DOF flight moved %.2fu and restored OTS camera cleanly (err=%.5f)" % [photo_moved_dist, ots_restore_err]
+	)
+
+	var xray_node: Node3D = main.arena.get_node_or_null("StructuralXrayView") as Node3D
+	main.arena.set_xray_mode(true)
+	var xray_on: bool = main.arena.is_xray_mode()
+	var xray_pillars: int = int(xray_node.call("get_visible_pillar_count")) if xray_node != null else 0
+	var xray_hotspots: int = int(xray_node.call("get_visible_hotspot_count")) if xray_node != null else 0
+	main.arena.sync_from_sim(main.sim, [], DT)
+	main.arena.set_xray_mode(false)
+	var xray_off: bool = not main.arena.is_xray_mode() and (int(xray_node.call("get_visible_pillar_count")) == 0 if xray_node != null else false)
+	_check(
+		xray_node != null and xray_on and xray_pillars > 0 and xray_hotspots > 0 and xray_off,
+		"F4 Structural X-Ray: Overlay rendered %d pillars & %d keystone hotspots and cleared cleanly" % [xray_pillars, xray_hotspots]
+	)
+
+	# F1 ForemanReport "WHILE YOU WERE GONE" away-report rendering + HUD Photo/Daily toggles
+	var away_rep_smoke: Dictionary = main.sim.apply_offline_progress_with_report(3600.0)
+	main.foreman_report.open_report(main.sim.economy, away_rep_smoke)
+	var away_panel_vis: bool = main.foreman_report._away_panel != null and main.foreman_report._away_panel.visible
+	var away_txt_ok: bool = (
+		main.foreman_report._away_summary_lbl != null
+		and not main.foreman_report._away_summary_lbl.text.is_empty()
+		and main.foreman_report._away_detail_lbl != null
+		and not main.foreman_report._away_detail_lbl.text.is_empty()
+	)
+	main.foreman_report.close_report()
+	main.hud.set_daily_status(true, "2026-12-20")
+	main.hud.set_photo_mode(true)
+	main.hud.set_photo_mode(false)
+	main.hud.set_daily_status(false, "")
+	_check(
+		away_panel_vis and away_txt_ok and int(away_rep_smoke.get("stages_cleared", 0)) >= 0,
+		"F1 ForemanReport Away Section & HUD Daily/Photo bars render cleanly (%s)" % str(away_rep_smoke.get("summary_line", ""))
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)
