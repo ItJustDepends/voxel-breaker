@@ -23,6 +23,13 @@ const PERMIT_DIVISOR: float = 100000000.0 # 100M lifetime Scrap for 1st Demoliti
 const MAX_SAFE_PERMITS: float = 9.0e15 # Prevent signed int64 overflow at extreme late-game Scrap
 const PERMIT_SOFTCAP: int = 100
 const MILESTONE_STEPS: PackedInt32Array = [10, 25, 50, 100, 150, 200, 300, 500]
+const VALID_BOSS_IDS: PackedStringArray = [
+	"iron_cathedral",
+	"walking_foundry",
+	"frozen_leviathan",
+	"clockwork_colossus",
+	"worldbreaker",
+]
 
 var ledger: CurrencyLedgerScript
 
@@ -123,6 +130,9 @@ var unlocked_trails: Array[String] = ["default"]
 # Milestone 5: Projectile Evolution Trees (permanent across Ascensions)
 var evolutions_unlocked: Array[String] = []
 var active_evolutions: Dictionary = {} # str(elem_id) -> evo_id
+# Milestone 6: Boss Megastructures (permanent across Ascensions)
+var bosses_defeated: Array[String] = []
+var boss_records: Dictionary = {} # boss_id -> {"best_sec": float, "defeats": int}
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
 var colorblind_mode: bool = false
@@ -270,6 +280,8 @@ func reset_all() -> void:
 	unlocked_trails = ["default"]
 	evolutions_unlocked.clear()
 	active_evolutions.clear()
+	bosses_defeated.clear()
+	boss_records.clear()
 	damage_number_density = 2
 	camera_shake_scale = 1.0
 	colorblind_mode = false
@@ -1031,6 +1043,59 @@ func get_active_evolution_spec(elem_id: int) -> Dictionary:
 	return ProjectileEvolutionScript.get_node(evo_id)
 
 
+# --- Milestone 6: Boss Megastructure Defeats & Permanent Unlocks ---
+
+func is_boss_defeated(boss_id: String) -> bool:
+	if boss_id.is_empty():
+		return false
+	return bosses_defeated.has(boss_id)
+
+
+func record_boss_defeat(boss_id: String, clear_sec: float) -> Dictionary:
+	var bid: String = boss_id.strip_edges()
+	if not VALID_BOSS_IDS.has(bid):
+		return {"ok": false, "boss_id": bid, "first_defeat": false, "new_record": false, "best_sec": 0.0, "defeats": 0}
+	var clamped_sec: float = clampf(clear_sec if not (is_nan(clear_sec) or is_inf(clear_sec)) else 0.0, 0.0, 86400.0)
+	var first_defeat: bool = not bosses_defeated.has(bid)
+	if first_defeat:
+		bosses_defeated.append(bid)
+
+	var prev_v: Variant = boss_records.get(bid, {})
+	var prev: Dictionary = (prev_v as Dictionary) if prev_v is Dictionary else {}
+	var prev_best: float = float(prev.get("best_sec", 0.0))
+	var defeats: int = maxi(0, int(prev.get("defeats", 0))) + 1
+	var new_record: bool = false
+	var best_sec: float = prev_best
+	if clamped_sec > 0.0 and (prev_best <= 0.0 or clamped_sec < prev_best):
+		best_sec = clamped_sec
+		new_record = true
+	boss_records[bid] = {
+		"best_sec": best_sec,
+		"defeats": defeats,
+	}
+	recompute_stats()
+	return {
+		"ok": true,
+		"boss_id": bid,
+		"first_defeat": first_defeat,
+		"new_record": new_record,
+		"best_sec": best_sec,
+		"defeats": defeats,
+		"bonuses": get_boss_unlock_bonuses(),
+	}
+
+
+func get_boss_unlock_bonuses() -> Dictionary:
+	return {
+		"collapse_scrap_mult": 1.15 if is_boss_defeated("iron_cathedral") else 1.0,
+		"crew_output_mult": 1.15 if is_boss_defeated("walking_foundry") else 1.0,
+		"reaction_mult": 1.20 if is_boss_defeated("frozen_leviathan") else 1.0,
+		"sweet_spot_mult": 1.15 if is_boss_defeated("clockwork_colossus") else 1.0,
+		"all_scrap_mult": 1.25 if is_boss_defeated("worldbreaker") else 1.0,
+		"defeated_count": bosses_defeated.size(),
+	}
+
+
 func calc_pending_permits() -> int:
 	var div_lv: int = get_level("asc_permit_dividends")
 	var div_mult: float = 1.0 + 0.25 * float(div_lv)
@@ -1128,8 +1193,9 @@ func recompute_stats() -> void:
 	cached_relic_split_bonus = get_level("rel_prism_singularity")
 	cached_relic_all_yield_mult = 1.0 + 1.0 * float(get_level("rel_mythic_armory"))
 
+	var boss_bonuses: Dictionary = get_boss_unlock_bonuses()
 	var elem_surge_lv: int = get_level("elem_reaction_surge")
-	cached_elem_essence_mult = (1.0 + 0.50 * float(elem_surge_lv)) * cached_relic_all_yield_mult
+	cached_elem_essence_mult = (1.0 + 0.50 * float(elem_surge_lv)) * cached_relic_all_yield_mult * float(boss_bonuses["reaction_mult"])
 
 	var upg_balls: int = get_level("upg_max_balls")
 	var asc_balls: int = get_level("asc_starter_balls") * 2
@@ -1148,7 +1214,7 @@ func recompute_stats() -> void:
 	var bat_lv: int = get_level("upg_charge_swing")
 	var bat_ms: float = float(milestone_info(bat_lv)["mult"])
 	var asc_bat: int = get_level("asc_cataclysm_bat")
-	cached_player_swing_mult = pow(1.40, float(bat_lv)) * bat_ms * (1.0 + 0.40 * float(asc_bat))
+	cached_player_swing_mult = pow(1.40, float(bat_lv)) * bat_ms * (1.0 + 0.40 * float(asc_bat)) * float(boss_bonuses["sweet_spot_mult"])
 
 	var crater_lv: int = get_level("upg_crater_radius")
 	cached_crater_mult = (1.0 + 0.12 * float(crater_lv)) * (1.0 + 0.08 * float(asc_bat))
@@ -1159,7 +1225,8 @@ func recompute_stats() -> void:
 	var upg_scrap_mult: float = pow(1.18, float(ref_lv)) * ref_ms * (1.0 + 0.30 * float(lab_lv))
 	var permit_mult: float = (1.0 + 0.50 * float(asc_bp)) * permit_scrap_bonus_mult(total_permits_earned)
 	var tier_mult: float = get_plot_tier_scrap_mult(plot_tier_unlocked)
-	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult
+	var boss_scrap_mult: float = float(boss_bonuses["all_scrap_mult"])
+	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult * boss_scrap_mult
 
 	# Push exact multiplier breakdowns into CurrencyLedger for hover tooltips
 	ledger.set_multiplier_breakdown("scrap", {
@@ -1168,6 +1235,7 @@ func recompute_stats() -> void:
 		"permits": permit_mult,
 		"plot_tier": tier_mult,
 		"relics": cached_relic_all_yield_mult,
+		"bosses": boss_scrap_mult,
 		"total": cached_scrap_mult,
 	})
 	ledger.set_multiplier_breakdown("shards", {
@@ -1179,6 +1247,7 @@ func recompute_stats() -> void:
 		"base": 1.0,
 		"upgrades": 1.0 + 0.50 * float(elem_surge_lv),
 		"relics": cached_relic_all_yield_mult,
+		"bosses": float(boss_bonuses["reaction_mult"]),
 		"total": cached_elem_essence_mult,
 	})
 	ledger.set_multiplier_breakdown("permits", {"base": 1.0, "total": 1.0})
@@ -1191,7 +1260,7 @@ func recompute_stats() -> void:
 	var asc_trn: int = get_level("asc_crew_training")
 	var syn_drill: int = get_level("syn_twin_cannons")
 	var rookie_bonus: float = 1.0 + 0.05 * float(syn_drill) * float(mini(50, unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER]))
-	cached_worker_speed_mult = (1.0 + 0.25 * float(asc_trn)) * rookie_bonus
+	cached_worker_speed_mult = (1.0 + 0.25 * float(asc_trn)) * rookie_bonus * float(boss_bonuses["crew_output_mult"])
 
 	var off_lv: int = get_level("exp_offline_foreman")
 	cached_offline_hours = clampf(4.0 + 2.5 * float(off_lv), 4.0, 24.0)
@@ -1201,10 +1270,12 @@ func recompute_stats() -> void:
 	cached_collapse_scrap_mult = (
 		BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE
 		+ float(syn_avl) * BalanceConfigScript.COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV
-	)
+	) * float(boss_bonuses["collapse_scrap_mult"])
 
 	var syn_thm: int = get_level("syn_thermal_forge")
-	cached_reaction_scrap_mult = 2.5 + float(syn_thm) * 0.75 + float(lab_lv) * 0.25 + float(elem_surge_lv) * 0.5
+	cached_reaction_scrap_mult = (
+		2.5 + float(syn_thm) * 0.75 + float(lab_lv) * 0.25 + float(elem_surge_lv) * 0.5
+	) * float(boss_bonuses["reaction_mult"])
 
 	var syn_pin: int = get_level("syn_pinata_luck")
 	var asc_gld: int = get_level("asc_golden_age")
@@ -1309,6 +1380,8 @@ func to_dict() -> Dictionary:
 		"unlocked_trails": unlocked_trails.duplicate(),
 		"evolutions_unlocked": evolutions_unlocked.duplicate(),
 		"active_evolutions": active_evolutions.duplicate(true),
+		"bosses_defeated": bosses_defeated.duplicate(),
+		"boss_records": boss_records.duplicate(true),
 		"settings": {
 			"damage_number_density": damage_number_density,
 			"camera_shake_scale": camera_shake_scale,
@@ -1397,22 +1470,7 @@ func from_dict(d: Dictionary) -> void:
 				unlocked_trails.append(tid)
 	var saved_tid: String = str(d.get("cosmetic_trail_id", "default")).strip_edges()
 	cosmetic_trail_id = saved_tid if (_is_valid_trail_id(saved_tid) and unlocked_trails.has(saved_tid)) else "default"
-
-	evolutions_unlocked.clear()
-	active_evolutions.clear()
-	var ev_u_v: Variant = d.get("evolutions_unlocked", [])
-	if ev_u_v is Array:
-		for item: Variant in (ev_u_v as Array):
-			var eid: String = str(item).strip_edges()
-			if ProjectileEvolutionScript.is_valid_id(eid) and not evolutions_unlocked.has(eid):
-				evolutions_unlocked.append(eid)
-	var ev_a_v: Variant = d.get("active_evolutions", {})
-	if ev_a_v is Dictionary:
-		for k: Variant in (ev_a_v as Dictionary).keys():
-			var eid: String = str((ev_a_v as Dictionary)[k]).strip_edges()
-			if ProjectileEvolutionScript.is_valid_id(eid) and evolutions_unlocked.has(eid):
-				var node: Dictionary = ProjectileEvolutionScript.get_node(eid)
-				active_evolutions[str(int(node.get("element", 0)))] = eid
+	_load_m5_m6_collections(d)
 
 	var m4_cfg_v: Variant = d.get("settings", {})
 	var m4_cfg: Dictionary = (m4_cfg_v as Dictionary) if m4_cfg_v is Dictionary else {}
@@ -1451,3 +1509,48 @@ func from_dict(d: Dictionary) -> void:
 	rally_fever = 1.0
 	evaluate_currency_unlocks()
 	recompute_stats()
+
+
+func _load_m5_m6_collections(d: Dictionary) -> void:
+	evolutions_unlocked.clear()
+	active_evolutions.clear()
+	var ev_u_v: Variant = d.get("evolutions_unlocked", [])
+	if ev_u_v is Array:
+		for item: Variant in (ev_u_v as Array):
+			var eid: String = str(item).strip_edges()
+			if ProjectileEvolutionScript.is_valid_id(eid) and not evolutions_unlocked.has(eid):
+				evolutions_unlocked.append(eid)
+	var ev_a_v: Variant = d.get("active_evolutions", {})
+	if ev_a_v is Dictionary:
+		for k: Variant in (ev_a_v as Dictionary).keys():
+			var eid: String = str((ev_a_v as Dictionary)[k]).strip_edges()
+			if ProjectileEvolutionScript.is_valid_id(eid) and evolutions_unlocked.has(eid):
+				var node: Dictionary = ProjectileEvolutionScript.get_node(eid)
+				active_evolutions[str(int(node.get("element", 0)))] = eid
+
+	bosses_defeated.clear()
+	boss_records.clear()
+	var bd_v: Variant = d.get("bosses_defeated", [])
+	if bd_v is Array:
+		for item: Variant in (bd_v as Array):
+			var bid: String = str(item).strip_edges()
+			if VALID_BOSS_IDS.has(bid) and not bosses_defeated.has(bid):
+				bosses_defeated.append(bid)
+	var br_v: Variant = d.get("boss_records", {})
+	if br_v is Dictionary:
+		for k: Variant in (br_v as Dictionary).keys():
+			var bid: String = str(k).strip_edges()
+			var rec_v: Variant = (br_v as Dictionary)[k]
+			if not VALID_BOSS_IDS.has(bid) or not (rec_v is Dictionary):
+				continue
+			var rec: Dictionary = rec_v as Dictionary
+			var bsec: float = float(rec.get("best_sec", 0.0))
+			if is_nan(bsec) or is_inf(bsec):
+				bsec = 0.0
+			var def_cnt: int = maxi(0, int(rec.get("defeats", 0)))
+			boss_records[bid] = {
+				"best_sec": clampf(bsec, 0.0, 86400.0),
+				"defeats": def_cnt,
+			}
+			if def_cnt > 0 and not bosses_defeated.has(bid):
+				bosses_defeated.append(bid)

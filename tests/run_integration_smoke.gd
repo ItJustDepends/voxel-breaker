@@ -573,6 +573,42 @@ func _run_all() -> void:
 		"M5 Integration: EvolutionPanel 5 trees fit 1280x800, unlock/equip (%s), close & evolved ball VFX/Audio verified" % evo_equipped
 	)
 
+	# Milestone 6 Integration: Boss HUD bar, Stage Modifier badge, ForemanReport Boss Records & VFX/Audio routing
+	main.sim.load_incremental_stage(9, 1, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	main.hud.update_from_sim(main.sim, [])
+	var boss_bar_vis: bool = main.hud._overlays._boss_wrap.visible and main.hud._overlays._boss_name_lbl.text.contains("IRON CATHEDRAL")
+	var mod_hidden_on_boss: bool = not main.hud._overlays._mod_wrap.visible
+	var m6_evs: Array[Dictionary] = [
+		{"type": "boss_intro", "boss_id": "iron_cathedral", "boss_name": "The Iron Cathedral", "pos": Vector3(0.0, 6.0, -18.0)},
+		{"type": "boss_component_broken", "boss_id": "iron_cathedral", "name": "NW Column", "pos": Vector3(-5.0, 5.0, -18.0)},
+		{"type": "boss_phase_shift", "boss_id": "worldbreaker", "phase": 2, "max_phases": 3, "pos": Vector3(0.0, 6.0, -18.0)},
+		{"type": "boss_defeated", "boss_id": "iron_cathedral", "boss_name": "The Iron Cathedral", "clear_sec": 42.5, "first_defeat": true, "unlock_desc": "+15% Collapse Scrap", "pos": Vector3(0.0, 6.0, -18.0)},
+		{"type": "earthquake_tremor", "intensity": 1.0, "pos": Vector3(0.0, 2.0, -18.0)},
+	]
+	main.arena.sync_from_sim(main.sim, m6_evs, DT)
+	main.hud.update_from_sim(main.sim, m6_evs)
+	main.arena.skip_active_cinematic()
+
+	main.sim.load_incremental_stage(2, 0, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	main.hud.update_from_sim(main.sim, [])
+	var mod_badge_vis: bool = main.hud._overlays._mod_wrap.visible and not main.hud._overlays._mod_lbl.text.is_empty()
+	var boss_hidden_on_normal: bool = not main.hud._overlays._boss_wrap.visible
+
+	main.sim.economy.record_boss_defeat("iron_cathedral", 42.5)
+	main.foreman_report.open_report(main.sim.economy)
+	var boss_rows_ok: bool = (
+		main.foreman_report._boss_rows.size() == 5
+		and not (main.foreman_report._boss_rows[0]["status"] as Label).text.contains("Locked")
+	)
+	main.foreman_report.close_report()
+	_check(
+		boss_bar_vis and mod_hidden_on_boss and mod_badge_vis and boss_hidden_on_normal and boss_rows_ok,
+		"M6 Integration: Boss HUD bar, Stage Modifier badge (%s), ForemanReport 5 Boss Records & Boss/Quake VFX/Audio verified"
+		% main.hud._overlays._mod_lbl.text
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

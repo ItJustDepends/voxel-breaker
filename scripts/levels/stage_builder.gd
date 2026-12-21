@@ -5,6 +5,7 @@ const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 const _StagesEarly := preload("res://scripts/levels/stages_early.gd")
 const _StagesLate := preload("res://scripts/levels/stages_late.gd")
 const _Proc := preload("res://scripts/levels/procedural_stage_builder.gd")
+const _Boss := preload("res://scripts/levels/boss_stage_builder.gd")
 
 const STAGE_NAMES: Array[String] = [
 	"Timber Mill & Stone Viaduct",
@@ -96,6 +97,24 @@ static func build_daily_challenge_stage(
 	}
 
 
+static func is_boss_stage(stage_num: int) -> bool:
+	return _Boss.is_boss_stage(stage_num)
+
+
+static func get_boss_id_for_stage(stage_num: int) -> String:
+	return _Boss.get_boss_id_for_stage(stage_num)
+
+
+static func build_boss_stage(
+	grid: VoxelGrid,
+	boss_id: String,
+	tier: int,
+	stage_num: int,
+	material_tier: int = 1
+) -> Dictionary:
+	return _Boss.build_boss_stage(grid, boss_id, tier, stage_num, material_tier)
+
+
 static func _roman_mk(mat_tier: int) -> String:
 	if mat_tier <= 1:
 		return ""
@@ -123,6 +142,8 @@ static func get_incremental_stage_metadata(
 	var s: int = maxi(0, stage_num)
 	var tier: int = get_recommended_plot_tier(s) if plot_tier < 0 else clampi(plot_tier, 0, 3)
 	var mat_tier: int = maxi(1, material_tier)
+	if _Boss.is_boss_stage(s):
+		return _Boss.preview_boss_metadata(_Boss.get_boss_id_for_stage(s), tier, s, mat_tier)
 	if s >= 7:
 		var proc_biome: int = (s * 3 + 1) % 5
 		var proc_seed: int = 10001 + s * 7919 + tier * 313
@@ -204,6 +225,9 @@ static func build_incremental_stage(
 	var s: int = maxi(0, stage_num)
 	var tier: int = get_recommended_plot_tier(s) if plot_tier < 0 else clampi(plot_tier, 0, 3)
 	var mat_tier: int = maxi(1, material_tier)
+	if _Boss.is_boss_stage(s):
+		var boss_res: Dictionary = _Boss.build_boss_stage(grid, _Boss.get_boss_id_for_stage(s), tier, s, mat_tier)
+		return boss_res["meta"]
 	if s >= 7:
 		var proc_biome: int = (s * 3 + 1) % 5
 		var proc_seed: int = 10001 + s * 7919 + tier * 313

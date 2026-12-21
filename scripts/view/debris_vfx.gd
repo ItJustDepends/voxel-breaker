@@ -1187,6 +1187,45 @@ func spawn_team_hype_pulse(player_pos: Vector3) -> void:
 	_emit_embers(player_pos + Vector3(0.0, 1.0, 0.0), gold, _scaled_count(18), 4.5, 11.5)
 
 
+func spawn_boss_phase_burst(pos: Vector3) -> void:
+	_ensure_initialized()
+	var crimson := Color(1.0, 0.26, 0.18, 1.0)
+	var amber := Color(1.0, 0.82, 0.26, 1.0)
+	spawn_blast_light(pos, crimson, 26.0, 11.0, 0.36)
+	_spawn_flash_core(pos, 4.8, 0.18, Color(2.8, 1.2, 0.7))
+	_spawn_shockwave(pos, Vector3.BACK, 11.5, 0.46, crimson)
+	_spawn_shockwave(pos, Vector3.UP, 8.8, 0.38, amber)
+	_emit_fire_cubes(pos, crimson, _scaled_count(20), 4.0, 12.0, 1.45)
+	_emit_embers(pos, amber, _scaled_count(36), 8.5, 22.0)
+	_emit_shards(pos, Color(0.26, 0.22, 0.24), _scaled_count(22), 7.5, 19.0)
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.22, 0.16, 0.18), _scaled_count(20), 3.0, 8.5, 1.50)
+	for k: int in range(4):
+		var ang: float = float(k) * (TAU * 0.25) + _rng.randf_range(-0.25, 0.25)
+		var dst: Vector3 = pos + Vector3(cos(ang) * 5.2, _rng.randf_range(-1.2, 2.6), sin(ang) * 5.2)
+		spawn_lightning_arc(pos, dst, Color(1.0, 0.46, 0.24))
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 11.0, 16.0)
+
+
+func spawn_boss_defeat_burst(pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.88, 0.24, 1.0)
+	var blaze := Color(1.0, 0.56, 0.16, 1.0)
+	spawn_golden_burst(pos)
+	spawn_blast_light(pos + Vector3(0.0, 2.0, 0.0), gold, 32.0, 12.5, 0.42)
+	_spawn_flash_core(pos + Vector3(0.0, 1.0, 0.0), 5.4, 0.22, Color(2.8, 2.3, 0.8))
+	_spawn_shockwave(pos + Vector3(0.0, 0.4, 0.0), Vector3.UP, 14.0, 0.58, gold)
+	_spawn_shockwave(pos + Vector3(0.0, 0.6, 0.0), Vector3.BACK, 11.5, 0.48, blaze)
+	spawn_collapse_dust_vents(pos, 14.0, 360)
+	for dx: float in [-5.5, 0.0, 5.5]:
+		var sp: Vector3 = pos + Vector3(dx, _rng.randf_range(-0.5, 2.2), _rng.randf_range(-1.5, 1.5))
+		_emit_fire_cubes(sp, blaze, _scaled_count(10), 3.5, 10.5, 1.35)
+		_emit_embers(sp, gold, _scaled_count(16), 8.0, 22.0)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 14.0, 18.5)
+
+
 func tick(dt: float) -> void:
 	_ensure_initialized()
 	if dt <= 0.0:

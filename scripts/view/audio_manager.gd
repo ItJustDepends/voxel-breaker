@@ -42,30 +42,13 @@ const SRC_EXPLOSION: int = 2
 const SRC_COLLAPSE: int = 4
 const SRC_ELEMENT: int = 8
 
-const CD_HIT: int = 0
-const CD_SHATTER: int = 1
-const CD_COLLAPSE: int = 2
-const CD_BOUNCE: int = 3
-const CD_WALL: int = 4
-const CD_SPLIT: int = 5
-const CD_SHOP: int = 6
-const CD_REFINERY: int = 7
-const CD_WORKER_BAT: int = 8
-const CD_BUMPER: int = 9
-const CD_LIGHTNING_FLYBY: int = 10
-const CD_POISON: int = 11
-const CD_ECHO_DEPLOY: int = 12
-const CD_ECHO_SWING: int = 13
-const CD_COMBO_BREAK: int = 14
-const CD_CASCADE_BASS: int = 15
-const CD_FINAL_SLOWMO: int = 16
-const CD_TIER_EVO: int = 17
-const CD_RECORD: int = 18
-const CD_SHOCKWAVE: int = 19
-const CD_VOID: int = 20
-const CD_EVO_IMPACT: int = 21
-const CD_EVO_UNLOCK: int = 22
-const CD_COUNT: int = 23
+enum {
+	CD_HIT, CD_SHATTER, CD_COLLAPSE, CD_BOUNCE, CD_WALL, CD_SPLIT, CD_SHOP, CD_REFINERY,
+	CD_WORKER_BAT, CD_BUMPER, CD_LIGHTNING_FLYBY, CD_POISON, CD_ECHO_DEPLOY, CD_ECHO_SWING,
+	CD_COMBO_BREAK, CD_CASCADE_BASS, CD_FINAL_SLOWMO, CD_TIER_EVO, CD_RECORD, CD_SHOCKWAVE,
+	CD_VOID, CD_EVO_IMPACT, CD_EVO_UNLOCK, CD_BOSS_INTRO, CD_BOSS_PHASE, CD_BOSS_DEFEAT,
+	CD_EARTHQUAKE, CD_COUNT
+}
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
 const GRAVITY_REF: float = 28.0
@@ -518,13 +501,11 @@ func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, 
 
 
 func play_turret_fire(pos: Vector3 = Vector3.ZERO) -> void:
-	if _ready_to_play():
-		_play_world(&"turret_fire", _world_pos(pos), -2.2, _rng.randf_range(0.92, 1.08))
+	_play_world_now(&"turret_fire", pos, -2.2, _rng.randf_range(0.92, 1.08))
 
 
 func play_shield_deflect(pos: Vector3 = Vector3.ZERO) -> void:
-	if _ready_to_play():
-		_play_world(&"shield_deflect", _world_pos(pos), -2.8, _rng.randf_range(0.94, 1.12))
+	_play_world_now(&"shield_deflect", pos, -2.8, _rng.randf_range(0.94, 1.12))
 
 
 func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
@@ -534,8 +515,7 @@ func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_prism_split(pos: Vector3 = Vector3.ZERO) -> void:
-	if _ready_to_play():
-		_play_world(&"prism_split", _world_pos(pos), -2.0, _rng.randf_range(0.97, 1.05))
+	_play_world_now(&"prism_split", pos, -2.0, _rng.randf_range(0.97, 1.05))
 
 
 func play_bumper(pos: Vector3 = Vector3.ZERO) -> void:
@@ -553,13 +533,11 @@ func play_worker_bat_hit(pos: Vector3 = Vector3.ZERO, is_pro: bool = false) -> v
 
 
 func play_shop_buy() -> void:
-	if _try_cooldown_slot(CD_SHOP, 45):
-		_play_impact(&"shop_buy", -2.2, _rng.randf_range(0.98, 1.05))
+	_play_impact_cd(CD_SHOP, 45, &"shop_buy", -2.2, _rng.randf_range(0.98, 1.05))
 
 
 func play_golden_spawn() -> void:
-	if _ready_to_play():
-		_play_impact(&"golden_spawn", -1.4, 1.0)
+	_play_impact_now(&"golden_spawn", -1.4)
 
 
 func play_golden_smash() -> void:
@@ -590,13 +568,11 @@ func play_orbital_beam(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_ascension() -> void:
-	if _ready_to_play():
-		_play_impact(&"ascension", -0.8, 1.0)
+	_play_impact_now(&"ascension", -0.8)
 
 
 func play_stage_expand() -> void:
-	if _ready_to_play():
-		_play_impact(&"stage_expand", -1.0, 1.0)
+	_play_impact_now(&"stage_expand", -1.0)
 
 
 func play_charge_ready(tier: int = 1) -> void:
@@ -628,8 +604,7 @@ func play_currency_unlock(currency_id: String = "") -> void:
 
 
 func play_refinery_transmute() -> void:
-	if _try_cooldown_slot(CD_REFINERY, 65):
-		_play_impact(&"refinery_transmute", -1.8, _rng.randf_range(0.97, 1.05))
+	_play_impact_cd(CD_REFINERY, 65, &"refinery_transmute", -1.8, _rng.randf_range(0.97, 1.05))
 
 
 func play_lightning_flyby(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
@@ -680,54 +655,43 @@ func play_echo_clone_swing(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_combo_break() -> void:
-	if _try_cooldown_slot(CD_COMBO_BREAK, 120):
-		_play_impact(&"combo_break", -4.2, _rng.randf_range(0.97, 1.03))
+	_play_impact_cd(CD_COMBO_BREAK, 120, &"combo_break", -4.2, _rng.randf_range(0.97, 1.03))
 
 
 func play_contract_offer() -> void:
-	if _ready_to_play():
-		_play_impact(&"contract_offer", -4.6, 1.0)
+	_play_impact_now(&"contract_offer", -4.6)
 
 
 func play_contract_accept() -> void:
-	if _ready_to_play():
-		_play_impact(&"contract_accept", -2.2, 1.0)
+	_play_impact_now(&"contract_accept", -2.2)
 
 
 func play_contract_progress() -> void:
-	if _ready_to_play():
-		_play_impact(&"contract_progress", -2.0, 1.0)
+	_play_impact_now(&"contract_progress", -2.0)
 
 
 func play_contract_complete() -> void:
-	if _ready_to_play():
-		_play_impact(&"contract_complete", -1.2, 1.0)
+	_play_impact_now(&"contract_complete", -1.2)
 
 
 func play_cascade_bass(mass_voxels: int, pos: Vector3 = Vector3.ZERO) -> void:
 	if not _try_cooldown_slot(CD_CASCADE_BASS, 240):
 		return
 	var mass_t: float = clampf(float(maxi(1, mass_voxels)) / 350.0, 0.0, 1.0)
-	var vol_db: float = lerpf(-7.5, -0.6, mass_t)
-	var pitch: float = lerpf(1.12, 0.76, mass_t) * _rng.randf_range(0.96, 1.04)
-	_play_world(&"cascade_bass", _world_pos(pos), vol_db, pitch)
+	_play_world(&"cascade_bass", _world_pos(pos), lerpf(-7.5, -0.6, mass_t), lerpf(1.12, 0.76, mass_t) * _rng.randf_range(0.96, 1.04))
 
 
 func play_final_core_slowmo() -> void:
-	if _try_cooldown_slot(CD_FINAL_SLOWMO, 350):
-		_play_impact(&"final_core_slowmo", -0.8, 1.0)
+	_play_impact_cd(CD_FINAL_SLOWMO, 350, &"final_core_slowmo", -0.8)
 
 
 func play_tier_evolution(tier: int) -> void:
-	if not _try_cooldown_slot(CD_TIER_EVO, 120):
-		return
 	var t: int = clampi(tier, 0, 5)
-	_play_impact(&"tier_evolution", -1.4 + float(t) * 0.16, 0.94 + float(t) * 0.055)
+	_play_impact_cd(CD_TIER_EVO, 120, &"tier_evolution", -1.4 + float(t) * 0.16, 0.94 + float(t) * 0.055)
 
 
 func play_record_fanfare() -> void:
-	if _try_cooldown_slot(CD_RECORD, 250):
-		_play_impact(&"record_fanfare", -1.2, 1.0)
+	_play_impact_cd(CD_RECORD, 250, &"record_fanfare", -1.2)
 
 
 func play_shockwave_ripple(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
@@ -743,10 +707,8 @@ func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZER
 		return
 	var t: int = clampi(tier, 1, 3)
 	var wpos: Vector3 = _world_pos(pos)
-	var key: StringName = AudioSynthBankScript.resolve_evo_stream_key(evo_id)
-	var vol_db: float = -2.8 + float(t - 1) * 1.1 + duck_db
 	var pitch: float = lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rng.randf_range(0.96, 1.04)
-	_play_world(key, wpos, vol_db, pitch)
+	_play_world(AudioSynthBankScript.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, pitch)
 	if t >= 3:
 		if evo_id == "fire_supernova" or evo_id == "fire_cluster_bomb":
 			_play_world(&"exp_crack", wpos, -3.5 + duck_db, 0.92)
@@ -755,13 +717,28 @@ func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZER
 
 
 func play_evolution_unlock() -> void:
-	if _try_cooldown_slot(CD_EVO_UNLOCK, 180):
-		_play_impact(&"evo_unlock", -1.0, 1.0)
+	_play_impact_cd(CD_EVO_UNLOCK, 180, &"evo_unlock", -1.0)
+
+
+func play_boss_intro() -> void:
+	_play_impact_cd(CD_BOSS_INTRO, 500, &"boss_intro", -0.8)
+
+
+func play_boss_phase_shift() -> void:
+	_play_impact_cd(CD_BOSS_PHASE, 250, &"boss_phase_shift", -1.0)
+
+
+func play_boss_defeat() -> void:
+	_play_impact_cd(CD_BOSS_DEFEAT, 500, &"boss_defeat", -0.6)
+
+
+func play_earthquake_tremor(intensity: float = 1.0) -> void:
+	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.0)
+	_play_impact_cd(CD_EARTHQUAKE, 350, &"earthquake_tremor", -2.4 + gain_db, _rng.randf_range(0.92, 1.08))
 
 
 func play_dash() -> void:
-	if _ready_to_play():
-		_play_impact(&"bat_whoosh", -5.8, _rng.randf_range(1.22, 1.36))
+	_play_impact_now(&"bat_whoosh", -5.8, _rng.randf_range(1.22, 1.36))
 
 
 func play_parry_fireball(pos: Vector3 = Vector3.ZERO) -> void:
@@ -803,13 +780,26 @@ func play_tti_cue(intercept_x: float = 0.0, ball_speed: float = 22.0) -> void:
 
 
 func play_ball_missed() -> void:
-	if _ready_to_play():
-		_play_impact(&"ball_missed", -2.4, 1.0)
+	_play_impact_now(&"ball_missed", -2.4)
 
 
 func play_stage_clear() -> void:
+	_play_impact_now(&"stage_clear", -1.6)
+
+
+func _play_impact_now(key: StringName, volume_db: float, pitch_scale: float = 1.0) -> void:
 	if _ready_to_play():
-		_play_impact(&"stage_clear", -1.6, 1.0)
+		_play_impact(key, volume_db, pitch_scale)
+
+
+func _play_impact_cd(slot: int, min_ms: int, key: StringName, volume_db: float, pitch_scale: float = 1.0) -> void:
+	if _try_cooldown_slot(slot, min_ms):
+		_play_impact(key, volume_db, pitch_scale)
+
+
+func _play_world_now(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
+	if _ready_to_play():
+		_play_world(key, _world_pos(pos), volume_db, pitch_scale)
 
 
 # ==============================================================================

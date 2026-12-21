@@ -41,6 +41,8 @@ const VoxelRubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const VoidWellSystemScript := preload("res://scripts/sim/void_well_system.gd")
 const ProceduralStageBuilderScript := preload("res://scripts/levels/procedural_stage_builder.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
+const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -74,6 +76,7 @@ func _init() -> void:
 	_test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray()
 	_test_p1_5_rust_vs_gdscript_parity()
 	_test_milestone5_projectile_evolution_trees()
+	_test_milestone6_boss_megastructures_and_modifiers()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -2592,3 +2595,219 @@ func _run_m5_impact_probe_detail(elem_id: int, evo_id: String, unlock_chain: Arr
 		"saw_evo_event": saw_evo_ev,
 		"stamped_id": stamped,
 	}
+
+
+# ==============================================================================
+# 24. Milestone 6: Boss Megastructures (5 Bosses) & 8 Dynamic Stage Modifiers
+# ==============================================================================
+func _test_milestone6_boss_megastructures_and_modifiers() -> void:
+	print("--- Milestone 6: Boss Megastructures & 8 Dynamic Stage Modifiers ---")
+
+	# 1) All 5 Boss Megastructures cadence, cycling, build & tracked structural components
+	var expected_bosses: Array[String] = [
+		"iron_cathedral",
+		"walking_foundry",
+		"frozen_leviathan",
+		"clockwork_colossus",
+		"worldbreaker",
+	]
+	var cadence_ok: bool = (
+		not BossStageBuilderScript.is_boss_stage(0)
+		and not BossStageBuilderScript.is_boss_stage(8)
+		and BossStageBuilderScript.is_boss_stage(9)
+		and BossStageBuilderScript.is_boss_stage(49)
+		and BossStageBuilderScript.get_boss_id_for_stage(59) == "iron_cathedral"
+	)
+	var all_built_ok: bool = true
+	var g_boss := VoxelGrid.new()
+	for bi: int in range(expected_bosses.size()):
+		var bid: String = expected_bosses[bi]
+		var s_idx: int = 9 + bi * 10
+		if BossStageBuilderScript.get_boss_id_for_stage(s_idx) != bid:
+			all_built_ok = false
+		var bdata: Dictionary = BossStageBuilderScript.build_boss_stage(g_boss, bid, 1, s_idx, 1)
+		var comps: Array = bdata.get("components", [])
+		if str(bdata.get("boss_id", "")) != bid or comps.size() != 4 or g_boss.remaining_cores < 10:
+			all_built_ok = false
+		for c: Variant in comps:
+			if not (c is Dictionary) or int((c as Dictionary).get("initial_voxels", 0)) < 20:
+				all_built_ok = false
+	_assert(
+		cadence_ok and all_built_ok,
+		"M6 Boss Builders: All 5 Megastructures build cleanly with 4 tracked components & >=10 cores each"
+	)
+
+	# 2) Iron Cathedral: Boss intro + live component break detection
+	var sim_b := GameSim.new()
+	sim_b.load_incremental_stage(9, 1, 1, false)
+	var snap_cat: Dictionary = sim_b.get_boss_snapshot()
+	var saw_intro: bool = false
+	for ev: Dictionary in sim_b.step(DT):
+		if str(ev.get("type", "")) == "boss_intro":
+			saw_intro = true
+	sim_b.launch_serve()
+	var comp0: Dictionary = sim_b.boss._components[0] if not sim_b.boss._components.is_empty() else {}
+	var bmin: Vector3i = comp0.get("bounds_min", Vector3i.ZERO)
+	var bmax: Vector3i = comp0.get("bounds_max", Vector3i.ZERO)
+	for cz: int in range(bmin.z, bmax.z + 1):
+		for cy: int in range(bmin.y, bmax.y + 1):
+			for cx: int in range(bmin.x, bmax.x + 1):
+				if sim_b.grid.in_bounds(cx, cy, cz) and sim_b.grid.is_solid(cx, cy, cz):
+					var m_c: int = sim_b.grid.get_mat(cx, cy, cz)
+					if m_c != VoxelPalettes.MAT_BEDROCK and VoxelPalettes._mat_kind[m_c] != VoxelTypes.BrickKind.CORE:
+						sim_b.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	var saw_comp_break: bool = false
+	for _t: int in range(25):
+		for ev: Dictionary in sim_b.step(DT):
+			if str(ev.get("type", "")) == "boss_component_broken":
+				saw_comp_break = true
+	var snap_cat_after: Dictionary = sim_b.get_boss_snapshot()
+	_assert(
+		bool(snap_cat.get("active", false))
+		and str(snap_cat.get("boss_id", "")) == "iron_cathedral"
+		and saw_intro
+		and saw_comp_break
+		and int(snap_cat_after.get("components_intact", 4)) <= 3,
+		"M6 BossController (Iron Cathedral): boss_intro & component break detected (%d/4 intact)"
+		% int(snap_cat_after.get("components_intact", 4))
+	)
+
+	# 3) Clockwork Colossus: Timed weak-point exposure window & damage multiplier scaling
+	var sim_clk := GameSim.new()
+	sim_clk.load_incremental_stage(39, 1, 1, false)
+	sim_clk.launch_serve()
+	var wp_init_open: bool = bool(sim_clk.get_boss_snapshot().get("weak_point_open", true))
+	var dmg_closed: float = sim_clk.boss.get_damage_mult_for_hit(Vector3(0.0, 6.0, -18.0))
+	var saw_wp_ev: bool = false
+	for _t: int in range(780): # 6.5s > 6.0s CLOCKWORK_SHIELDED_SEC
+		sim_clk.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_clk.step(DT):
+			if str(ev.get("type", "")) == "boss_weak_point_changed":
+				saw_wp_ev = true
+		if bool(sim_clk.get_boss_snapshot().get("weak_point_open", false)):
+			break
+	var wp_after_open: bool = bool(sim_clk.get_boss_snapshot().get("weak_point_open", false))
+	var dmg_open: float = sim_clk.boss.get_damage_mult_for_hit(Vector3(0.0, 6.0, -18.0))
+	_assert(
+		not wp_init_open and wp_after_open and saw_wp_ev and dmg_open > dmg_closed,
+		"M6 BossController (Clockwork Colossus): Weak-point window opens on schedule (dmg %.2fx -> %.2fx)"
+		% [dmg_closed, dmg_open]
+	)
+
+	# 4) Worldbreaker: 3-Phase shifts, defeat event, permanent unlock bonus & Ascension persistence
+	var sim_wb := GameSim.new()
+	sim_wb.load_incremental_stage(49, 1, 1, false)
+	sim_wb.launch_serve()
+	var wb_max_p: int = int(sim_wb.get_boss_snapshot().get("max_phases", 1))
+	# Break 2 of Worldbreaker's 4 tracked turret pods -> drives intact_comps <= 2 -> Phase 2 shift cleanly
+	var slice_wb: int = sim_wb.grid.width * sim_wb.grid.height
+	for ci: int in range(mini(2, sim_wb.boss._components.size())):
+		var wc: Dictionary = sim_wb.boss._components[ci]
+		var wmin: Vector3i = wc.get("bounds_min", Vector3i.ZERO)
+		var wmax: Vector3i = wc.get("bounds_max", Vector3i.ZERO)
+		for cz: int in range(wmin.z, wmax.z + 1):
+			for cy: int in range(wmin.y, wmax.y + 1):
+				for cx: int in range(wmin.x, wmax.x + 1):
+					if sim_wb.grid.in_bounds(cx, cy, cz) and sim_wb.grid.is_solid(cx, cy, cz):
+						var mw: int = sim_wb.grid.get_mat(cx, cy, cz)
+						if mw != VoxelPalettes.MAT_BEDROCK and VoxelPalettes._mat_kind[mw] != VoxelTypes.BrickKind.CORE:
+							sim_wb.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	var saw_phase_shift: bool = false
+	for _t: int in range(30):
+		sim_wb.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_wb.step(DT):
+			if str(ev.get("type", "")) == "boss_phase_shift":
+				saw_phase_shift = true
+	var wb_phase_now: int = int(sim_wb.get_boss_snapshot().get("phase", 1))
+	# Break remaining cores to defeat Worldbreaker
+	for i: int in range(sim_wb.grid.materials.size()):
+		var m: int = sim_wb.grid.materials[i]
+		if m != 0 and VoxelPalettes._mat_kind[m] == VoxelTypes.BrickKind.CORE:
+			var cz: int = i / slice_wb
+			var rem_i: int = i - cz * slice_wb
+			var cy: int = rem_i / sim_wb.grid.width
+			var cx: int = rem_i - cy * sim_wb.grid.width
+			sim_wb.grid.damage_cell(Vector3i(cx, cy, cz), 255, true)
+	var saw_boss_defeat: bool = false
+	for _t: int in range(5):
+		for ev: Dictionary in sim_wb.step(DT):
+			if str(ev.get("type", "")) == "boss_defeated" and str(ev.get("boss_id", "")) == "worldbreaker":
+				saw_boss_defeat = true
+	var wb_defeated: bool = sim_wb.economy.is_boss_defeated("worldbreaker")
+	var wb_bonuses: Dictionary = sim_wb.economy.get_boss_unlock_bonuses()
+	sim_wb.economy.run_scrap = 5e8
+	sim_wb.economy.lifetime_scrap = 5e8
+	sim_wb.economy.perform_ascension()
+	var survives_asc: bool = sim_wb.economy.is_boss_defeated("worldbreaker")
+	_assert(
+		wb_max_p == 3
+		and saw_phase_shift
+		and wb_phase_now >= 2
+		and saw_boss_defeat
+		and wb_defeated
+		and float(wb_bonuses.get("all_scrap_mult", 1.0)) > 1.20
+		and survives_asc,
+		"M6 BossController (Worldbreaker): 3-phase shift (P%d), boss_defeated, +25%% All-Scrap unlock & Ascension persistence"
+		% wb_phase_now
+	)
+
+	# 5) All 8 StageModifiers: deterministic selection, tutorial suppression, grid mutations & live sim behavior
+	var mod_ids: Array[String] = StageModifiersScript.get_all_ids()
+	var tut_empty: bool = StageModifiersScript.pick_for_stage(0, 1001).is_empty() and StageModifiersScript.pick_for_stage(1, 2002).is_empty()
+	var pick_a: String = StageModifiersScript.pick_for_stage(5, 77777)
+	var pick_b: String = StageModifiersScript.pick_for_stage(5, 77777)
+
+	var g_gold := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(2, 0, 1, g_gold)
+	var gold_res: Dictionary = StageModifiersScript.apply_to_grid(g_gold, "gold_rush", 101)
+	var g_glass := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(2, 0, 1, g_glass)
+	var glass_res: Dictionary = StageModifiersScript.apply_to_grid(g_glass, "glass_cannon", 101)
+	var g_reinf := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(2, 0, 1, g_reinf)
+	var reinf_res: Dictionary = StageModifiersScript.apply_to_grid(g_reinf, "reinforced", 101)
+	var g_vol := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(2, 0, 1, g_vol)
+	var vol_res: Dictionary = StageModifiersScript.apply_to_grid(g_vol, "volatile", 101)
+	_assert(
+		mod_ids.size() == 8
+		and tut_empty
+		and not pick_a.is_empty()
+		and pick_a == pick_b
+		and int(gold_res.get("modified_cells", 0)) > 0
+		and int(glass_res.get("modified_cells", 0)) > 0
+		and int(reinf_res.get("modified_cells", 0)) > 0
+		and int(vol_res.get("modified_cells", 0)) > 0,
+		"M6 StageModifiers: All 8 registered, deterministic pick (%s), tutorial empty & grid mutations applied" % pick_a
+	)
+
+	# Live GameSim modifier mechanics: earthquake tremor, gravity_flux, ball_frenzy, overcharged
+	var sim_m := GameSim.new()
+	sim_m.load_incremental_stage(2, 0, 1, false)
+	sim_m.active_modifier_id = "gravity_flux"
+	var grav_m: float = sim_m.get_active_modifier_gravity_mult()
+	sim_m.active_modifier_id = "overcharged"
+	var ov_turret: float = sim_m.get_active_modifier_turret_rate_mult()
+	var ov_scrap: float = sim_m.get_active_modifier_scrap_mult()
+	sim_m.active_modifier_id = "ball_frenzy"
+	var bf_bonus: int = sim_m.get_active_modifier_bonus_balls()
+	sim_m.launch_serve()
+	var bf_active_balls: int = sim_m.active_ball_count
+	sim_m.active_modifier_id = "earthquake"
+	sim_m._earthquake_timer = 8.95
+	var saw_eq: bool = false
+	for _t: int in range(20):
+		sim_m.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim_m.step(DT):
+			if str(ev.get("type", "")) == "earthquake_tremor":
+				saw_eq = true
+	_assert(
+		grav_m < 0.70
+		and ov_turret > 1.50
+		and ov_scrap > 1.30
+		and bf_bonus == 2
+		and bf_active_balls >= 2
+		and saw_eq,
+		"M6 Live Modifiers: gravity_flux=%.2f, overcharged(turret=%.2fx, scrap=%.2fx), ball_frenzy(+%d -> %d balls), earthquake_tremor=%s"
+		% [grav_m, ov_turret, ov_scrap, bf_bonus, bf_active_balls, str(saw_eq)]
+	)

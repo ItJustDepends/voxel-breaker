@@ -12,6 +12,9 @@ const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
+const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
+const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 
 const STAGE_CLEAR_BONUS: int = 2500
 const CRUMBLE_VOXEL_BONUS: int = 15
@@ -20,6 +23,7 @@ const PARRY_HAZARD_BONUS: int = 350
 const METEOR_STREAK_REQUIRED: int = 3
 const ORB_CATCH_RADIUS_SQ: float = 1.65 * 1.65
 const CLEAR_AVALANCHE_DURATION: float = 1.80
+const EARTHQUAKE_INTERVAL: float = 9.0
 const _LEDGER_IDS: Array[String] = ["scrap", "shards", "essence", "permits", "relics"]
 
 var _auto_refine_timer: float = 0.0
@@ -54,6 +58,11 @@ func ingest_weapon_events(
 				sim.sweet_spot_streak = 0
 				sim.meteor_active = false
 			sim.hitstop_timer = maxf(sim.hitstop_timer, float(wev.get("hitstop", 0.0)))
+			if sim.active_modifier_id == "overcharged":
+				var hit_b: VoxelTypes.BallState = sim._get_ball_by_id(int(wev.get("ball_id", 0)))
+				if hit_b != null and hit_b.active:
+					hit_b.overcharged = true
+				wev["overcharged"] = true
 			sim._intercept.reset_tti_cue()
 			out_events.append(wev)
 		elif wtype == "golden_pinata_smashed":
@@ -744,6 +753,8 @@ func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
 			sim.economy.add_contract_bonus_scrap(contract_bonus_scrap)
 	var clear_res: Dictionary = sim.economy.record_stage_clear(sim.stage_number, sim.plot_tier)
 	var rec_res: Dictionary = sim.economy.record_stage_personal_best(sim.stage_index, sim.stage_elapsed_sec)
+	if sim.boss != null and sim.boss.is_active():
+		_settle_boss_defeat(sim, out_events)
 	evaluate_cosmetic_trail_unlocks(sim, out_events)
 
 	for b: VoxelTypes.BallState in sim.balls:
@@ -1115,3 +1126,273 @@ static func apply_offline_progress_with_report(sim: Variant, elapsed_sec: float)
 		econ.highest_stage_cleared = maxi(econ.highest_stage_cleared, sim.stage_number + cleared - 1)
 	sim.last_away_report = report.duplicate(true)
 	return report
+
+
+func setup_stage_boss_and_modifier(
+	sim: Variant,
+	s_idx: int,
+	p_tier: int,
+	m_tier: int
+) -> void:
+	sim._earthquake_timer = 0.0
+	if StageBuilderScript.is_boss_stage(s_idx) and not sim.is_daily_challenge_active():
+		var bid: String = StageBuilderScript.get_boss_id_for_stage(s_idx)
+		var boss_data: Dictionary = StageBuilderScript.build_boss_stage(sim.grid, bid, p_tier, s_idx, m_tier)
+		sim.stage_meta = boss_data["meta"] as VoxelTypes.StageMetadata
+		sim.boss.setup_boss({
+			"boss_id": str(boss_data.get("boss_id", bid)),
+			"meta": {"title": sim.stage_meta.name},
+			"components": boss_data.get("components", []),
+		})
+		sim.active_modifier_id = ""
+		var snap: Dictionary = sim.boss.get_ui_snapshot()
+		var b_center: Vector3 = sim.grid.origin + Vector3(
+			float(sim.grid.width) * 0.5,
+			float(sim.grid.height) * 0.45,
+			float(sim.grid.depth) * 0.45
+		) * sim.grid.voxel_size
+		sim._pending_events.append({
+			"type": "boss_intro",
+			"boss_id": str(snap.get("boss_id", bid)),
+			"boss_name": str(snap.get("boss_name", sim.stage_meta.name)),
+			"subtitle": str(snap.get("subtitle", "")),
+			"mechanic": str(snap.get("mechanic", "")),
+			"max_phases": int(snap.get("max_phases", 1)),
+			"components_total": int(snap.get("components_total", 0)),
+			"stage_number": sim.stage_number,
+			"pos": b_center,
+		})
+		return
+
+	sim.stage_meta = StageBuilderScript.build_incremental_stage(s_idx, p_tier, m_tier, sim.grid)
+	sim.boss.clear()
+	var stage_seed: int = sim.stage_meta.seed if sim.stage_meta != null else (1001 + s_idx * 7919)
+	sim.active_modifier_id = StageModifiersScript.pick_for_stage(s_idx, stage_seed, not sim.is_daily_challenge_active())
+	if not sim.active_modifier_id.is_empty():
+		var apply_res: Dictionary = StageModifiersScript.apply_to_grid(sim.grid, sim.active_modifier_id, stage_seed)
+		var mspec: Dictionary = StageModifiersScript.get_modifier(sim.active_modifier_id)
+		sim._pending_events.append({
+			"type": "stage_modifier_active",
+			"modifier_id": sim.active_modifier_id,
+			"name": str(mspec.get("name", sim.active_modifier_id)),
+			"desc": str(mspec.get("desc", "")),
+			"badge_color": mspec.get("badge_color", Color.WHITE),
+			"scrap_mult": float(mspec.get("scrap_mult", 1.0)),
+			"modified_cells": int(apply_res.get("modified_cells", 0)),
+		})
+
+
+func step_boss_and_modifiers(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	if sim.boss != null and sim.boss.is_active():
+		var b_evs: Array[Dictionary] = sim.boss.step(sim.grid, dt)
+		if not b_evs.is_empty():
+			var b_center: Vector3 = sim.grid.origin + Vector3(
+				float(sim.grid.width) * 0.5,
+				float(sim.grid.height) * 0.45,
+				float(sim.grid.depth) * 0.45
+			) * sim.grid.voxel_size
+			for bev: Dictionary in b_evs:
+				var bt: String = str(bev.get("type", ""))
+				if bt == "boss_component_broken" and not bev.has("pos"):
+					bev["pos"] = bev.get("world_pos", b_center)
+				elif bt == "boss_phase_shift" and not bev.has("pos"):
+					bev["pos"] = b_center
+				out_events.append(bev)
+	if sim.active_modifier_id == "earthquake":
+		sim._earthquake_timer += dt
+		if sim._earthquake_timer >= EARTHQUAKE_INTERVAL:
+			sim._earthquake_timer -= EARTHQUAKE_INTERVAL
+			_trigger_earthquake_tremor(sim, out_events)
+
+
+func _trigger_earthquake_tremor(sim: Variant, out_events: Array[Dictionary]) -> void:
+	var grid: VoxelGrid = sim.grid
+	var w: int = grid.width
+	var max_y: int = mini(grid.height - 1, 6)
+	var d: int = grid.depth
+	var damaged: int = 0
+	var broken: int = 0
+	var attempts: int = 0
+	while damaged < 10 and attempts < 140:
+		attempts += 1
+		var cx: int = sim._rng.randi_range(1, maxi(1, w - 2))
+		var cy: int = sim._rng.randi_range(1, maxi(1, max_y))
+		var cz: int = sim._rng.randi_range(1, maxi(1, d - 2))
+		var i: int = grid.idx(cx, cy, cz)
+		var mat_id: int = grid.materials[i]
+		if mat_id == 0:
+			continue
+		if (grid.flags[i] & (VoxelGrid.FLAG_TERRAIN | VoxelGrid.FLAG_ANCHOR | VoxelGrid.FLAG_SHIELDED)) != 0:
+			continue
+		var kind: int = VoxelPalettes.get_kind(mat_id)
+		if kind == VoxelTypes.BrickKind.INDESTRUCTIBLE or kind == VoxelTypes.BrickKind.CORE or kind == VoxelTypes.BrickKind.VAULT_GATE:
+			continue
+		var dres: Dictionary = grid.damage_cell(Vector3i(cx, cy, cz), 2, false)
+		damaged += 1
+		if bool(dres.get("broken", false)):
+			broken += 1
+			sim.stage_voxels_destroyed += 1
+			sim._award_voxel_scrap(base_voxel_scrap_for_event(dres), 1.0, "manual")
+	step_collapse(sim, 0.25, out_events, true)
+	var q_center: Vector3 = grid.origin + Vector3(float(w) * 0.5, 2.0, float(d) * 0.45) * grid.voxel_size
+	out_events.append({
+		"type": "earthquake_tremor",
+		"intensity": 1.0,
+		"damaged_cells": damaged,
+		"broken_cells": broken,
+		"pos": q_center,
+	})
+
+
+func _settle_boss_defeat(sim: Variant, out_events: Array[Dictionary]) -> void:
+	var bsnap: Dictionary = sim.boss.get_ui_snapshot()
+	var bid: String = str(bsnap.get("boss_id", ""))
+	if bid.is_empty():
+		return
+	var b_rec: Dictionary = sim.economy.record_boss_defeat(bid, sim.stage_elapsed_sec)
+	var b_info: Dictionary = BossStageBuilderScript.get_boss_info(bid)
+	out_events.append({
+		"type": "boss_defeated",
+		"boss_id": bid,
+		"boss_name": str(bsnap.get("boss_name", b_info.get("name", bid))),
+		"clear_sec": sim.stage_elapsed_sec,
+		"is_new_record": bool(b_rec.get("new_record", false)),
+		"first_defeat": bool(b_rec.get("first_defeat", false)),
+		"best_sec": float(b_rec.get("best_sec", sim.stage_elapsed_sec)),
+		"defeats": int(b_rec.get("defeats", 1)),
+		"unlock_desc": str(b_info.get("unlock_desc", "")),
+		"pos": sim.grid.last_blast_world,
+	})
+	sim.boss.clear()
+
+
+func spawn_frenzy_bonus_balls(sim: Variant, serve_pos: Vector3, launch_vel: Vector3) -> void:
+	var bonus: int = sim.get_active_modifier_bonus_balls()
+	if bonus <= 0:
+		return
+	var base_dir: Vector3 = launch_vel.normalized()
+	var spd: float = sim.weapon.base_speed
+	var spawned: int = 0
+	for i: int in range(1, sim.balls.size()):
+		if spawned >= bonus:
+			break
+		var b: VoxelTypes.BallState = sim.balls[i]
+		if b.active:
+			continue
+		spawned += 1
+		var sign_s: float = -1.0 if (spawned % 2) == 1 else 1.0
+		var ang_deg: float = (9.0 + float((spawned - 1) / 2) * 6.0) * sign_s
+		var fdir: Vector3 = base_dir.rotated(Vector3.UP, deg_to_rad(ang_deg)).normalized()
+		if fdir.z > -0.35:
+			fdir = Vector3(fdir.x, fdir.y, -0.55).normalized()
+		b.active = true
+		b.is_split_echo = false
+		b.recycle_timer = 0.0
+		b.last_hit_source = "player"
+		b.missed_by_player = false
+		b.pos = serve_pos + Vector3(sign_s * 0.45, 0.05, -0.15)
+		b.prev_pos = b.pos
+		b.speed = spd
+		b.vel = SweptPhysics.enforce_speed_and_min_vz(fdir * spd, spd)
+		b.radius = VoxelTypes.BALL_RADIUS
+		b.return_gravity = sim.tempo.return_gravity
+		b.overcharged = (sim.active_modifier_id == "overcharged")
+		b.evolution_id = sim.economy.get_active_evolution_id(b.element)
+	sim.active_ball_count = sim._count_active_balls()
+
+
+func step_ball_recycling(
+	sim: Variant,
+	dt: float,
+	core_positions: Array[Vector3],
+	out_events: Array[Dictionary]
+) -> void:
+	var max_owned: int = mini(VoxelTypes.MAX_SIM_BALLS, sim.economy.get_effective_max_balls() + sim.get_active_modifier_bonus_balls())
+	var active_owned: int = 0
+	for b: VoxelTypes.BallState in sim.balls:
+		if b.active and not b.is_split_echo:
+			active_owned += 1
+		elif not b.active and b.recycle_timer > 0.0:
+			b.recycle_timer = maxf(0.0, b.recycle_timer - dt)
+
+	if sim._extra_ball_launch_cd > 0.0:
+		sim._extra_ball_launch_cd = maxf(0.0, sim._extra_ball_launch_cd - dt)
+	if (
+		sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) <= 0
+		and active_owned > 0
+		and active_owned < max_owned
+		and sim._extra_ball_launch_cd <= 0.0
+	):
+		for b: VoxelTypes.BallState in sim.balls:
+			if not b.active and b.recycle_timer <= 0.0:
+				var sp: Vector3 = sim.player.get_serve_ball_pos() + Vector3(sim._rng.randf_range(-0.6, 0.6), 0.15, -0.3)
+				var tgt: Vector3 = core_positions[sim._rng.randi() % core_positions.size()] if not core_positions.is_empty() else Vector3(0.0, 4.0, sim._court_min().z + 8.0)
+				var dir: Vector3 = (tgt - sp).normalized()
+				if dir.z > -0.35:
+					dir = Vector3(dir.x, dir.y, -0.55).normalized()
+				b.active = true
+				b.is_split_echo = false
+				b.worker_shot = false
+				b.last_hit_source = "player"
+				b.missed_by_player = false
+				b.flyby_cooldown = 0.0
+				b.impact_tier = 0
+				b.overcharged = (sim.active_modifier_id == "overcharged")
+				b.evolution_id = sim.economy.get_active_evolution_id(b.element)
+				b.pos = sp
+				b.prev_pos = sp
+				b.speed = sim.weapon.base_speed
+				b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * b.speed, b.speed)
+				b.radius = VoxelTypes.BALL_RADIUS
+				b.return_gravity = sim.tempo.return_gravity
+				b.dmg_mult = maxf(1.0, sim.economy.cached_ball_dmg)
+				b.forecourt_bounces = 0
+				b.split_gen = 0
+				sim._extra_ball_launch_cd = maxf(0.04, 0.28 / maxf(1.0, sim.economy.get_recycle_speed_mult()))
+				out_events.append({
+					"type": "cannon_fire",
+					"slot": 0,
+					"pos": sp,
+					"dir": dir,
+					"ball_id": b.id,
+				})
+				break
+
+
+func launch_initial_cannon_volley(sim: Variant) -> void:
+	var cap: int = mini(VoxelTypes.MAX_SIM_BALLS, mini(sim.economy.get_effective_max_balls(), 4) + sim.get_active_modifier_bonus_balls())
+	var cores: Array[Vector3] = sim.grid.get_core_world_positions()
+	var cmin: Vector3 = sim._court_min()
+	var team_batters: int = (
+		sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER)
+		+ sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER)
+	)
+	var team_dmg_mult: float = 1.0 + 0.12 * float(team_batters)
+	var twin_mult: float = maxf(1.0, sim.economy.get_twin_cannons_mult())
+	for i: int in range(cap):
+		var b: VoxelTypes.BallState = sim.balls[i]
+		var sx: float = lerpf(-4.5, 4.5, 0.5 if cap == 1 else float(i) / float(cap - 1))
+		var lp := Vector3(sx, VoxelTypes.APRON_GROUND_Y + 1.5, 1.5)
+		var tgt: Vector3 = cores[i % cores.size()] if not cores.is_empty() else Vector3(sx * 0.5, 4.2, cmin.z + 8.0)
+		var dir: Vector3 = (tgt - lp).normalized()
+		if dir.z > -0.35:
+			dir = Vector3(dir.x, dir.y, -0.55).normalized()
+		b.active = true
+		b.is_split_echo = false
+		b.recycle_timer = 0.0
+		b.worker_shot = true
+		b.last_hit_source = "crew"
+		b.missed_by_player = false
+		b.flyby_cooldown = 0.0
+		b.impact_tier = 0
+		b.evolution_id = sim.economy.get_active_evolution_id(b.element)
+		b.pos = lp
+		b.prev_pos = lp
+		b.speed = sim.tempo.outbound_base_speed
+		b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * b.speed, b.speed)
+		b.radius = VoxelTypes.BALL_RADIUS
+		b.return_gravity = sim.tempo.return_gravity
+		b.dmg_mult = maxf(2.0, sim.economy.cached_ball_dmg * 2.0 * team_dmg_mult * twin_mult)
+		b.forecourt_bounces = 0
+		b.split_gen = 0
+	sim.active_ball_count = sim._count_active_balls()

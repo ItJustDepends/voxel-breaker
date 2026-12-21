@@ -115,6 +115,12 @@ static func build_all_streams() -> Dictionary:
 	streams[&"evo_poison_impact"] = _synth_evo_poison_impact()
 	streams[&"evo_std_impact"] = _synth_evo_std_impact()
 	streams[&"evo_unlock"] = _synth_evo_unlock()
+
+	# Milestone 6: Boss Megastructures & Dynamic Stage Modifiers
+	streams[&"boss_intro"] = _synth_boss_intro()
+	streams[&"boss_phase_shift"] = _synth_boss_phase_shift()
+	streams[&"boss_defeat"] = _synth_boss_defeat()
+	streams[&"earthquake_tremor"] = _synth_earthquake_tremor()
 	return streams
 
 
@@ -2941,4 +2947,178 @@ static func _synth_evo_unlock() -> AudioStreamWAV:
 			e4 *= d_n
 		var s: float = tanh(acc * 1.15)
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# --- MILESTONE 6 VOICES: BOSS MEGASTRUCTURES & EARTHQUAKE MODIFIER ---
+
+# Ominous monumental industrial brass horn + seismic tectonic bass swell
+static func _synth_boss_intro() -> AudioStreamWAV:
+	var n: int = int(0.88 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var p_b1: float = 0.0
+	var dp_b1: float = tau_inv * 65.41  # C2
+	var p_b2: float = 0.0
+	var dp_b2: float = tau_inv * 98.00  # G2
+	var p_horn: float = 0.0
+	var dp_horn: float = tau_inv * 130.81 # C3 brassy FM horn
+	var p_mod: float = 0.0
+	var dp_mod: float = tau_inv * 261.63
+	var p_anv: float = 0.0
+	var dp_anv: float = tau_inv * 420.0
+	var e_anv: float = 0.52
+	var d_anv: float = exp(-14.0 * inv_sr)
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var s_seed: int = 391103
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		var swell: float = minf(1.0, u * 5.5) * (1.0 - maxf(0.0, (u - 0.72) / 0.28))
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp1 += (w - lp1) * 0.055
+		lp2 += (lp1 - lp2) * 0.055
+		var horn: float = sin(p_horn + sin(p_mod) * (1.35 + 0.65 * swell)) * 0.54
+		var bass: float = (sin(p_b1) * 0.48 + sin(p_b2) * 0.34)
+		var s: float = tanh(((bass + horn + lp2 * 1.9) * swell + sin(p_anv) * e_anv) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_b1 += dp_b1
+		p_b2 += dp_b2
+		p_horn += dp_horn
+		p_mod += dp_mod
+		p_anv += dp_anv
+		e_anv *= d_anv
+	return _make_wav_from_pcm(bytes)
+
+
+# Heavy hydraulic lock-release clang + rising twin-detuned warning siren
+static func _synth_boss_phase_shift() -> AudioStreamWAV:
+	var n: int = int(0.54 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f_sir: float = 185.0
+	var df_sir: float = (450.0 - 185.0) * inv_n
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p_cl: float = 0.0
+	var dp_cl: float = tau_inv * 610.0
+	var p_sub: float = 0.0
+	var dp_sub: float = tau_inv * 110.0
+	var e_cl: float = 0.68
+	var d_cl: float = exp(-28.0 * inv_sr)
+	var e_sub: float = 0.72
+	var d_sub: float = exp(-12.0 * inv_sr)
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		f_sir += df_sir
+		p1 += tau_inv * f_sir
+		p2 += tau_inv * (f_sir * 1.018)
+		p_cl += dp_cl
+		p_sub += dp_sub
+		var env_sir: float = sin(PI * pow(u, 0.75)) * 0.56
+		var siren: float = (sin(p1) + sin(p2) * 0.75 + sin(p1 * 2.0) * 0.25) * env_sir
+		var s: float = tanh((siren + sin(p_cl) * e_cl + sin(p_sub) * e_sub) * 1.18)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_cl *= d_cl
+		e_sub *= d_sub
+	return _make_wav_from_pcm(bytes)
+
+
+# Massive fortress-collapse sub-boom + majestic heroic brass/bell victory fanfare
+static func _synth_boss_defeat() -> AudioStreamWAV:
+	var n: int = int(0.96 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var drop_n: int = int(0.42 * SAMPLE_RATE)
+	var f_sub: float = 116.0
+	var df_sub: float = (24.0 - 116.0) / float(maxi(1, drop_n))
+	var p_sub: float = 0.0
+	var e_sub: float = 0.88
+	var d_sub: float = exp(-4.8 * inv_sr)
+	var d_ch: float = exp(-3.8 * inv_sr)
+	var s1: int = int(0.08 * SAMPLE_RATE)
+	var s2: int = int(0.16 * SAMPLE_RATE)
+	var s3: int = int(0.24 * SAMPLE_RATE)
+	var s4: int = int(0.32 * SAMPLE_RATE)
+	var dp0: float = tau_inv * 261.63  # C4
+	var dp1: float = tau_inv * 392.00  # G4
+	var dp2: float = tau_inv * 523.25  # C5
+	var dp3: float = tau_inv * 659.25  # E5
+	var dp4: float = tau_inv * 1046.50 # C6
+	var p0: float = 0.0
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var p4: float = 0.0
+	var e0: float = 0.30
+	var e1: float = 0.30
+	var e2: float = 0.32
+	var e3: float = 0.32
+	var e4: float = 0.36
+	for i: int in range(n):
+		if i < drop_n:
+			f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		var acc: float = sin(p_sub) * e_sub
+		e_sub *= d_sub
+		acc += (sin(p0) + 0.25 * sin(p0 * 2.0)) * e0
+		p0 += dp0
+		e0 *= d_ch
+		if i >= s1:
+			acc += (sin(p1) + 0.25 * sin(p1 * 2.0)) * e1
+			p1 += dp1
+			e1 *= d_ch
+		if i >= s2:
+			acc += (sin(p2) + 0.25 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_ch
+		if i >= s3:
+			acc += (sin(p3) + 0.25 * sin(p3 * 2.0)) * e3
+			p3 += dp3
+			e3 *= d_ch
+		if i >= s4:
+			acc += (sin(p4) + 0.22 * sin(p4 * 2.0)) * e4
+			p4 += dp4
+			e4 *= d_ch
+		var s: float = tanh(acc * 1.16)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# Deep tectonic seismic pulse for Earthquake dynamic stage modifier
+static func _synth_earthquake_tremor() -> AudioStreamWAV:
+	var n: int = int(0.68 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var p_sub: float = 0.0
+	var dp_sub: float = tau_inv * 46.0
+	var p_lfo: float = 0.0
+	var dp_lfo: float = tau_inv * 8.5
+	var lp1: float = 0.0
+	var lp2: float = 0.0
+	var s_seed: int = 402239
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		var env: float = sin(PI * pow(u, 0.72))
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp1 += (w - lp1) * 0.062
+		lp2 += (lp1 - lp2) * 0.062
+		var pulse: float = 0.72 + 0.28 * sin(p_lfo)
+		var s: float = tanh((lp2 * 3.0 * pulse + sin(p_sub) * 0.42) * env * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_sub += dp_sub
+		p_lfo += dp_lfo
 	return _make_wav_from_pcm(bytes)

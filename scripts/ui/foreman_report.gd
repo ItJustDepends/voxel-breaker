@@ -9,6 +9,7 @@ extends CanvasLayer
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const BossStageBuilderScript := preload("res://scripts/levels/boss_stage_builder.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
 
@@ -49,6 +50,7 @@ var _asc_eta_lbl: Label
 var _asc_rem_lbl: Label
 var _asc_bar_fill: ColorRect
 var _stage_rows: Array[Dictionary] = []
+var _boss_rows: Array[Dictionary] = []
 var _empty_rec_lbl: Label
 
 
@@ -174,6 +176,31 @@ func refresh(econ: EconomyStateScript) -> void:
 			(row["time"] as Label).text = "%s  (%dx)" % [_fmt_sec(best_s), clears]
 		else:
 			box.visible = false
+
+
+	_refresh_boss_records(econ)
+
+
+func _refresh_boss_records(econ: EconomyStateScript) -> void:
+	for row: Dictionary in _boss_rows:
+		var bid: String = str(row["id"])
+		var info: Dictionary = BossStageBuilderScript.get_boss_info(bid)
+		var defeated: bool = econ.is_boss_defeated(bid)
+		var rec: Dictionary = econ.boss_records.get(bid, {}) as Dictionary
+		var status_l: Label = row["status"]
+		var bonus_l: Label = row["bonus"]
+		if defeated:
+			var best_s: float = float(rec.get("best_sec", 0.0))
+			var cnt: int = maxi(1, int(rec.get("defeats", 1)))
+			status_l.text = "%s (%dx)" % [_fmt_sec(best_s), cnt] if best_s > 0.0 else "Defeated (%dx)" % cnt
+			status_l.add_theme_color_override("font_color", COL_GREEN)
+			bonus_l.text = "★ %s" % str(info.get("unlock_desc", ""))
+			bonus_l.add_theme_color_override("font_color", COL_GOLD)
+		else:
+			status_l.text = "Stage %d · Locked" % int(info.get("stage_milestone", 10))
+			status_l.add_theme_color_override("font_color", Club.MUTED)
+			bonus_l.text = str(info.get("unlock_desc", ""))
+			bonus_l.add_theme_color_override("font_color", Color(0.50, 0.58, 0.70, 0.85))
 
 
 func _build_ui() -> void:
@@ -307,7 +334,12 @@ func _build_ui() -> void:
 	_asc_bar_fill.color = COL_GOLD
 	asc_bg.add_child(_asc_bar_fill)
 
-	# Section 4: Stage Personal Records
+	_build_stage_records_section(v)
+	_build_boss_records_section(v)
+	_refresh_away_section()
+
+
+func _build_stage_records_section(v: VBoxContainer) -> void:
 	var rec_panel := PanelContainer.new()
 	rec_panel.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 9, 1))
 	v.add_child(rec_panel)
@@ -337,7 +369,31 @@ func _build_ui() -> void:
 		_stage_rows.append({"box": hb, "stage": sl, "time": tl})
 
 
-	_refresh_away_section()
+func _build_boss_records_section(v: VBoxContainer) -> void:
+	var b_panel := PanelContainer.new()
+	b_panel.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 8, 1))
+	v.add_child(b_panel)
+	var bv := VBoxContainer.new()
+	bv.add_theme_constant_override("separation", 3)
+	b_panel.add_child(bv)
+	bv.add_child(Club.label("BOSS RECORDS & PERMANENT UNLOCKS", 12, Club.GOLD))
+	_boss_rows.clear()
+	for bid: String in BossStageBuilderScript.BOSS_ORDER:
+		var info: Dictionary = BossStageBuilderScript.get_boss_info(bid)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		bv.add_child(row)
+		var name_l := Club.label(str(info.get("name", bid)), 11, Club.PAPER)
+		name_l.custom_minimum_size = Vector2(162, 0)
+		row.add_child(name_l)
+		var status_l := Club.label("Locked", 11, Club.MUTED)
+		status_l.custom_minimum_size = Vector2(118, 0)
+		row.add_child(status_l)
+		var bonus_l := Club.label(str(info.get("unlock_desc", "")), 11, Club.MUTED)
+		bonus_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bonus_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(bonus_l)
+		_boss_rows.append({"id": bid, "status": status_l, "bonus": bonus_l})
 
 
 func _refresh_away_section() -> void:

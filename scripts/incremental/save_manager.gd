@@ -64,6 +64,13 @@ const EVOLUTION_ID_ELEMENTS: Dictionary = {
 	"poison_plague": 4,
 	"poison_biohazard": 4,
 }
+const VALID_BOSS_IDS: PackedStringArray = [
+	"iron_cathedral",
+	"walking_foundry",
+	"frozen_leviathan",
+	"clockwork_colossus",
+	"worldbreaker",
+]
 
 static var _save_path_override: String = ""
 
@@ -167,6 +174,10 @@ static func _build_raw_payload_from_sim(
 		raw_payload["evolutions_unlocked"] = econ_dict["evolutions_unlocked"]
 	if econ_dict.has("active_evolutions"):
 		raw_payload["active_evolutions"] = econ_dict["active_evolutions"]
+	if econ_dict.has("bosses_defeated"):
+		raw_payload["bosses_defeated"] = econ_dict["bosses_defeated"]
+	if econ_dict.has("boss_records"):
+		raw_payload["boss_records"] = econ_dict["boss_records"]
 
 	if not settings_override.is_empty():
 		raw_payload["settings"] = settings_override
@@ -1007,6 +1018,13 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		raw_econ.get("active_evolutions", src.get("active_evolutions", {})),
 		clean_evolutions_unlocked
 	)
+	# Sanitize Milestone 6 boss megastructures (100% backward-compatible with pre-M6 saves)
+	var clean_bosses_defeated: Array[String] = _sanitize_bosses_defeated(
+		raw_econ.get("bosses_defeated", src.get("bosses_defeated", []))
+	)
+	var clean_boss_records: Dictionary = _sanitize_boss_records(
+		raw_econ.get("boss_records", src.get("boss_records", {}))
+	)
 
 	var clean_econ: Dictionary = {
 		"version": 3,
@@ -1038,6 +1056,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"unlocked_trails": clean_unlocked_trails,
 		"evolutions_unlocked": clean_evolutions_unlocked,
 		"active_evolutions": clean_active_evolutions,
+		"bosses_defeated": clean_bosses_defeated,
+		"boss_records": clean_boss_records,
 		"levels": clean_levels,
 	}
 
@@ -1060,6 +1080,8 @@ static func _validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
 		"unlocked_trails": clean_unlocked_trails.duplicate(),
 		"evolutions_unlocked": clean_evolutions_unlocked.duplicate(),
 		"active_evolutions": clean_active_evolutions.duplicate(true),
+		"bosses_defeated": clean_bosses_defeated.duplicate(),
+		"boss_records": clean_boss_records.duplicate(true),
 		"settings": clean_m4_settings,
 		"economy": clean_econ,
 	}
@@ -1199,6 +1221,52 @@ static func _sanitize_active_evolutions(val: Variant, unlocked: Array[String]) -
 		if not unlocked_set.has(eid):
 			continue
 		out[str(elem_id)] = eid
+	return out
+
+
+static func _sanitize_bosses_defeated(val: Variant) -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	if val is Array:
+		for item: Variant in (val as Array):
+			if item == null:
+				continue
+			var bid: String = str(item).strip_edges().to_lower()
+			if VALID_BOSS_IDS.has(bid) and not seen.has(bid):
+				seen[bid] = true
+				out.append(bid)
+	elif val is Dictionary:
+		for k: Variant in (val as Dictionary).keys():
+			if not bool((val as Dictionary)[k]):
+				continue
+			var bid: String = str(k).strip_edges().to_lower()
+			if VALID_BOSS_IDS.has(bid) and not seen.has(bid):
+				seen[bid] = true
+				out.append(bid)
+	return out
+
+
+static func _sanitize_boss_records(val: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if not (val is Dictionary):
+		return out
+	for k: Variant in (val as Dictionary).keys():
+		if k == null:
+			continue
+		var bid: String = str(k).strip_edges().to_lower()
+		if not VALID_BOSS_IDS.has(bid):
+			continue
+		var entry_v: Variant = (val as Dictionary)[k]
+		if not (entry_v is Dictionary):
+			continue
+		var ed: Dictionary = entry_v as Dictionary
+		var best_s: float = _sanitize_non_neg_float(ed.get("best_sec", 0.0), 0.0, MAX_CLEAR_SEC)
+		var defs: int = _sanitize_int(ed.get("defeats", 0), 0, 1000000000, 0)
+		if best_s > 0.0 or defs > 0:
+			out[bid] = {
+				"best_sec": best_s,
+				"defeats": defs,
+			}
 	return out
 
 

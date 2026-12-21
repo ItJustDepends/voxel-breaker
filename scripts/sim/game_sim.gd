@@ -17,6 +17,8 @@ const DailyChallengeStateScript := preload("res://scripts/sim/daily_challenge_st
 const ReplayRecorderScript := preload("res://scripts/sim/replay_recorder.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
+const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
+const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -46,6 +48,8 @@ var workers: WorkerSimScript
 var contracts: ContractStateScript
 var daily: DailyChallengeStateScript
 var replay: ReplayRecorderScript
+var boss: BossControllerScript
+var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
 
@@ -148,6 +152,7 @@ var _serve_bob_time: float = 0.0
 var _pending_events: Array[Dictionary] = []
 var _clear_avalanche_timer: float = 0.0
 var _extra_ball_launch_cd: float = 0.0
+var _earthquake_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -164,6 +169,7 @@ func _init() -> void:
 	contracts = ContractStateScript.new()
 	daily = DailyChallengeStateScript.new()
 	replay = ReplayRecorderScript.new()
+	boss = BossControllerScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -242,7 +248,7 @@ func load_incremental_stage(
 	_clear_avalanche_timer = 0.0
 
 	_apply_plot_tier_to_grid(plot_tier)
-	stage_meta = StageBuilderScript.build_incremental_stage(s_idx, plot_tier, material_tier, grid)
+	_ingestor.setup_stage_boss_and_modifier(self, s_idx, plot_tier, material_tier)
 	stage_name = stage_meta.name
 	_reset_stage_counters()
 
@@ -306,7 +312,7 @@ func set_tempo_preset(preset: int) -> void:
 	for b: VoxelTypes.BallState in balls:
 		b.return_gravity = tempo.return_gravity
 		if b.active and b.vel.z > 0.5:
-			SweptPhysics.calibrate_return_velocity(b, player.state.pos, tempo, 1.0, grid)
+			SweptPhysics.calibrate_return_velocity(b, player.state.pos, tempo, 1.0, grid, get_active_modifier_gravity_mult())
 
 
 func _apply_tempo_to_subsystems() -> void:
@@ -561,8 +567,10 @@ func launch_serve() -> void:
 		if player.state.bat_elem_swings <= 0:
 			player.state.bat_element = VoxelTypes.Element.NONE
 	primary.evolution_id = economy.get_active_evolution_id(primary.element)
+	primary.overcharged = (active_modifier_id == "overcharged")
 
 	active_ball_count = 1
+	_ingestor.spawn_frenzy_bonus_balls(self, serve_pos, launch_vel)
 	_intercept.clear_projection(self)
 	phase = VoxelTypes.GamePhase.PLAYING
 	weapon_solver.trigger_serve_swing()
@@ -619,11 +627,13 @@ func step(dt: float) -> Array[Dictionary]:
 
 	_echo_clones_sys.step(self, dt, core_positions, events)
 	_check_player_ball_misses(events)
-	_step_ball_recycling(dt, core_positions, events)
+	_ingestor.step_ball_recycling(self, dt, core_positions, events)
 	_ingestor.ingest_worker_events(self, workers.step(self, dt), events)
 
 	var phys_events: Array[Dictionary] = SweptPhysics.step_balls(
-		balls, grid, dt, player.state.pos, tempo, workers.split_gates, _get_superconduct_grid_mult(), _get_effective_crater_mult()
+		balls, grid, dt, player.state.pos, tempo, workers.split_gates,
+		_get_superconduct_grid_mult(), _get_effective_crater_mult(),
+		get_active_modifier_gravity_mult(), boss
 	)
 	_ingestor.ingest_physics_events(self, phys_events, events)
 
@@ -723,103 +733,45 @@ func _step_world_destruction_and_hazards(dt: float, events: Array[Dictionary]) -
 
 	_ingestor.step_orbs(self, dt, events)
 	if phase == VoxelTypes.GamePhase.PLAYING:
+		_ingestor.step_boss_and_modifiers(self, dt, events)
 		_turret_sys.step(self, dt, events)
 		_turret_sys.step_lightning_flyby_hazards(self, events)
 
 
-func _step_ball_recycling(
-	dt: float,
-	core_positions: Array[Vector3],
-	out_events: Array[Dictionary]
-) -> void:
-	var max_owned: int = economy.get_effective_max_balls()
-	var active_owned: int = 0
-	for b: VoxelTypes.BallState in balls:
-		if b.active and not b.is_split_echo:
-			active_owned += 1
-		elif not b.active and b.recycle_timer > 0.0:
-			b.recycle_timer = maxf(0.0, b.recycle_timer - dt)
-
-	if _extra_ball_launch_cd > 0.0:
-		_extra_ball_launch_cd = maxf(0.0, _extra_ball_launch_cd - dt)
-	if (
-		economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) <= 0
-		and active_owned > 0
-		and active_owned < max_owned
-		and _extra_ball_launch_cd <= 0.0
-	):
-		for b: VoxelTypes.BallState in balls:
-			if not b.active and b.recycle_timer <= 0.0:
-				var sp: Vector3 = player.get_serve_ball_pos() + Vector3(_rng.randf_range(-0.6, 0.6), 0.15, -0.3)
-				var tgt: Vector3 = core_positions[_rng.randi() % core_positions.size()] if not core_positions.is_empty() else Vector3(0.0, 4.0, _court_min().z + 8.0)
-				var dir: Vector3 = (tgt - sp).normalized()
-				if dir.z > -0.35:
-					dir = Vector3(dir.x, dir.y, -0.55).normalized()
-				b.active = true
-				b.is_split_echo = false
-				b.worker_shot = false
-				b.last_hit_source = "player"
-				b.missed_by_player = false
-				b.flyby_cooldown = 0.0
-				b.impact_tier = 0
-				b.evolution_id = economy.get_active_evolution_id(b.element)
-				b.pos = sp
-				b.prev_pos = sp
-				b.speed = weapon.base_speed
-				b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * b.speed, b.speed)
-				b.radius = VoxelTypes.BALL_RADIUS
-				b.return_gravity = tempo.return_gravity
-				b.dmg_mult = maxf(1.0, economy.cached_ball_dmg)
-				b.forecourt_bounces = 0
-				b.split_gen = 0
-				_extra_ball_launch_cd = maxf(0.04, 0.28 / maxf(1.0, economy.get_recycle_speed_mult()))
-				out_events.append({
-					"type": "cannon_fire",
-					"slot": 0,
-					"pos": sp,
-					"dir": dir,
-					"ball_id": b.id,
-				})
-				break
-
-
 func _launch_initial_cannon_volley() -> void:
-	var cap: int = mini(economy.get_effective_max_balls(), 4)
-	var cores: Array[Vector3] = grid.get_core_world_positions()
-	var cmin: Vector3 = _court_min()
-	var team_batters: int = (
-		economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER)
-		+ economy.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER)
-	)
-	var team_dmg_mult: float = 1.0 + 0.12 * float(team_batters)
-	var twin_mult: float = maxf(1.0, economy.get_twin_cannons_mult())
-	for i: int in range(cap):
-		var b: VoxelTypes.BallState = balls[i]
-		var sx: float = lerpf(-4.5, 4.5, 0.5 if cap == 1 else float(i) / float(cap - 1))
-		var lp := Vector3(sx, VoxelTypes.APRON_GROUND_Y + 1.5, 1.5)
-		var tgt: Vector3 = cores[i % cores.size()] if not cores.is_empty() else Vector3(sx * 0.5, 4.2, cmin.z + 8.0)
-		var dir: Vector3 = (tgt - lp).normalized()
-		if dir.z > -0.35:
-			dir = Vector3(dir.x, dir.y, -0.55).normalized()
-		b.active = true
-		b.is_split_echo = false
-		b.recycle_timer = 0.0
-		b.worker_shot = true
-		b.last_hit_source = "crew"
-		b.missed_by_player = false
-		b.flyby_cooldown = 0.0
-		b.impact_tier = 0
-		b.evolution_id = economy.get_active_evolution_id(b.element)
-		b.pos = lp
-		b.prev_pos = lp
-		b.speed = tempo.outbound_base_speed
-		b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * b.speed, b.speed)
-		b.radius = VoxelTypes.BALL_RADIUS
-		b.return_gravity = tempo.return_gravity
-		b.dmg_mult = maxf(2.0, economy.cached_ball_dmg * 2.0 * team_dmg_mult * twin_mult)
-		b.forecourt_bounces = 0
-		b.split_gen = 0
-	active_ball_count = _count_active_balls()
+	_ingestor.launch_initial_cannon_volley(self)
+
+
+func get_boss_snapshot() -> Dictionary:
+	return boss.get_ui_snapshot() if boss != null else {}
+
+
+func get_active_modifier() -> Dictionary:
+	return StageModifiersScript.get_modifier(active_modifier_id) if not active_modifier_id.is_empty() else {}
+
+
+func get_active_modifier_scrap_mult() -> float:
+	if active_modifier_id.is_empty():
+		return 1.0
+	return maxf(0.1, float(StageModifiersScript.get_modifier(active_modifier_id).get("scrap_mult", 1.0)))
+
+
+func get_active_modifier_gravity_mult() -> float:
+	if active_modifier_id.is_empty():
+		return 1.0
+	return clampf(float(StageModifiersScript.get_modifier(active_modifier_id).get("gravity_mult", 1.0)), 0.25, 2.5)
+
+
+func get_active_modifier_turret_rate_mult() -> float:
+	if active_modifier_id.is_empty():
+		return 1.0
+	return maxf(0.25, float(StageModifiersScript.get_modifier(active_modifier_id).get("turret_rate_mult", 1.0)))
+
+
+func get_active_modifier_bonus_balls() -> int:
+	if active_modifier_id.is_empty():
+		return 0
+	return maxi(0, int(StageModifiersScript.get_modifier(active_modifier_id).get("bonus_balls", 0)))
 
 
 func get_ball_recycle_delay() -> float:
@@ -861,6 +813,9 @@ func apply_offline_progress_with_report(elapsed_sec: float) -> Dictionary:
 
 
 func start_daily_challenge(utc_date_str: String = "") -> Dictionary:
+	boss.clear()
+	active_modifier_id = ""
+	_earthquake_timer = 0.0
 	return daily.start(self, utc_date_str)
 
 
@@ -1053,7 +1008,7 @@ func _award_voxel_scrap(base_points: float, source_mult: float, source_tag: Stri
 	if economy == null or base_points <= 0.0:
 		return 0.0
 	var tier_scale: float = pow(1.38, float(maxi(0, material_tier - 1)))
-	return economy.add_scrap(base_points * tier_scale, source_mult, source_tag)
+	return economy.add_scrap(base_points * tier_scale * get_active_modifier_scrap_mult(), source_mult, source_tag)
 
 
 func _get_effective_crater_mult() -> float:
@@ -1063,7 +1018,8 @@ func _get_effective_crater_mult() -> float:
 
 
 func _get_superconduct_grid_mult() -> float:
-	return economy.get_superconduct_grid_mult() if economy != null else 1.0
+	var base_m: float = economy.get_superconduct_grid_mult() if economy != null else 1.0
+	return maxf(base_m, 1.25) if active_modifier_id == "overcharged" else base_m
 
 
 func _break_player_combo(out_events: Array[Dictionary]) -> void:

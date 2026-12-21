@@ -252,10 +252,10 @@ func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cor
 		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [spct, BigNum.fmt(float(rem_destr))]
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
 	if _contract_card != null:
-		var c_obj: Variant = sim.get("contracts") if "contracts" in sim else null
-		_contract_card.update_from_snapshot(c_obj.call("get_ui_snapshot") if (c_obj != null and c_obj.has_method("get_ui_snapshot")) else {}, is_live, _shop_open_state)
+		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
+		_overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), is_live, _photo_mode or _focus_blocked or _shop_open_state)
 
 func _sync_frenzy_and_right(sim: GameSim, econ: Variant, active_elem: int, active_charges: int) -> void:
 	var has_f: bool = false; var f_txt: String = ""; var f_frac: float = 0.0

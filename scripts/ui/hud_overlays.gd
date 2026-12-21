@@ -109,6 +109,19 @@ var _daily_wrap: CenterContainer
 var _daily_lbl: Label
 var _photo_wrap: CenterContainer
 var _photo_lbl: Label
+var _boss_wrap: CenterContainer
+var _boss_name_lbl: Label
+var _boss_phase_lbl: Label
+var _boss_comp_lbl: Label
+var _boss_bar_fill: ColorRect
+var _boss_mech_lbl: Label
+var _boss_weak_lbl: Label
+var _boss_weak_open: bool = false
+var _boss_last_sig: String = ""
+var _mod_wrap: CenterContainer
+var _mod_dot: ColorRect
+var _mod_lbl: Label
+var _mod_last_id: String = ""
 
 var _stage_clear_overlay: ColorRect
 var _clear_subtitle: Label
@@ -151,6 +164,7 @@ func _ready() -> void:
 	_sb_steam_offline = _make_style(COL_MUTED, Color.TRANSPARENT, 6, 0, 0, 0)
 	_build_banners_and_cues()
 	_build_daily_and_photo_bars()
+	_build_boss_and_modifier_bars()
 	_build_title_overlay()
 	_build_stage_clear_overlay()
 	_build_end_overlay()
@@ -160,6 +174,10 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_pulse_time += delta
+
+	if _boss_weak_open and _boss_weak_lbl != null and _boss_weak_lbl.visible:
+		var wp: float = 0.70 + 0.30 * sin(_pulse_time * 9.0)
+		_boss_weak_lbl.modulate = Color(1.0, wp, 0.25, 1.0)
 
 	if _banner_timer > 0.0:
 		_banner_timer = maxf(0.0, _banner_timer - delta)
@@ -329,6 +347,46 @@ func set_photo_mode(active: bool, status_text: String = "") -> void:
 	_photo_wrap.visible = active
 	if active:
 		_photo_lbl.text = status_text if not status_text.is_empty() else "PHOTO MODE  ·  WASD/QE Fly · Shift Fast · F12/Space Save PNG · P/Esc Exit"
+
+
+func sync_boss_and_modifier(boss_snap: Dictionary, mod_spec: Dictionary, is_live_play: bool, suppressed: bool) -> void:
+	if _boss_wrap == null or _mod_wrap == null:
+		return
+	var b_active: bool = is_live_play and not suppressed and bool(boss_snap.get("active", false))
+	if _boss_wrap.visible != b_active:
+		_boss_wrap.visible = b_active
+	if b_active:
+		var b_name: String = str(boss_snap.get("boss_name", "BOSS"))
+		var ph: int = int(boss_snap.get("phase", 1))
+		var mph: int = maxi(1, int(boss_snap.get("max_phases", 1)))
+		var pct: float = clampf(float(boss_snap.get("integrity_pct", 100.0)), 0.0, 100.0)
+		var ci: int = int(boss_snap.get("components_intact", 0))
+		var ct: int = int(boss_snap.get("components_total", 0))
+		var w_open: bool = bool(boss_snap.get("weak_point_open", false))
+		var sig: String = "%s|%d|%d|%d|%d|%d|%d" % [b_name, ph, mph, int(round(pct)), ci, ct, 1 if w_open else 0]
+		if sig != _boss_last_sig:
+			_boss_last_sig = sig
+			_boss_name_lbl.text = "BOSS  ·  %s" % b_name.to_upper()
+			_boss_phase_lbl.text = "PHASE %d/%d  ·  %d%%" % [ph, mph, int(round(pct))]
+			_boss_comp_lbl.text = "SUPPORTS %d/%d" % [ci, ct] if ct > 0 else ""
+			_boss_bar_fill.size.x = 440.0 * (pct * 0.01)
+			_boss_bar_fill.color = COL_GOLD if w_open else COL_RED.lerp(Color(1.0, 0.56, 0.14), clampf(pct * 0.01, 0.0, 1.0))
+			_boss_mech_lbl.text = str(boss_snap.get("mechanic", ""))
+			_boss_weak_open = w_open
+			_boss_weak_lbl.visible = w_open
+	else:
+		_boss_weak_open = false
+
+	var mod_id: String = str(mod_spec.get("id", "")) if (not b_active and is_live_play and not suppressed) else ""
+	var m_vis: bool = not mod_id.is_empty()
+	if _mod_wrap.visible != m_vis:
+		_mod_wrap.visible = m_vis
+	if m_vis and mod_id != _mod_last_id:
+		_mod_last_id = mod_id
+		var m_col: Color = mod_spec.get("badge_color", COL_GOLD) as Color
+		_mod_dot.color = m_col
+		_mod_lbl.text = "MODIFIER: %s  ·  %s" % [str(mod_spec.get("name", mod_id)).to_upper(), str(mod_spec.get("desc", ""))]
+		_mod_lbl.add_theme_color_override("font_color", m_col)
 
 
 func show_stage_summary(ev: Dictionary) -> void:
@@ -636,6 +694,66 @@ func _build_daily_and_photo_bars() -> void:
 	ph.add_child(pexit_btn)
 
 
+func _build_boss_and_modifier_bars() -> void:
+	# Milestone 6: Top-center Boss Health & Phase Bar (clear of Top Bar, Crosshair, ContractCard, ShopDrawer)
+	_boss_wrap = _make_center_band(0.11, 0.23)
+	_boss_wrap.visible = false
+	var bp := PanelContainer.new()
+	bp.custom_minimum_size = Vector2(476, 0)
+	bp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bp.add_theme_stylebox_override("panel", _make_style(Color(0.12, 0.03, 0.05, 0.94), COL_RED, 10, 2, 16, 8, 6))
+	_boss_wrap.add_child(bp)
+	var bv := VBoxContainer.new()
+	bv.add_theme_constant_override("separation", 4)
+	bp.add_child(bv)
+	var b_top := HBoxContainer.new()
+	b_top.add_theme_constant_override("separation", 8)
+	bv.add_child(b_top)
+	_boss_name_lbl = _make_label("BOSS · THE IRON CATHEDRAL", 14, COL_GOLD)
+	_boss_name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_top.add_child(_boss_name_lbl)
+	_boss_comp_lbl = _make_label("SUPPORTS 4/4", 11, COL_CYAN)
+	b_top.add_child(_boss_comp_lbl)
+	_boss_phase_lbl = _make_label("PHASE 1/1 · 100%", 12, COL_TEXT)
+	b_top.add_child(_boss_phase_lbl)
+	var bar_bg := ColorRect.new()
+	bar_bg.custom_minimum_size = Vector2(440, 10)
+	bar_bg.color = Color(0.06, 0.03, 0.05, 0.94)
+	bv.add_child(bar_bg)
+	_boss_bar_fill = ColorRect.new()
+	_boss_bar_fill.size = Vector2(440, 10)
+	_boss_bar_fill.color = COL_RED
+	bar_bg.add_child(_boss_bar_fill)
+	var b_bot := HBoxContainer.new()
+	b_bot.add_theme_constant_override("separation", 8)
+	bv.add_child(b_bot)
+	_boss_mech_lbl = _make_label("", 11, COL_MUTED)
+	_boss_mech_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_boss_mech_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b_bot.add_child(_boss_mech_lbl)
+	_boss_weak_lbl = _make_label("★ WEAK POINT OPEN!", 12, COL_GOLD)
+	_boss_weak_lbl.visible = false
+	b_bot.add_child(_boss_weak_lbl)
+
+	# Milestone 6: Compact Dynamic Stage Modifier Badge
+	_mod_wrap = _make_center_band(0.11, 0.16)
+	_mod_wrap.visible = false
+	var mp := PanelContainer.new()
+	mp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mp.add_theme_stylebox_override("panel", _make_style(Color(0.04, 0.06, 0.12, 0.90), COL_BORDER, 10, 1, 12, 4, 4))
+	_mod_wrap.add_child(mp)
+	var mh := HBoxContainer.new()
+	mh.add_theme_constant_override("separation", 7)
+	mp.add_child(mh)
+	_mod_dot = ColorRect.new()
+	_mod_dot.custom_minimum_size = Vector2(10, 10)
+	_mod_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_mod_dot.color = COL_GOLD
+	mh.add_child(_mod_dot)
+	_mod_lbl = _make_label("MODIFIER", 11, COL_GOLD)
+	mh.add_child(_mod_lbl)
+
+
 func _build_title_overlay() -> void:
 	_title_overlay = ColorRect.new()
 	_title_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -841,6 +959,22 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 	## Returns non-transparent hit-confirm Color if crosshair X should flash.
 	var ev_type: String = str(ev.get("type", ""))
 	match ev_type:
+		"boss_intro":
+			trigger_callout("BOSS: %s!" % str(ev.get("boss_name", "MEGASTRUCTURE")).to_upper(), COL_GOLD, 7, 2.8)
+			return COL_GOLD
+		"boss_component_broken":
+			trigger_callout("%s DESTROYED!" % str(ev.get("component_name", "SUPPORT")).to_upper(), Color(1.0, 0.52, 0.16), 6, 1.8)
+			return Color(1.0, 0.52, 0.16)
+		"boss_phase_shift":
+			trigger_callout("BOSS PHASE %d!" % int(ev.get("phase", 2)), COL_RED, 7, 2.2)
+			return COL_RED
+		"boss_defeated":
+			var b_unlock: String = str(ev.get("unlock_desc", ""))
+			var b_msg: String = "BOSS DEFEATED! %s" % b_unlock if not b_unlock.is_empty() else "BOSS DEFEATED!"
+			trigger_callout(b_msg, COL_GOLD, 8, 3.2)
+			return COL_GOLD
+		"earthquake_tremor":
+			trigger_callout("SEISMIC TREMOR!", Color(0.96, 0.56, 0.20), 4, 1.1)
 		"daily_challenge_complete":
 			var d_score: int = int(ev.get("score", 0))
 			var d_sec: float = float(ev.get("clear_sec", 0.0))

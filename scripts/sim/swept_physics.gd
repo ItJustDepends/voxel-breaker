@@ -7,6 +7,7 @@ extends RefCounted
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
 
 const MAX_SUB_BOUNCES: int = 4
 const MIN_VZ_ANGLE_DEG: float = 15.0
@@ -133,7 +134,8 @@ static func calibrate_return_velocity(
 	player_pos: Vector3 = VoxelTypes.PLAYER_SPAWN_POS,
 	tempo: VoxelTypes.TempoConfig = null,
 	speed_boost_mult: float = 1.0,
-	grid: VoxelGrid = null
+	grid: VoxelGrid = null,
+	gravity_mult: float = 1.0
 ) -> void:
 	var eff_tempo: VoxelTypes.TempoConfig = (
 		tempo if tempo != null else VoxelTypes.TempoConfig.for_preset(VoxelTypes.TempoPreset.BALANCED)
@@ -199,7 +201,8 @@ static func calibrate_return_velocity(
 		RETURN_TARGET_Y_MAX
 	)
 
-	var g_eff: float = maxf(1.0, eff_tempo.return_gravity)
+	var g_scale: float = clampf(gravity_mult, 0.25, 2.5)
+	var g_eff: float = maxf(1.0, eff_tempo.return_gravity * g_scale)
 	var vy_star: float = (y_target - ball.pos.y + 0.5 * g_eff * t_flight * t_flight) / t_flight
 
 	var h_cap: float = minf(cmax.y - ball.radius - 1.2, maxf(ball.pos.y + 2.0, 14.0))
@@ -216,7 +219,7 @@ static func calibrate_return_velocity(
 				g_eff = (2.0 * (a + b) * (a + b)) / (t_flight * t_flight)
 				vy_star = a * sqrt(2.0 * g_eff)
 
-	ball.return_gravity = g_eff
+	ball.return_gravity = g_eff / g_scale if absf(g_scale - 1.0) > 1e-4 else g_eff
 	ball.vel = Vector3(vx, vy_star, vz)
 	ball.speed = ball.vel.length()
 
@@ -229,7 +232,9 @@ static func step_balls(
 	tempo: VoxelTypes.TempoConfig = null,
 	split_gates: Array[VoxelTypes.SplitGateState] = [],
 	overcharge_dmg_mult: float = 1.0,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	gravity_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> Array[Dictionary]:
 	var all_events: Array[Dictionary] = []
 	if dt <= 0.0 or balls.is_empty():
@@ -245,13 +250,19 @@ static func step_balls(
 	if grid != null:
 		var kernel: Object = grid.get_kernel()
 		if kernel != null and kernel.has_method(&"step_balls_batch"):
-			return _step_balls_rust_batch(kernel, balls, grid, dt, player_pos, tempo, split_gates, overcharge_dmg_mult, crater_radius_mult)
+			return _step_balls_rust_batch(
+				kernel, balls, grid, dt, player_pos, tempo, split_gates,
+				overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl
+			)
 
 	# GDScript fallback when native kernel is unavailable
 	for ball: VoxelTypes.BallState in balls:
 		if not ball.active:
 			continue
-		var evs: Array[Dictionary] = step_ball(ball, grid, dt, player_pos, tempo, split_gates, balls, overcharge_dmg_mult, crater_radius_mult)
+		var evs: Array[Dictionary] = step_ball(
+			ball, grid, dt, player_pos, tempo, split_gates, balls,
+			overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl
+		)
 		if not evs.is_empty():
 			all_events.append_array(evs)
 	return all_events
@@ -266,20 +277,23 @@ static func _step_balls_rust_batch(
 	tempo: VoxelTypes.TempoConfig,
 	split_gates: Array[VoxelTypes.SplitGateState],
 	overcharge_dmg_mult: float = 1.0,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	gravity_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	var eff_tempo: VoxelTypes.TempoConfig = (
 		tempo if tempo != null else VoxelTypes.TempoConfig.for_preset(VoxelTypes.TempoPreset.BALANCED)
 	)
 	var pspec: VoxelTypes.PlotTierSpec = _get_plot_spec(grid)
+	var g_scale: float = clampf(gravity_mult, 0.25, 2.5)
 
-	var active_count: int = _pack_rust_balls(balls, eff_tempo)
+	var active_count: int = _pack_rust_balls(balls, eff_tempo, g_scale)
 	if active_count == 0:
 		return events
 
 	_pack_rust_gates(split_gates)
-	_pack_rust_tempo(eff_tempo, pspec)
+	_pack_rust_tempo(eff_tempo, pspec, g_scale)
 
 	VoxelPalettes.ensure_initialized()
 	var res: Dictionary = kernel.call(
@@ -300,8 +314,8 @@ static func _step_balls_rust_batch(
 		dt
 	)
 
-	_unpack_rust_kinematics(res, balls, active_count)
-	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult, crater_radius_mult)
+	_unpack_rust_kinematics(res, balls, active_count, g_scale)
+	_unpack_rust_hits(res, balls, grid, split_gates, active_count, events, overcharge_dmg_mult, crater_radius_mult, boss_ctrl)
 	for k: int in range(active_count):
 		var b: VoxelTypes.BallState = balls[_rb_idx_map[k]]
 		if b.vel.z > 0.5 and not b.meteor:
@@ -311,7 +325,8 @@ static func _step_balls_rust_batch(
 
 static func _pack_rust_balls(
 	balls: Array[VoxelTypes.BallState],
-	eff_tempo: VoxelTypes.TempoConfig
+	eff_tempo: VoxelTypes.TempoConfig,
+	g_scale: float = 1.0
 ) -> int:
 	var active_count: int = 0
 	for i: int in range(balls.size()):
@@ -341,7 +356,8 @@ static func _pack_rust_balls(
 		var pb: int = w_i * 4
 		_rb_params[pb] = b.speed
 		_rb_params[pb + 1] = b.radius
-		_rb_params[pb + 2] = b.return_gravity if b.return_gravity > 0.0 else eff_tempo.return_gravity
+		var base_g: float = b.return_gravity if b.return_gravity > 0.0 else eff_tempo.return_gravity
+		_rb_params[pb + 2] = maxf(1.0, base_g * g_scale)
 		_rb_params[pb + 3] = b.dmg_mult
 		var fb: int = w_i * 6
 		var bits: int = (
@@ -383,13 +399,14 @@ static func _pack_rust_gates(split_gates: Array[VoxelTypes.SplitGateState]) -> v
 
 static func _pack_rust_tempo(
 	eff_tempo: VoxelTypes.TempoConfig,
-	pspec: VoxelTypes.PlotTierSpec
+	pspec: VoxelTypes.PlotTierSpec,
+	g_scale: float = 1.0
 ) -> void:
 	if _rb_tempo.size() != 11:
 		_rb_tempo.resize(11)
 	_rb_tempo[0] = eff_tempo.return_speed_min
 	_rb_tempo[1] = eff_tempo.return_speed_max
-	_rb_tempo[2] = eff_tempo.return_gravity
+	_rb_tempo[2] = maxf(1.0, eff_tempo.return_gravity * g_scale)
 	_rb_tempo[3] = eff_tempo.max_return_yaw_deg
 	_rb_tempo[4] = eff_tempo.run_speed
 	_rb_tempo[5] = eff_tempo.dash_speed
@@ -403,13 +420,15 @@ static func _pack_rust_tempo(
 static func _unpack_rust_kinematics(
 	res: Dictionary,
 	balls: Array[VoxelTypes.BallState],
-	active_count: int
+	active_count: int,
+	g_scale: float = 1.0
 ) -> void:
 	var out_pos: PackedVector3Array = res.get("pos", _rb_pos)
 	var out_prev: PackedVector3Array = res.get("prev_pos", _rb_prev)
 	var out_vel: PackedVector3Array = res.get("vel", _rb_vel)
 	var out_params: PackedFloat32Array = res.get("params", _rb_params)
 	var out_flags: PackedInt32Array = res.get("flags_i32", _rb_flags)
+	var unscale_g: bool = absf(g_scale - 1.0) > 1e-4
 
 	for k: int in range(active_count):
 		var b: VoxelTypes.BallState = balls[_rb_idx_map[k]]
@@ -418,7 +437,7 @@ static func _unpack_rust_kinematics(
 		b.vel = out_vel[k]
 		var pb: int = k * 4
 		b.speed = out_params[pb]
-		b.return_gravity = out_params[pb + 2]
+		b.return_gravity = (out_params[pb + 2] / g_scale) if unscale_g else out_params[pb + 2]
 		var fb: int = k * 6
 		var bits: int = out_flags[fb + 1]
 		b.active = (bits & RUST_BIT_ACTIVE) != 0
@@ -451,7 +470,8 @@ static func _unpack_rust_hits(
 	active_count: int,
 	events: Array[Dictionary],
 	overcharge_dmg_mult: float = 1.0,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> void:
 	var hit_ball_idx: PackedInt32Array = res.get("hit_ball_idx", PackedInt32Array())
 	var hit_type: PackedInt32Array = res.get("hit_type", PackedInt32Array())
@@ -519,7 +539,7 @@ static func _unpack_rust_hits(
 						var cz_f: int = fcidx / stride_z
 						var rem_f: int = fcidx - cz_f * stride_z
 						fcell = Vector3i(rem_f % gw, rem_f / gw, cz_f)
-				_apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult)
+				_apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult, boss_ctrl)
 			HIT_VOXEL:
 				var cidx: int = hit_cell_idx[hi]
 				if cidx >= 0 and cidx < grid.materials.size():
@@ -537,7 +557,8 @@ static func _unpack_rust_hits(
 						overcharge_dmg_mult,
 						hnorm,
 						in_vel,
-						crater_radius_mult
+						crater_radius_mult,
+						boss_ctrl
 					)
 
 
@@ -565,22 +586,25 @@ static func _apply_voxel_hit_events(
 	overcharge_dmg_mult: float = 1.0,
 	hit_normal: Vector3 = Vector3.ZERO,
 	impact_vel: Vector3 = Vector3.ZERO,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> Dictionary:
 	var tier: int = clampi(ball.impact_tier, 0, 4)
 	if ball.meteor and tier < 3:
 		tier = 3
 	var evo_mods: Vector3 = _get_evolution_impact_mods(ball, grid, best_cell)
-	var eff_mult: float = ball.dmg_mult * evo_mods.x
+	var boss_dmg_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
+	var eff_mult: float = ball.dmg_mult * evo_mods.x * boss_dmg_mult
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
-	var dmg: int = 99 if (ball.meteor or tier >= 3 or evo_mods.z > 0.5) else maxi(1, int(roundf(eff_mult)))
+	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
+	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
 	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
-	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x
+	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x * boss_dmg_mult
 	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
 	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
 	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
-	var force_brk: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5)
+	var force_brk: bool = allow_force
 	var pen_vel: Vector3 = _impact_inward_vel(impact_vel, ball.vel, hit_normal)
 	var dmg_res: Dictionary = grid.apply_ball_impact(
 		best_cell, hit_pos, dmg, force_brk, ball.element, ball.overcharged,
@@ -780,7 +804,9 @@ static func step_ball(
 	split_gates: Array[VoxelTypes.SplitGateState] = [],
 	all_balls: Array[VoxelTypes.BallState] = [],
 	overcharge_dmg_mult: float = 1.0,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	gravity_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	if not ball.active or dt <= 0.0:
@@ -800,7 +826,7 @@ static func step_ball(
 	var grid_max_z: float = grid.origin.z + float(grid.depth) * grid.voxel_size
 
 	ball.prev_pos = ball.pos
-	_integrate_return_gravity(ball, eff_tempo, dt)
+	_integrate_return_gravity(ball, eff_tempo, dt, gravity_mult)
 
 	var remaining_t: float = dt
 	var any_bounce: bool = false
@@ -843,9 +869,9 @@ static func step_ball(
 		any_bounce = true
 		var keep_stepping: bool = true
 		if hit.type == HIT_WALL:
-			keep_stepping = _resolve_wall_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events)
+			keep_stepping = _resolve_wall_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, gravity_mult)
 		elif hit.type == HIT_VOXEL:
-			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult, crater_radius_mult)
+			keep_stepping = _resolve_voxel_bounce(ball, hit, fc_z, player_pos, eff_tempo, grid, events, overcharge_dmg_mult, crater_radius_mult, gravity_mult, boss_ctrl)
 		if not keep_stepping:
 			break
 
@@ -857,7 +883,7 @@ static func step_ball(
 
 	if ball.active:
 		_clamp_and_normalize_ball(ball, cmin, cmax, grid_max_z, any_bounce)
-		_scan_lightning_flyby_gd(ball, grid, dt, events, overcharge_dmg_mult)
+		_scan_lightning_flyby_gd(ball, grid, dt, events, overcharge_dmg_mult, boss_ctrl)
 
 	return events
 
@@ -868,7 +894,8 @@ static func _apply_lightning_flyby_shock(
 	cell: Vector3i,
 	hit_pos: Vector3,
 	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> void:
 	if not grid.in_bounds(cell.x, cell.y, cell.z) or not grid.is_solid(cell.x, cell.y, cell.z):
 		return
@@ -877,9 +904,10 @@ static func _apply_lightning_flyby_shock(
 		var espec: Dictionary = ProjectileEvolutionScript.get_node(ball.evolution_id)
 		if not espec.is_empty():
 			evo_flyby_mult = maxf(1.0, float(espec.get("dmg_mult", 1.0)))
+	var boss_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
 	var chip_dmg: int = maxi(
 		1,
-		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult) * evo_flyby_mult))
+		int(roundf(float(BalanceConfigScript.LIGHTNING_FLYBY_DAMAGE) * maxf(1.0, ball.dmg_mult) * maxf(1.0, overcharge_dmg_mult) * evo_flyby_mult * boss_mult))
 	)
 	var dmg_res: Dictionary = grid.damage_cell(cell, chip_dmg, false)
 	var target_pos: Vector3 = dmg_res.get("pos", hit_pos)
@@ -939,7 +967,8 @@ static func _scan_lightning_flyby_gd(
 	grid: VoxelGrid,
 	dt: float,
 	events: Array[Dictionary],
-	overcharge_dmg_mult: float = 1.0
+	overcharge_dmg_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> void:
 	if ball.flyby_cooldown > 0.0:
 		ball.flyby_cooldown = maxf(0.0, ball.flyby_cooldown - dt)
@@ -997,19 +1026,22 @@ static func _scan_lightning_flyby_gd(
 
 	if found:
 		ball.flyby_cooldown = BalanceConfigScript.LIGHTNING_FLYBY_COOLDOWN
-		_apply_lightning_flyby_shock(ball, grid, best_cell, best_pos, events, overcharge_dmg_mult)
+		_apply_lightning_flyby_shock(ball, grid, best_cell, best_pos, events, overcharge_dmg_mult, boss_ctrl)
 
 
 static func _integrate_return_gravity(
 	ball: VoxelTypes.BallState,
 	eff_tempo: VoxelTypes.TempoConfig,
-	dt: float
+	dt: float,
+	gravity_mult: float = 1.0
 ) -> void:
 	if ball.vel.z <= 0.0:
 		return
-	var g_ret: float = ball.return_gravity if ball.return_gravity > 0.0 else eff_tempo.return_gravity
-	var g_scale: float = FROST_CRYO_BRAKE_MULT if ball.element == VoxelTypes.Element.FROST else 1.0
-	ball.vel.y -= g_ret * (dt * g_scale)
+	var g_scale: float = clampf(gravity_mult, 0.25, 2.5)
+	var base_g: float = ball.return_gravity if ball.return_gravity > 0.0 else eff_tempo.return_gravity
+	var g_ret: float = maxf(1.0, base_g * g_scale)
+	var cryo_scale: float = FROST_CRYO_BRAKE_MULT if ball.element == VoxelTypes.Element.FROST else 1.0
+	ball.vel.y -= g_ret * (dt * cryo_scale)
 
 
 static func _check_split_gate_crossing_gd(
@@ -1460,10 +1492,12 @@ static func _test_single_voxel(
 static func _apply_forecourt_hop_velocity(
 	ball: VoxelTypes.BallState,
 	reflected: Vector3,
-	eff_tempo: VoxelTypes.TempoConfig
+	eff_tempo: VoxelTypes.TempoConfig,
+	gravity_mult: float = 1.0
 ) -> void:
-	var g_hop: float = maxf(1.0, eff_tempo.return_gravity)
-	ball.return_gravity = g_hop
+	var g_scale: float = clampf(gravity_mult, 0.25, 2.5)
+	var g_hop: float = maxf(1.0, eff_tempo.return_gravity * g_scale)
+	ball.return_gravity = (g_hop / g_scale) if absf(g_scale - 1.0) > 1e-4 else g_hop
 	var vy_min: float = sqrt(2.0 * g_hop * maxf(0.45, FORECOURT_HOP_APEX_MIN - ball.pos.y))
 	var vy_max: float = sqrt(2.0 * g_hop * maxf(0.85, FORECOURT_HOP_APEX_MAX - ball.pos.y))
 	reflected.y = clampf(absf(reflected.y) * 0.80, vy_min, vy_max)
@@ -1479,7 +1513,8 @@ static func _resolve_wall_bounce(
 	player_pos: Vector3,
 	eff_tempo: VoxelTypes.TempoConfig,
 	grid: VoxelGrid,
-	events: Array[Dictionary]
+	events: Array[Dictionary],
+	gravity_mult: float = 1.0
 ) -> bool:
 	var best_normal := Vector3(hit.nx, hit.ny, hit.nz)
 	var prev_vz: float = ball.vel.z
@@ -1501,14 +1536,14 @@ static func _resolve_wall_bounce(
 	ball.pos += best_normal * SURFACE_EPSILON
 	var reflected: Vector3 = ball.vel.bounce(best_normal)
 	if is_forecourt_ground:
-		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo)
+		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo, gravity_mult)
 	elif reflected.z > 0.0:
 		ball.split_gen = 0
 		if not ball.meteor:
 			ball.impact_tier = 0
 		ball.vel = reflected
 		if prev_vz <= 0.0 or ball.pos.z < fc_z:
-			calibrate_return_velocity(ball, player_pos, eff_tempo, 1.0, grid)
+			calibrate_return_velocity(ball, player_pos, eff_tempo, 1.0, grid, gravity_mult)
 		else:
 			ball.vel.z = maxf(ball.vel.z, MIN_RETURN_VZ)
 			ball.speed = ball.vel.length()
@@ -1540,7 +1575,9 @@ static func _resolve_voxel_bounce(
 	grid: VoxelGrid,
 	events: Array[Dictionary],
 	overcharge_dmg_mult: float = 1.0,
-	crater_radius_mult: float = 1.0
+	crater_radius_mult: float = 1.0,
+	gravity_mult: float = 1.0,
+	boss_ctrl: BossControllerScript = null
 ) -> bool:
 	var best_cell := Vector3i(hit.cx, hit.cy, hit.cz)
 	var best_normal := Vector3(hit.nx, hit.ny, hit.nz)
@@ -1558,7 +1595,8 @@ static func _resolve_voxel_bounce(
 		overcharge_dmg_mult,
 		best_normal,
 		ball.vel,
-		crater_radius_mult
+		crater_radius_mult,
+		boss_ctrl
 	)
 	var broken: bool = bool(dmg_res.get("broken", false))
 	var hit_kind: int = int(dmg_res.get("kind", VoxelTypes.BrickKind.STANDARD))
@@ -1602,7 +1640,7 @@ static func _resolve_voxel_bounce(
 			ret_boost = BUMPER_RETURN_BOOST_MULT
 
 	if is_forecourt_voxel_floor:
-		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo)
+		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo, gravity_mult)
 		events.append({
 			"type": "forecourt_hop",
 			"pos": ball.pos,
@@ -1614,7 +1652,7 @@ static func _resolve_voxel_bounce(
 			ball.impact_tier = 0
 		ball.vel = reflected
 		if prev_vz <= 0.0 or ball.pos.z < fc_z or ret_boost > 1.0:
-			calibrate_return_velocity(ball, player_pos, eff_tempo, ret_boost, grid)
+			calibrate_return_velocity(ball, player_pos, eff_tempo, ret_boost, grid, gravity_mult)
 		else:
 			ball.vel.z = maxf(ball.vel.z, MIN_RETURN_VZ)
 			ball.speed = ball.vel.length()

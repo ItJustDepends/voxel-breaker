@@ -65,6 +65,8 @@ func step_lightning_flyby_hazards(sim: Variant, out_events: Array[Dictionary]) -
 
 func _step_turrets(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
 	var grid: VoxelGrid = sim.grid
+	var rate_mult: float = maxf(0.1, float(sim.get_active_modifier_turret_rate_mult()))
+	var eff_dt: float = dt * rate_mult
 	var turrets: PackedInt32Array = grid.get_turret_cells()
 	var w: int = grid.width
 	var slice: int = w * grid.height
@@ -81,7 +83,7 @@ func _step_turrets(sim: Variant, dt: float, out_events: Array[Dictionary]) -> vo
 			_turret_timers[tidx] = 2.0 + float(k % 4) * 1.15
 			_turret_telegraphed[tidx] = false
 
-		var rem: float = float(_turret_timers[tidx]) - dt
+		var rem: float = float(_turret_timers[tidx]) - eff_dt
 		var cz: int = tidx / slice
 		var rem_i: int = tidx - cz * slice
 		var cy: int = rem_i / w

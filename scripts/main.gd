@@ -842,26 +842,29 @@ func _check_incremental_milestones() -> void:
 		_steam_unlock("ACH_BILLION_SCRAP")
 
 
+func _handle_bat_hit_event(ev: Dictionary) -> void:
+	var grade: int = int(ev.get("grade", 0))
+	if bool(ev.get("meteor", false)):
+		_steam_rumble(0.70, 1.0, 0.24, 4)
+		_steam_unlock("ACH_METEOR_STRIKE")
+		_steam_unlock("ACH_FIRST_SWEET_SPOT")
+	elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
+		_steam_rumble(0.45, 0.85, 0.16, 3)
+		_steam_unlock("ACH_FIRST_SWEET_SPOT")
+	elif grade == VoxelTypes.HitGrade.GOOD:
+		_steam_rumble(0.25, 0.45, 0.09, 2)
+	elif grade == VoxelTypes.HitGrade.BUNT:
+		_steam_rumble(0.18, 0.12, 0.06, 1)
+	else:
+		_steam_rumble(0.20, 0.25, 0.07, 1)
+
+
 func _handle_sim_events(events: Array[Dictionary]) -> void:
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
 		match ev_type:
 			"bat_hit":
-				var grade: int = int(ev.get("grade", 0))
-				var is_meteor: bool = bool(ev.get("meteor", false))
-				if is_meteor:
-					_steam_rumble(0.70, 1.0, 0.24, 4)
-					_steam_unlock("ACH_METEOR_STRIKE")
-					_steam_unlock("ACH_FIRST_SWEET_SPOT")
-				elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
-					_steam_rumble(0.45, 0.85, 0.16, 3)
-					_steam_unlock("ACH_FIRST_SWEET_SPOT")
-				elif grade == VoxelTypes.HitGrade.GOOD:
-					_steam_rumble(0.25, 0.45, 0.09, 2)
-				elif grade == VoxelTypes.HitGrade.BUNT:
-					_steam_rumble(0.18, 0.12, 0.06, 1)
-				else:
-					_steam_rumble(0.20, 0.25, 0.07, 1)
+				_handle_bat_hit_event(ev)
 
 			"brick_break":
 				var combo: int = int(ev.get("combo", 0))
@@ -962,6 +965,16 @@ func _handle_sim_events(events: Array[Dictionary]) -> void:
 
 			"final_core_shatter":
 				_steam_blast_rumble(0.92)
+
+			"boss_phase_shift":
+				_steam_blast_rumble(0.85)
+
+			"boss_defeated":
+				_steam_blast_rumble(1.0)
+				_save_incremental_state()
+
+			"earthquake_tremor":
+				_steam_blast_rumble(0.65)
 
 			"tier_evolved":
 				_steam_rumble(0.45, 0.72, 0.16, 3)

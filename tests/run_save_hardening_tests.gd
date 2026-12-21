@@ -21,7 +21,9 @@ extends SceneTree
 ##      atomic import with .bak1 backup rotation, tampered export rejection, pre-M4 v2
 ##      backward compatibility, and M4 field/settings sanitization
 ##  (k) Milestone 5 Projectile Evolution Tree persistence, pre-M5 v2 backward compatibility,
-##      and toxic/locked/cross-element evolution sanitization.
+##      and toxic/locked/cross-element evolution sanitization
+##  (l) Milestone 6 Boss Megastructure persistence (bosses_defeated & boss_records),
+##      pre-M6 v2 backward compatibility, and toxic/unknown-boss sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -84,6 +86,7 @@ func _run_all() -> void:
 	_test_i_milestone3_contracts_save_compatibility()
 	_test_j_milestone4_export_import_and_sanitization()
 	_test_k_milestone5_evolutions_save_hardening()
+	_test_l_milestone6_bosses_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -1603,6 +1606,164 @@ func _test_k_milestone5_evolutions_save_hardening() -> void:
 		and not te_act.has("-1")
 		and not te_act.has("abc"),
 		"(k3b) Toxic evolutions deduplicated & allowlisted; locked/cross-element/bad-slot active evolutions rejected"
+	)
+
+
+# ==============================================================================
+# (l) Milestone 6 Boss Megastructures Persistence & Sanitization
+# ==============================================================================
+func _test_l_milestone6_bosses_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (l1) Full M6 boss save -> export/import -> SHA-256 disk round-trip ---
+	var sim_m6 := MockSim.new()
+	sim_m6.stage_number = 50
+	sim_m6.economy.scrap = 420000.0
+	sim_m6.economy.lifetime_scrap = 5000000.0
+	var econ_m6: Dictionary = sim_m6.economy.to_dict()
+	econ_m6["bosses_defeated"] = [
+		"iron_cathedral",
+		"walking_foundry",
+		"frozen_leviathan",
+		"clockwork_colossus",
+		"worldbreaker",
+	]
+	econ_m6["boss_records"] = {
+		"iron_cathedral": {"best_sec": 38.5, "defeats": 3},
+		"walking_foundry": {"best_sec": 52.0, "defeats": 2},
+		"worldbreaker": {"best_sec": 94.25, "defeats": 1},
+	}
+	var payload_m6: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 50,
+		"material_tier": 4,
+		"high_score": 250000,
+		"economy": econ_m6,
+	}
+
+	var exp_m6: String = SaveManagerScript.export_save_string(payload_m6)
+	var imp_m6: Dictionary = SaveManagerScript.import_save_string(exp_m6, null)
+	_assert(
+		bool(imp_m6.get("ok", false)) and FileAccess.file_exists(TEST_SAVE_PATH),
+		"(l1) Milestone 6 boss payload exports & imports atomically"
+	)
+
+	var verified_m6: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var vp_m6: Dictionary = verified_m6.get("payload", {}) as Dictionary
+	var ve_m6: Dictionary = vp_m6.get("economy", {}) as Dictionary
+	var bd_m6: Array = ve_m6.get("bosses_defeated", []) as Array
+	var br_m6: Dictionary = ve_m6.get("boss_records", {}) as Dictionary
+	var ic_rec: Dictionary = br_m6.get("iron_cathedral", {}) as Dictionary
+	var wb_rec: Dictionary = br_m6.get("worldbreaker", {}) as Dictionary
+	_assert(
+		bool(verified_m6.get("valid", false))
+		and bd_m6.size() == 5
+		and bd_m6.has("iron_cathedral")
+		and bd_m6.has("worldbreaker")
+		and is_equal_approx(float(ic_rec.get("best_sec", 0.0)), 38.5)
+		and int(ic_rec.get("defeats", 0)) == 3
+		and is_equal_approx(float(wb_rec.get("best_sec", 0.0)), 94.25)
+		and int(wb_rec.get("defeats", 0)) == 1,
+		"(l1) All 5 boss defeats & boss_records survive SHA-256 disk round-trip"
+	)
+
+	var sim_m6_load := MockSim.new()
+	var load_m6: Dictionary = SaveManagerScript.load_game(sim_m6_load, null)
+	_assert(
+		bool(load_m6.get("loaded", false)) and is_equal_approx(sim_m6_load.economy.scrap, 420000.0),
+		"(l1) load_game restores M6 save cleanly into EconomyState"
+	)
+	if "bosses_defeated" in sim_m6_load.economy and "boss_records" in sim_m6_load.economy:
+		var live_bd: Array = sim_m6_load.economy.get("bosses_defeated") as Array
+		var live_br: Dictionary = sim_m6_load.economy.get("boss_records") as Dictionary
+		_assert(
+			live_bd.size() == 5
+			and live_bd.has("clockwork_colossus")
+			and int((live_br.get("iron_cathedral", {}) as Dictionary).get("defeats", 0)) == 3,
+			"(l1) Live EconomyState preserves M6 bosses_defeated & boss_records across load"
+		)
+
+	# --- (l2) Pre-M6 v2 backward compatibility (missing bosses_defeated & boss_records) ---
+	_reset_isolated()
+	var pre_m6_econ: Dictionary = sim_m6.economy.to_dict()
+	pre_m6_econ.erase("bosses_defeated")
+	pre_m6_econ.erase("boss_records")
+	var pre_m6_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 9,
+		"material_tier": 2,
+		"high_score": 18000,
+		"economy": pre_m6_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m6_payload, now_i), "", true))
+
+	var pre_m6_v: Dictionary = SaveManagerScript.parse_and_verify(_read_text(TEST_SAVE_PATH), false)
+	var pre_m6_e: Dictionary = (pre_m6_v.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var sim_pre_m6 := MockSim.new()
+	var res_pre_m6: Dictionary = SaveManagerScript.load_game(sim_pre_m6, null)
+	_assert(
+		bool(pre_m6_v.get("valid", false))
+		and bool(res_pre_m6.get("loaded", false))
+		and (pre_m6_e.get("bosses_defeated", ["bad"]) as Array).is_empty()
+		and (pre_m6_e.get("boss_records", {"bad": 1}) as Dictionary).is_empty(),
+		"(l2) Pre-M6 v2 save (omitting boss keys) loads cleanly with safe empty defaults"
+	)
+
+	# --- (l3) Toxic / wrong-type / unknown-boss / out-of-range boss sanitization ---
+	_reset_isolated()
+	var wt_boss_econ: Dictionary = pre_m6_econ.duplicate(true)
+	wt_boss_econ["bosses_defeated"] = "CORRUPT_STRING"
+	wt_boss_econ["boss_records"] = ["CORRUPT_ARRAY"]
+	var wt_boss_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": wt_boss_econ})
+	)
+	var wt_be: Dictionary = (wt_boss_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_boss_val.get("valid", false))
+		and (wt_be.get("bosses_defeated", ["bad"]) as Array).is_empty()
+		and (wt_be.get("boss_records", {"bad": 1}) as Dictionary).is_empty(),
+		"(l3a) Wrong-type bosses_defeated (String) & boss_records (Array) sanitize cleanly to empty"
+	)
+
+	var toxic_boss_econ: Dictionary = pre_m6_econ.duplicate(true)
+	toxic_boss_econ["bosses_defeated"] = [
+		" IRON_CATHEDRAL ",
+		"iron_cathedral",
+		"worldbreaker",
+		"hacked_megaboss",
+		"",
+		null,
+		42,
+	]
+	toxic_boss_econ["boss_records"] = {
+		"hacked_megaboss": {"best_sec": 12.0, "defeats": 99},
+		"iron_cathedral": {"best_sec": 9999999.0, "defeats": -5},
+		"walking_foundry": {"best_sec": "NaN", "defeats": -3},
+		"frozen_leviathan": "NOT_A_DICT",
+		" WORLDBREAKER ": {"best_sec": 42.5, "defeats": 4},
+	}
+	var toxic_boss_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": toxic_boss_econ})
+	)
+	var tb_e: Dictionary = (toxic_boss_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var tb_bd: Array = tb_e.get("bosses_defeated", []) as Array
+	var tb_br: Dictionary = tb_e.get("boss_records", {}) as Dictionary
+	var tb_ic: Dictionary = tb_br.get("iron_cathedral", {}) as Dictionary
+	var tb_wb: Dictionary = tb_br.get("worldbreaker", {}) as Dictionary
+	_assert(
+		bool(toxic_boss_val.get("valid", false))
+		and tb_bd == ["iron_cathedral", "worldbreaker"]
+		and not tb_br.has("hacked_megaboss")
+		and not tb_br.has("walking_foundry")
+		and not tb_br.has("frozen_leviathan")
+		and is_equal_approx(float(tb_ic.get("best_sec", 0.0)), 86400.0)
+		and int(tb_ic.get("defeats", -1)) == 0
+		and is_equal_approx(float(tb_wb.get("best_sec", 0.0)), 42.5)
+		and int(tb_wb.get("defeats", 0)) == 4,
+		"(l3b) Toxic boss IDs/records allowlisted, deduplicated & clamped (best_sec<=86400, defeats>=0)"
 	)
 
 
