@@ -917,6 +917,49 @@ func _run_all() -> void:
 		"M10 Live Integration: CorridorPowerupView mount/sync, all 7 M10 AudioManager SFX & 5 M10 HudNotifications callouts verified"
 	)
 
+	# ==========================================================================
+	# Milestone 11: BiomeAtmosphere, DemoPropsView, 5 M11 AudioManager SFX,
+	# 6 M11 HudNotifications Callouts & Global Chakra Petch Display Typography
+	# ==========================================================================
+	var atmo_live: Node3D = main.arena.get_biome_atmosphere()
+	var dp_view_live: Node3D = main.arena.get_demo_props_view()
+	var proj_theme: Theme = ThemeDB.get_project_theme()
+	var font_ok: bool = proj_theme != null and proj_theme.default_font != null and proj_theme.default_font.get_font_name().contains("Chakra")
+	var m11_live_ok: bool = atmo_live != null and dp_view_live != null and font_ok
+	if m11_live_ok:
+		for bid: int in [
+			VoxelTypes.BiomeId.GOLDEN_VIADUCT,
+			VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
+			VoxelTypes.BiomeId.NORDIC_FROSTSPIRE,
+			VoxelTypes.BiomeId.CLOCKWORK_GORGE,
+			VoxelTypes.BiomeId.SUNSET_FORTRESS,
+		]:
+			main.arena.set_biome_lighting(bid)
+			if atmo_live.get_current_biome() != bid:
+				m11_live_ok = false
+		main.arena.audio.play_rocket_tank_hiss(Vector3.ZERO)
+		main.arena.audio.play_crane_cable_snap(Vector3.ZERO)
+		main.arena.audio.play_crane_smash(Vector3.ZERO)
+		main.arena.audio.play_conduit_surge(Vector3.ZERO)
+		main.arena.audio.play_collapse_crush(64, Vector3.ZERO)
+		var m11_evs: Array[Dictionary] = [
+			{"type": "rocket_tank_launch", "rocket_id": 0, "pos": Vector3(0.0, 5.0, -14.0), "dir": Vector3.FORWARD},
+			{"type": "rocket_tank_detonate", "rocket_id": 0, "pos": Vector3(0.0, 6.0, -20.0), "radius": 6.0, "destroyed_count": 120},
+			{"type": "crane_cable_snap", "crane_id": 0, "pivot": Vector3(0.0, 14.0, -16.0), "pos": Vector3(0.0, 8.0, -16.0)},
+			{"type": "crane_pendulum_smash", "crane_id": 0, "pos": Vector3(3.0, 8.0, -16.0), "radius": 3.4, "destroyed_count": 75},
+			{"type": "conduit_surge", "pos": Vector3(0.0, 5.0, -14.0), "cell_count": 12, "explosives_triggered": 1, "masonry_cracked": 10, "path_points": PackedVector3Array([Vector3(-2.0, 5.0, -14.0), Vector3(2.0, 5.0, -14.0)])},
+			{"type": "collapse_crush", "pos": Vector3(0.0, 3.0, -16.0), "mass": 64, "radius": 3.2, "destroyed_count": 68},
+		]
+		main.hud.update_from_sim(main.sim, m11_evs)
+		dp_view_live.sync_from_snapshot(main.sim.demo_props.get_snapshot(), 0.016)
+		await process_frame
+		dp_view_live.clear()
+	_check(
+		m11_live_ok,
+		"M11 Live Integration: Chakra Petch theme=%s, BiomeAtmosphere (5 biomes), DemoPropsView, 5 M11 SFX & 6 M11 HUD callouts verified"
+		% str(font_ok)
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

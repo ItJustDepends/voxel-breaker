@@ -381,6 +381,32 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 		"character_unlocked":
 			trigger_callout("★ CHARACTER UNLOCKED: %s!" % str(ev.get("character_id", "")).to_upper(), COL_GOLD, 7, 2.5)
 			return COL_GOLD
+		"rocket_tank_launch":
+			trigger_callout("ROCKET TANK IGNITED!", Color(1.0, 0.38, 0.14, 1.0), 4, 1.0)
+			return Color(1.0, 0.38, 0.14, 1.0)
+		"rocket_tank_detonate":
+			trigger_callout("ROCKET TANK DETONATION!", Color(1.0, 0.48, 0.14, 1.0), 5, 1.15)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "FUEL BLAST!", Color(1.0, 0.42, 0.12, 1.0), 24, 1.15, 3)
+			return Color(1.0, 0.48, 0.14, 1.0)
+		"crane_cable_snap":
+			trigger_callout("CRANE CABLE SNAPPED!", COL_GOLD, 5, 1.1)
+			return COL_GOLD
+		"crane_pendulum_smash":
+			trigger_callout("WRECKING CRANE SMASH!", Color(1.0, 0.62, 0.16, 1.0), 5, 1.1)
+			return Color(1.0, 0.62, 0.16, 1.0)
+		"conduit_surge":
+			var nodes: int = maxi(1, int(ev.get("cell_count", ev.get("count", 1))))
+			trigger_callout("COPPER CONDUIT SURGE! (%d)" % nodes, COL_CYAN, 5, 1.15)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "SURGE x%d!" % nodes, COL_CYAN, 22, 1.1, 3)
+			return COL_CYAN
+		"collapse_crush":
+			var crushed: int = maxi(1, int(ev.get("destroyed_count", ev.get("count", 1))))
+			trigger_callout("CRUSHING COLLAPSE! (%d VOXELS)" % crushed, Color(1.0, 0.56, 0.16, 1.0), 5, 1.2)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "CRUSHED x%d!" % crushed, Color(1.0, 0.56, 0.16, 1.0), 24, 1.2, 3)
+			return Color(1.0, 0.56, 0.16, 1.0)
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 

@@ -168,6 +168,7 @@ static func build_boss_stage(
 			called_shot = _build_iron_cathedral(grid, crust_max_z, foul_z, seed_val, cores, comp_defs)
 
 	_place_boss_tactical_flanks(grid, crust_max_z)
+	_place_boss_m11_demo_toys(grid, crust_max_z)
 	_place_boss_forecourt(grid, crust_max_z, seed_val)
 	_tag_called_shot_safe(
 		grid,
@@ -669,6 +670,28 @@ static func _place_boss_tactical_flanks(grid: VoxelGrid, crust_max_z: int) -> vo
 	var res_dx: int = maxi(12, w / 4)
 	_safe_paint_tactical(grid, cx - res_dx, 5, z_bulwark - 3, cx - res_dx + 1, 8, z_bulwark - 2, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
 	_safe_paint_tactical(grid, cx + res_dx - 1, 5, z_bulwark - 3, cx + res_dx, 8, z_bulwark - 2, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+
+
+static func _place_boss_m11_demo_toys(grid: VoxelGrid, crust_max_z: int) -> void:
+	var P := VoxelPalettes
+	var w: int = grid.width
+	var cx: int = w / 2
+	var z_bulwark: int = clampi(int(crust_max_z * 0.68), 16, crust_max_z - 9)
+	var r_dx: int = maxi(11, w / 5)
+	# Flanking Rocket Fuel Tanks + Copper Conduit busbar across the boss approach plaza
+	_safe_paint_tactical(grid, cx - r_dx, 4, z_bulwark + 2, cx - r_dx + 1, 6, z_bulwark + 3, P.MAT_ROCKET_TANK, crust_max_z)
+	_safe_paint_tactical(grid, cx + r_dx - 1, 4, z_bulwark + 2, cx + r_dx, 6, z_bulwark + 3, P.MAT_ROCKET_TANK, crust_max_z)
+	_safe_paint_tactical(grid, cx - r_dx, 4, z_bulwark + 1, cx + r_dx, 4, z_bulwark + 1, P.MAT_COPPER_CONDUIT, crust_max_z)
+	# Twin flanking steel Wrecking Crane derricks outside boss tracked component boxes
+	var mast_top: int = mini(grid.height - 6, 20)
+	var z_crane: int = clampi(z_bulwark - 1, 12, crust_max_z - 10)
+	_safe_paint_tactical(grid, 11, 4, z_crane, 11, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, 11, mast_top, z_crane, 15, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, 15, mast_top - 7, z_crane, 15, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
+	var rx: int = w - 12
+	_safe_paint_tactical(grid, rx, 4, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, rx - 4, mast_top, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, rx - 4, mast_top - 7, z_crane, rx - 4, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
 
 
 static func _safe_paint_tactical(

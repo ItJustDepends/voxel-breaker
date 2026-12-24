@@ -21,6 +21,8 @@ const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const CorridorPowerupSystemScript := preload("res://scripts/sim/corridor_powerup_system.gd")
+const DemoPropsSystemScript := preload("res://scripts/sim/demo_props_system.gd")
+const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 
 const STARTING_LIVES: int = 3
@@ -54,6 +56,7 @@ var replay: ReplayRecorderScript
 var boss: BossControllerScript
 var auto_foreman: AutoForemanScript
 var corridor: CorridorPowerupSystemScript
+var demo_props: DemoPropsSystemScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -179,6 +182,7 @@ func _init() -> void:
 	auto_foreman = AutoForemanScript.new()
 	auto_foreman.from_dict(economy.foreman_config)
 	corridor = CorridorPowerupSystemScript.new()
+	demo_props = DemoPropsSystemScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -209,6 +213,7 @@ func _init() -> void:
 	initial_structure_voxels = maxi(1, grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid.remaining_structure_voxels)
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
+	demo_props.scan_stage_props(grid)
 
 	player.reset(VoxelTypes.PLAYER_SPAWN_POS)
 	set_tempo_preset(VoxelTypes.TempoPreset.BALANCED)
@@ -260,6 +265,7 @@ func load_incremental_stage(
 
 	_apply_plot_tier_to_grid(plot_tier)
 	_ingestor.setup_stage_boss_and_modifier(self, s_idx, plot_tier, material_tier)
+	demo_props.scan_stage_props(grid)
 	stage_name = stage_meta.name
 	_reset_stage_counters()
 
@@ -629,6 +635,8 @@ func step(dt: float) -> Array[Dictionary]:
 	_ingestor.ingest_physics_events(self, phys_events, events)
 	ImpactResolverScript.forward_tactical_events(phys_events, events)
 	corridor.step(self, dt, events)
+	demo_props.observe_events(self, events)
+	demo_props.step(self, dt, events)
 
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
@@ -666,6 +674,7 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 		if not is_temporary_mode_active():
 			_ingestor.step_auto_foreman(self, dt, events)
 		_ingestor.step_legendary_equipment(self, dt, events)
+		demo_props.step(self, dt, events)
 		_sync_weapon_fields()
 		_serve_bob_time += dt
 		var sp: Vector3 = player.get_serve_ball_pos()
@@ -685,6 +694,7 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 		if not p_evs.is_empty():
 			events.append_array(p_evs)
 		workers.step_idle_income(self, dt, events)
+		demo_props.step(self, dt, events)
 		_sync_weapon_fields()
 		if grid.has_pending_explosions():
 			_ingestor.ingest_secondary_events(self, grid.tick_explosions(dt), events, true)
@@ -911,6 +921,23 @@ func load_custom_vox_stage_path(path: String) -> Dictionary:
 	return _ingestor.load_custom_vox_stage_path(self, path)
 
 
+func apply_collapse_crush_impact(pos: Vector3, falling_mass: int) -> Dictionary:
+	var res: Dictionary = VoxelDestructionScript.apply_collapse_crush(grid, pos, falling_mass, sim_tick + 1)
+	var d_cnt: int = int(res.get("destroyed_count", 0))
+	if d_cnt > 0:
+		stage_voxels_destroyed += d_cnt
+		_award_voxel_scrap(float(d_cnt) * 0.70, get_collapse_scrap_mult(), "collapse")
+		var sc: int = int(res.get("score_add", d_cnt * COLLAPSE_VOXEL_BONUS))
+		score += sc; high_score = maxi(high_score, score)
+		_pending_events.append({
+			"type": "collapse_crush", "pos": pos, "mass": falling_mass,
+			"radius": float(res.get("radius", 0.0)), "destroyed_count": d_cnt,
+			"rubble_positions": res.get("rubble_positions", PackedVector3Array()),
+			"rubble_colors": res.get("rubble_colors", PackedColorArray()),
+		})
+	return res
+
+
 func set_foreman_config(cfg: Dictionary) -> void:
 	var clean: Dictionary = AutoForemanScript.sanitize_config(cfg)
 	if auto_foreman != null:
@@ -1009,6 +1036,7 @@ func _reset_stage_counters() -> void:
 	initial_structure_voxels = maxi(1, grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid.remaining_structure_voxels)
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
+	demo_props.scan_stage_props(grid)
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0

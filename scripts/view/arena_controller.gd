@@ -18,18 +18,12 @@ const XrayView := preload("res://scripts/view/structural_xray_view.gd")
 const TrophyShelf := preload("res://scripts/view/trophy_shelf_view.gd")
 const BossRig := preload("res://scripts/view/boss_rig_overlay.gd")
 const CorridorView := preload("res://scripts/view/corridor_powerup_view.gd")
+const BiomeAtmo := preload("res://scripts/view/biome_atmosphere.gd")
+const DemoProps := preload("res://scripts/view/demo_props_view.gd")
 
 const VOID_SWIRL_INTERVAL: float = 0.06
 const VOID_RUBBLE_RADIUS_MULT: float = 1.25
 const VOID_RUBBLE_PULL: float = 38.0
-
-const BIOME_PRESETS: Dictionary = {
-	VoxelTypes.BiomeId.GOLDEN_VIADUCT: [Color(0.18,0.44,0.8), Color(0.86,0.8,0.68), Color(0.22,0.2,0.17), Color(0.5,0.45,0.38), Color(0.8,0.76,0.68), 0.0011, 0.7, Color(1,0.94,0.82), 2.15, Vector3(-38,34,0), Color(0.54,0.78,1), 0.44, Vector3(-18,-146,0)],
-	VoxelTypes.BiomeId.INDUSTRIAL_DEPOT: [Color(0.28,0.38,0.52), Color(0.68,0.72,0.76), Color(0.18,0.19,0.21), Color(0.46,0.48,0.5), Color(0.64,0.69,0.74), 0.0015, 0.78, Color(0.98,0.96,0.92), 1.85, Vector3(-48,32,0), Color(0.62,0.76,0.92), 0.46, Vector3(-22,-148,0)],
-	VoxelTypes.BiomeId.NORDIC_FROSTSPIRE: [Color(0.14,0.36,0.72), Color(0.76,0.88,0.98), Color(0.26,0.34,0.44), Color(0.66,0.76,0.86), Color(0.74,0.86,0.96), 0.0011, 0.76, Color(0.96,0.98,1), 2.05, Vector3(-34,42,0), Color(0.48,0.78,1), 0.52, Vector3(-20,-138,0)],
-	VoxelTypes.BiomeId.CLOCKWORK_GORGE: [Color(0.16,0.44,0.8), Color(0.9,0.82,0.64), Color(0.26,0.2,0.16), Color(0.56,0.45,0.34), Color(0.84,0.76,0.6), 0.0012, 0.68, Color(1,0.92,0.76), 2.18, Vector3(-40,-32,0), Color(0.54,0.78,1), 0.42, Vector3(-18,148,0)],
-	VoxelTypes.BiomeId.SUNSET_FORTRESS: [Color(0.14,0.22,0.46), Color(0.96,0.58,0.36), Color(0.2,0.15,0.16), Color(0.58,0.38,0.28), Color(0.84,0.56,0.4), 0.0013, 0.64, Color(1,0.8,0.58), 2.25, Vector3(-28,38,0), Color(0.46,0.68,0.98), 0.48, Vector3(-20,-142,0)],
-}
 
 @onready var _world_env: WorldEnvironment = $WorldEnvironment
 @onready var _key_light: DirectionalLight3D = $KeyLight
@@ -67,6 +61,8 @@ var _xray_view: XrayView
 var _trophy_shelf: TrophyShelf
 var _boss_rig: BossRig
 var _corridor_view: CorridorView
+var _biome_atmo: BiomeAtmo
+var _demo_props_view: DemoProps
 var _last_grid: VoxelGrid
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
@@ -107,6 +103,8 @@ func _resolve_nodes() -> void:
 	if _trophy_shelf != null: _trophy_shelf.setup(_current_plot_tier)
 	_boss_rig = _cn(null, "BossRigOverlay", BossRig.new)
 	_corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
+	_biome_atmo = _cn(null, "BiomeAtmosphere", BiomeAtmo.new)
+	_demo_props_view = _cn(null, "DemoPropsView", DemoProps.new)
 
 
 func _cn(existing: Node, node_name: String, factory: Callable) -> Variant:
@@ -132,6 +130,7 @@ func _setup_environment_and_lights() -> void:
 	kl.shadow_enabled = true; kl.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	kl.directional_shadow_max_distance = 115.0; kl.shadow_bias = 0.026; kl.shadow_normal_bias = 0.5; kl.shadow_blur = 0.55
 	_rim_light = _cn(null, "RimLight", DirectionalLight3D.new); _rim_light.shadow_enabled = false
+	if _biome_atmo != null: _biome_atmo.setup(_env, _sky_mat, _key_light, _rim_light)
 
 
 func set_biome_lighting(biome_id: int, plot_tier: int = -1) -> void:
@@ -140,12 +139,7 @@ func set_biome_lighting(biome_id: int, plot_tier: int = -1) -> void:
 	var biome_changed := (biome_id != _current_biome)
 	if not biome_changed and target_tier == _current_plot_tier: return
 	_current_biome = biome_id; _current_plot_tier = target_tier; _apply_shadow_distance_for_tier()
-	if biome_changed:
-		var p: Array = BIOME_PRESETS.get(biome_id, BIOME_PRESETS[VoxelTypes.BiomeId.GOLDEN_VIADUCT])
-		_sky_mat.sky_top_color = p[0]; _sky_mat.sky_horizon_color = p[1]; _sky_mat.ground_bottom_color = p[2]; _sky_mat.ground_horizon_color = p[3]
-		_env.fog_light_color = p[4]; _env.fog_density = float(p[5]); _env.ambient_light_energy = float(p[6])
-		_key_light.light_color = p[7]; _key_light.light_energy = float(p[8]); _key_light.rotation_degrees = p[9]
-		_rim_light.light_color = p[10]; _rim_light.light_energy = float(p[11]); _rim_light.rotation_degrees = p[12]
+	if biome_changed and _biome_atmo != null: _biome_atmo.apply_biome(biome_id)
 	_rebuild_scenic_skirt(biome_id, target_tier)
 	if _trophy_shelf != null: _trophy_shelf.set_plot_tier(target_tier)
 
@@ -166,6 +160,8 @@ func is_xray_mode() -> bool: return _xray_view != null and _xray_view.is_enabled
 func get_trophy_shelf() -> TrophyShelf: _ensure_built(); return _trophy_shelf
 func get_boss_rig_overlay() -> BossRig: _ensure_built(); return _boss_rig
 func get_corridor_view() -> CorridorView: _ensure_built(); return _corridor_view
+func get_biome_atmosphere() -> BiomeAtmo: _ensure_built(); return _biome_atmo
+func get_demo_props_view() -> DemoProps: _ensure_built(); return _demo_props_view
 
 
 func _apply_shadow_distance_for_tier() -> void:
@@ -229,6 +225,7 @@ func setup_from_sim(sim: GameSim) -> void:
 	if _trophy_shelf != null and sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
 	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, 0.0)
 	if _corridor_view != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot() if sim.corridor != null else {}, 0.0)
+	if _demo_props_view != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot() if sim.demo_props != null else {}, 0.0)
 	if _player_rig != null and sim.player != null and sim.player.state != null:
 		_player_rig.sync_archetype_from_sim(sim); _player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed); _ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
@@ -262,7 +259,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 		_chunk_view.tick_flashes(dt)
 		_chunk_view.tick_emergence(dt)
 		_chunk_view.sync_machinery(sim, _time_elapsed, is_xray_mode())
-	if _falling_pool != null: var fe: Array[Dictionary] = _falling_pool.step(sim.grid, dt); if not fe.is_empty(): _handle_falling_events(fe)
+	if _falling_pool != null: var fe: Array[Dictionary] = _falling_pool.step(sim.grid, dt); if not fe.is_empty(): _handle_falling_events(sim, fe)
 	if _rubble_sim != null: _apply_void_wells_to_view(sim, dt); var be: Array[Dictionary] = _rubble_sim.step_and_upload(sim.grid, dt); if not be.is_empty(): _handle_rubble_bounces(be)
 	if _player_rig != null: _player_rig.set_charge_ratio(sim.charge_ratio); _player_rig.sync_from_sim(sim, dt, _debris_vfx); _debris_vfx.set_player_guard_pos(_player_rig.global_position + Vector3(0, 1.3, 0))
 	if _worker_pool != null: _worker_pool.sync_from_sim(sim, dt); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), dt)
@@ -271,6 +268,8 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 		_trophy_shelf.tick(dt)
 	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
 	if _corridor_view != null and sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
+	if _demo_props_view != null and sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt)
+	if _biome_atmo != null: _biome_atmo.tick(dt)
 	_debris_vfx.tick(dt)
 	if _audio != null: _audio.flush_frame_destruction(); _audio.tick(dt)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
@@ -331,6 +330,7 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 		if _handle_impact_event(sim, ev, ev_type, is_farm, caps): continue
 		if _handle_element_event(ev, ev_type, caps): continue
 		if _corridor_view != null and _corridor_view.handle_m10_event(ev, ev_type, ppos, _debris_vfx, _audio, _cam_ctrl, _cinematics): continue
+		if _demo_props_view != null and _demo_props_view.handle_m11_event(ev, ev_type, _debris_vfx, _audio, _cam_ctrl, _rubble_sim): continue
 		_handle_stage_event(ev, ev_type, is_farm)
 
 
@@ -505,7 +505,7 @@ func _spawn_stage_clear_crumble(crumbled_var: Variant) -> void:
 			_debris_vfx.spawn_brick_break(d.get("pos", Vector3.ZERO), d.get("color", Color(0.65, 0.62, 0.56)), VoxelTypes.BrickKind.STANDARD)
 		idx += stride; spawned += 1
 
-func _handle_falling_events(fall_evs: Array[Dictionary]) -> void:
+func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 	for d: Dictionary in fall_evs:
 		var pos: Vector3 = d.get("pos", Vector3.ZERO); var count: int = int(d.get("count", 18))
 		var ev_t: String = str(d.get("type", "collapse_impact"))
@@ -516,6 +516,9 @@ func _handle_falling_events(fall_evs: Array[Dictionary]) -> void:
 				if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty():
 					_rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 11.5)
 				else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(count, 28), 11.5, 1.8, false)
+			if bool(d.get("crushes_structure", false)) and sim != null:
+				sim.apply_collapse_crush_impact(pos, count)
+				if _xray_view != null: _xray_view.mark_dirty()
 			if _audio != null: _audio.play_collapse(pos, count, VoxelTypes.AudioMaterial.STONE, 3.2)
 			_cam_ctrl.add_trauma(0.25)
 		elif ev_t == "collapse_dust": _debris_vfx.spawn_collapse_dust(pos, 4, 1.6)

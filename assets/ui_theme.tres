@@ -1,0 +1,11 @@
+[gd_resource type="Theme" load_steps=3 format=3]
+
+[ext_resource type="FontFile" path="res://assets/fonts/chakra_petch_semibold.res" id="1_semibold"]
+[ext_resource type="FontFile" path="res://assets/fonts/chakra_petch_bold.res" id="2_bold"]
+
+[resource]
+default_font = ExtResource("1_semibold")
+default_font_size = 14
+Button/fonts/font = ExtResource("2_bold")
+RichTextLabel/fonts/bold_font = ExtResource("2_bold")
+RichTextLabel/fonts/normal_font = ExtResource("1_semibold")

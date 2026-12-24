@@ -535,6 +535,18 @@ static func dispatch_sim_events(
 			"character_unlocked":
 				if steam != null: steam.trigger_rumble(0.48, 0.85, 0.20, 3)
 				wants_save = true
+			"rocket_tank_launch":
+				if steam != null: steam.trigger_rumble(0.32, 0.55, 0.14, 2)
+			"rocket_tank_detonate":
+				if steam != null: steam.trigger_blast_rumble(0.95)
+			"crane_cable_snap":
+				if steam != null: steam.trigger_rumble(0.42, 0.70, 0.16, 3)
+			"crane_pendulum_smash":
+				if steam != null: steam.trigger_blast_rumble(0.88)
+			"conduit_surge":
+				if steam != null: steam.trigger_blast_rumble(0.76)
+			"collapse_crush":
+				if steam != null: steam.trigger_blast_rumble(0.92)
 			"stage_clear":
 				if can_persist:
 					if steam != null and int(ev.get("stage_index", sim.stage_index)) == 0: steam.unlock_achievement("ACH_STAGE_CLEAR_1")

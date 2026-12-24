@@ -64,6 +64,9 @@ const MAT_HAZARD_CURB: int = 48
 const MAT_BRICK_TAN: int = 49
 const MAT_SPEED_ARMOR: int = 50
 const MAT_RESONANCE_CRYSTAL: int = 51
+const MAT_ROCKET_TANK: int = 52
+const MAT_CRANE_CABLE: int = 53
+const MAT_COPPER_CONDUIT: int = 54
 
 # Shader v_style constants (exact 1:1 match with shaders/voxel_teardown.gdshader)
 const STYLE_STONE: int = 0
@@ -264,6 +267,12 @@ static func _register_tactical_materials() -> void:
 		Color("#4E6888"), 0.35, 0.22, 0.92, 10, false, true, false, EL.NONE, AM.METAL, STYLE_REINFORCED))
 	_register(_make_mat(MAT_RESONANCE_CRYSTAL, BK.RESONANCE_CRYSTAL, 1, 320, 0,
 		Color("#52F5E8"), 2.40, 0.08, 0.18, 2, false, false, false, EL.NONE, AM.GLASS, STYLE_GLASS_ICE))
+	_register(_make_mat(MAT_ROCKET_TANK, BK.EXPLOSIVE, 1, 220, 0,
+		Color("#E8263A"), 1.25, 0.28, 0.65, 2, true, false, false, EL.NONE, AM.METAL, STYLE_EXPLOSIVE))
+	_register(_make_mat(MAT_CRANE_CABLE, BK.STANDARD, 1, 180, 0,
+		Color("#A8B4C4"), 0.15, 0.26, 0.90, 2, false, true, false, EL.NONE, AM.METAL, STYLE_METAL))
+	_register(_make_mat(MAT_COPPER_CONDUIT, BK.REINFORCED, 4, 260, 0,
+		Color("#E0843C"), 0.60, 0.24, 0.92, 8, false, true, false, EL.NONE, AM.METAL, STYLE_METAL))
 
 
 static func _make_mat(

@@ -5,6 +5,8 @@ const MAX_BODIES: int = 6
 const GRAVITY: float = 24.0
 const MAX_FALL_AGE: float = 2.2
 const SHATTER_SPEED_Y: float = 4.2
+const CRUSH_MIN_VOXELS: int = 28
+const CRUSH_MIN_SPEED_Y: float = 5.5
 const SURFACE_FLAGS: int = (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 
 
@@ -229,12 +231,11 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 		var xform := Transform3D(basis, slot.pos)
 		slot.mesh_inst.transform = xform
 
-		# Check impact against VoxelGrid ground / solid voxels using bottom shell probes.
+		# Check impact against VoxelGrid ground / solid structure voxels using bottom shell probes.
 		var hit_count: int = 0
+		var hit_solid_structure: bool = false
 		var ground_y: float = grid.sample_ground_y(slot.pos.x, slot.pos.z, slot.pos.y + 0.5) if grid != null else VoxelTypes.APRON_GROUND_Y
-		if slot.pos.y - slot.half_height <= ground_y + 0.08:
-			hit_count = 4
-		elif grid != null:
+		if grid != null:
 			var sample_n: int = slot.local_samples.size()
 			var stride: int = maxi(1, sample_n / 18)
 			for k: int in range(0, sample_n, stride):
@@ -242,11 +243,20 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 				var cell: Vector3i = grid.world_to_cell(wp)
 				if grid.is_solid(cell.x, cell.y, cell.z):
 					hit_count += 1
-					if hit_count >= 3:
+					if _is_structure_cell(grid, cell):
+						hit_solid_structure = true
+					if hit_count >= 3 and hit_solid_structure:
 						break
+		if slot.pos.y - slot.half_height <= ground_y + 0.08:
+			hit_count = maxi(hit_count, 4)
+			if grid != null and not hit_solid_structure:
+				var probe_cell: Vector3i = grid.world_to_cell(Vector3(slot.pos.x, ground_y - grid.voxel_size * 0.5, slot.pos.z))
+				if grid.is_solid(probe_cell.x, probe_cell.y, probe_cell.z) and _is_structure_cell(grid, probe_cell):
+					hit_solid_structure = true
 
+		var impact_speed: float = absf(slot.vel.y)
 		var should_shatter: bool = (
-			(hit_count >= 3 and (absf(slot.vel.y) >= SHATTER_SPEED_Y or slot.age >= 0.22))
+			(hit_count >= 3 and (impact_speed >= SHATTER_SPEED_Y or slot.age >= 0.22))
 			or slot.age >= MAX_FALL_AGE
 			or slot.pos.y < -2.0
 		)
@@ -257,12 +267,19 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			for k: int in range(n_pts):
 				rubble_pos[k] = xform * slot.local_samples[k]
 
+			var crushes_structure: bool = (
+				hit_solid_structure
+				and slot.voxel_count >= CRUSH_MIN_VOXELS
+				and impact_speed >= CRUSH_MIN_SPEED_Y
+			)
 			events.append({
 				"type": "collapse_impact",
 				"pos": slot.pos,
 				"count": slot.voxel_count,
 				"dominant_mat": slot.dominant_mat,
 				"spread_x": slot.spread_x,
+				"crushes_structure": crushes_structure,
+				"impact_speed": impact_speed,
 				"rubble_positions": rubble_pos,
 				"rubble_colors": slot.sample_colors.duplicate(),
 				"core_cells": slot.core_cells.duplicate(),
@@ -273,6 +290,13 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			slot.array_mesh.clear_surfaces()
 
 	return events
+
+
+static func _is_structure_cell(grid: VoxelGrid, cell: Vector3i) -> bool:
+	if cell.y < 1 or not grid.in_bounds(cell.x, cell.y, cell.z):
+		return false
+	var ci: int = grid.idx(cell.x, cell.y, cell.z)
+	return (grid.flags[ci] & VoxelGrid.FLAG_TERRAIN) == 0
 
 
 func _acquire_slot() -> FallingChunkSlot:

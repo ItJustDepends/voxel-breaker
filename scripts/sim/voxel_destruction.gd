@@ -561,17 +561,26 @@ func carve_crater(
 				if not opened.is_empty():
 					group_unlocks.append({"type": "vault_unlock", "group_id": gid, "count": opened.size(), "pos": wpos})
 
-	# Queue any chain-detonated explosives found in the blast.
+	# Queue any chain-detonated explosives found in the blast (MAT_ROCKET_TANK launches live rockets via DemoPropsSystem).
+	var rocket_tank_positions: Array[Vector3] = []
 	for e_idx: int in triggered_explosives:
 		var z: int = e_idx / slice
 		var rem: int = e_idx - z * slice
 		var y: int = rem / w
 		var x: int = rem - y * w
 		var exp_r: int = 5
+		var is_rocket_tank: bool = false
 		for dk: int in range(d_count):
 			if destroyed_indices[dk] == e_idx:
-				exp_r = maxi(4, mat_exp_radii[destroyed_mats[dk]])
+				if destroyed_mats[dk] == VoxelPalettes.MAT_ROCKET_TANK:
+					is_rocket_tank = true
+				else:
+					exp_r = maxi(4, mat_exp_radii[destroyed_mats[dk]])
 				break
+		if is_rocket_tank:
+			if rocket_tank_positions.size() < 4:
+				rocket_tank_positions.append(grid.cell_to_world_center(Vector3i(x, y, z)))
+			continue
 		if element == VoxelTypes.Element.FIRE:
 			exp_r += 1
 		_queue_explosion(x, y, z, exp_r, EXPLOSION_CHAIN_DELAY, 1, element)
@@ -607,10 +616,57 @@ func carve_crater(
 		"score_add": score_add,
 		"dominant_audio_mat": dom_audio,
 		"core_breaks": core_breaks,
+		"rocket_tank_positions": rocket_tank_positions,
 		"group_unlocks": group_unlocks,
 		"rubble_positions": rubble_positions,
 		"rubble_colors": rubble_colors,
 		"dirty_chunks": d_chunks,
+	}
+
+
+static func apply_collapse_crush(
+	grid: VoxelGrid,
+	pos: Vector3,
+	falling_mass: int,
+	seed_val: int = 0
+) -> Dictionary:
+	if grid == null or falling_mass < 28:
+		return {
+			"crushed": false,
+			"pos": pos,
+			"mass": falling_mass,
+			"radius": 0.0,
+			"destroyed_count": 0,
+			"rubble_positions": PackedVector3Array(),
+			"rubble_colors": PackedColorArray(),
+			"core_breaks": [],
+		}
+	var radius: float = clampf(sqrt(float(falling_mass)) * 0.28, 2.0, 5.5)
+	var raw_s: int = seed_val if seed_val != 0 else (
+		(int(roundf(pos.x * 13.0)) * 73856093)
+		^ (int(roundf(pos.y * 13.0)) * 19349663)
+		^ (int(roundf(pos.z * 13.0)) * 83492791)
+		^ (falling_mass * 977)
+	)
+	var safe_seed: int = int(raw_s & 0x7FFFFFFF)
+	if safe_seed <= 0:
+		safe_seed = 1
+	var power: float = clampf(22.0 + float(falling_mass) * 0.55, 28.0, 95.0)
+	var crater: Dictionary = grid.carve_crater(
+		pos, radius, power, VoxelTypes.Element.NONE, safe_seed,
+		Vector3.UP, Vector3(0.0, -14.0, 0.0), 0.0
+	)
+	var d_cnt: int = maxi(0, int(crater.get("destroyed_count", 0)))
+	return {
+		"crushed": d_cnt > 0,
+		"pos": pos,
+		"mass": falling_mass,
+		"radius": radius,
+		"destroyed_count": d_cnt,
+		"score_add": int(crater.get("score_add", 0)),
+		"rubble_positions": crater.get("rubble_positions", PackedVector3Array()),
+		"rubble_colors": crater.get("rubble_colors", PackedColorArray()),
+		"core_breaks": crater.get("core_breaks", []),
 	}
 
 

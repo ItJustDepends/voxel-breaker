@@ -131,6 +131,13 @@ static func build_all_streams() -> Dictionary:
 	streams[&"crate_pickup"] = _synth_crate_pickup()
 	streams[&"speed_deflect"] = _synth_speed_deflect()
 	streams[&"resonance_shatter"] = _synth_resonance_shatter()
+
+	# Milestone 11: Teardown Physics Toys & Crushing Collapses
+	streams[&"rocket_tank_hiss"] = _synth_rocket_tank_hiss()
+	streams[&"crane_cable_snap"] = _synth_crane_cable_snap()
+	streams[&"crane_smash"] = _synth_crane_smash()
+	streams[&"conduit_surge"] = _synth_conduit_surge()
+	streams[&"collapse_crush"] = _synth_collapse_crush()
 	return streams
 
 
@@ -3447,4 +3454,196 @@ static func _synth_resonance_shatter() -> AudioStreamWAV:
 		p4 += dp4
 		e_ring *= d_ring
 		e_sh *= d_sh
+	return _make_wav_from_pcm(bytes)
+
+
+# ==============================================================================
+# MILESTONE 11: TEARDOWN PHYSICS TOYS & CRUSHING COLLAPSES
+# ==============================================================================
+
+# Pressurized rocket fuel tank puncture pop + screaming turbulent thruster hiss
+static func _synth_rocket_tank_hiss() -> AudioStreamWAV:
+	var n: int = int(0.52 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_pop: float = 0.0
+	var p_whistle: float = 0.0
+	var p_roar: float = 0.0
+	var p_flut: float = 0.0
+	var e_pop: float = 0.85
+	var d_pop: float = exp(-72.0 * inv_sr)
+	var lp_roar: float = 0.0
+	var lp_hiss: float = 0.0
+	var s_seed: int = 511907
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_roar += (w - lp_roar) * 0.08
+		lp_hiss += (w - lp_hiss) * 0.34
+		var atk: float = minf(1.0, float(i) / (0.018 * float(SAMPLE_RATE)))
+		var tail: float = pow(maxf(0.0, 1.0 - u), 0.72)
+		var flut: float = 0.82 + 0.18 * sin(p_flut)
+		var pop: float = sin(p_pop) * e_pop * 0.55
+		var hiss: float = (w - lp_hiss) * 0.62 * atk * tail * flut
+		var roar: float = (lp_roar * 1.45 + sin(p_roar) * 0.18) * atk * tail * 0.48
+		var whistle: float = sin(p_whistle) * 0.17 * atk * pow(maxf(0.0, 1.0 - u), 1.15)
+		var s: float = tanh((pop + hiss + roar + whistle) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_pop += tau_inv * lerpf(720.0, 220.0, minf(1.0, u * 14.0))
+		p_whistle += tau_inv * lerpf(1180.0, 2680.0, u)
+		p_roar += tau_inv * lerpf(112.0, 178.0, u)
+		p_flut += tau_inv * 29.0
+		e_pop *= d_pop
+	return _make_wav_from_pcm(bytes)
+
+
+# High-tension steel crane cable whip-snap + metallic tension-release twang
+static func _synth_crane_cable_snap() -> AudioStreamWAV:
+	var n: int = int(0.40 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var e_crack: float = 1.0
+	var d_crack: float = exp(-58.0 * inv_sr)
+	var e_twang: float = 0.82
+	var d_twang: float = exp(-10.5 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 524311
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.24
+		var base_hz: float = 165.0 + 840.0 * exp(-u * 6.8)
+		var twang: float = (sin(p1) * 0.46 + sin(p2) * 0.30 + sin(p3) * 0.18) * e_twang
+		var crack: float = (w - lp) * e_crack * 0.92
+		var s: float = tanh((twang + crack) * 1.28)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p1 += tau_inv * base_hz
+		p2 += tau_inv * base_hz * 2.74
+		p3 += tau_inv * base_hz * 4.19
+		e_crack *= d_crack
+		e_twang *= d_twang
+	return _make_wav_from_pcm(bytes)
+
+
+# Heavy steel crane counterweight pendulum slam: seismic sub + anvil girder clang + masonry crunch
+static func _synth_crane_smash() -> AudioStreamWAV:
+	var n: int = int(0.58 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_sub: float = 0.0
+	var p_m1: float = 0.0
+	var p_m2: float = 0.0
+	var p_m3: float = 0.0
+	var e_sub: float = 1.0
+	var d_sub: float = exp(-6.2 * inv_sr)
+	var e_met: float = 0.78
+	var d_met: float = exp(-12.5 * inv_sr)
+	var e_crunch: float = 0.95
+	var d_crunch: float = exp(-11.0 * inv_sr)
+	var lp_low: float = 0.0
+	var lp_mid: float = 0.0
+	var s_seed: int = 537619
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_low += (w - lp_low) * 0.07
+		lp_mid += (w - lp_mid) * 0.30
+		var sub_hz: float = 36.0 + 74.0 * exp(-u * 14.0)
+		var sub: float = sin(p_sub) * e_sub * 0.68
+		var clang: float = (sin(p_m1) * 0.42 + sin(p_m2) * 0.32 + sin(p_m3) * 0.22) * e_met * 0.52
+		var crunch: float = (lp_low * 1.35 + (lp_mid - lp_low) * 1.15 + (w - lp_mid) * 0.45) * e_crunch * 0.62
+		var s: float = tanh((sub + clang + crunch) * 1.25)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_sub += tau_inv * sub_hz
+		p_m1 += tau_inv * 284.0
+		p_m2 += tau_inv * 613.0
+		p_m3 += tau_inv * 1094.0
+		e_sub *= d_sub
+		e_met *= d_met
+		e_crunch *= d_crunch
+	return _make_wav_from_pcm(bytes)
+
+
+# Copper electrical conduit high-voltage surge: transformer hum + rapid arc crackle + rising plasma sweep
+static func _synth_conduit_surge() -> AudioStreamWAV:
+	var n: int = int(0.44 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_hum1: float = 0.0
+	var p_hum2: float = 0.0
+	var p_sweep: float = 0.0
+	var lp: float = 0.0
+	var s_seed: int = 549203
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.32
+		var env: float = minf(1.0, float(i) / (0.015 * float(SAMPLE_RATE))) * pow(maxf(0.0, 1.0 - u), 1.15)
+		var hum: float = (sin(p_hum1) * 0.42 + sin(p_hum2) * 0.34 + sin(p_hum2 * 2.0) * 0.16) * 0.48
+		var spike: float = (w - lp) * (1.85 if absf(w) > 0.84 else 0.42) * 0.62
+		var sweep: float = sin(p_sweep) * 0.28 * pow(maxf(0.0, 1.0 - u), 0.75)
+		var s: float = tanh((hum + spike + sweep) * env * 1.32)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_hum1 += tau_inv * 60.0
+		p_hum2 += tau_inv * 120.0
+		p_sweep += tau_inv * lerpf(620.0, 1520.0, u)
+	return _make_wav_from_pcm(bytes)
+
+
+# Multi-ton crushing collapse impact: seismic pancake slam + staggered floor-buckle crunches + rubble shear
+static func _synth_collapse_crush() -> AudioStreamWAV:
+	var n: int = int(0.64 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var c1_i: int = int(0.075 * SAMPLE_RATE)
+	var c2_i: int = int(0.165 * SAMPLE_RATE)
+	var p_sub: float = 0.0
+	var e_sub: float = 1.0
+	var d_sub: float = exp(-5.0 * inv_sr)
+	var e_grind: float = 0.95
+	var d_grind: float = exp(-6.8 * inv_sr)
+	var lp_lo: float = 0.0
+	var lp_mid: float = 0.0
+	var s_seed: int = 561733
+	for i: int in range(n):
+		if i == c1_i:
+			e_grind = minf(1.0, e_grind + 0.52)
+			e_sub = minf(1.0, e_sub + 0.34)
+		elif i == c2_i:
+			e_grind = minf(1.0, e_grind + 0.36)
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_lo += (w - lp_lo) * 0.055
+		lp_mid += (w - lp_mid) * 0.24
+		var sub_hz: float = 28.0 + 58.0 * exp(-u * 10.5)
+		var sub: float = sin(p_sub) * e_sub * 0.68
+		var grind: float = (lp_lo * 1.65 + (lp_mid - lp_lo) * 1.05 + (w - lp_mid) * 0.30) * e_grind * 0.64
+		var s: float = tanh((sub + grind) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_sub += tau_inv * sub_hz
+		e_sub *= d_sub
+		e_grind *= d_grind
 	return _make_wav_from_pcm(bytes)

@@ -48,7 +48,11 @@ const EquipmentSystemScript := preload("res://scripts/incremental/equipment_syst
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const MusicDirectorScript := preload("res://scripts/view/music_director.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const DemoPropsSystemScript := preload("res://scripts/sim/demo_props_system.gd")
 const CorridorPowerupViewScript := preload("res://scripts/view/corridor_powerup_view.gd")
+const DemoPropsViewScript := preload("res://scripts/view/demo_props_view.gd")
+const FallingBodyPoolScript := preload("res://scripts/view/falling_voxel_body.gd")
+const BiomeAtmosphereScript := preload("res://scripts/view/biome_atmosphere.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -86,6 +90,7 @@ func _init() -> void:
 	_test_milestone7_prestige_tree_and_auto_foreman()
 	_test_milestone8_equipment_museum_and_custom_vox()
 	_test_milestone10_characters_weapons_tactical_bricks_and_corridor()
+	_test_milestone11_demo_props_crushing_collapse_and_atmosphere()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -3581,6 +3586,273 @@ func _test_milestone10_characters_weapons_tactical_bricks_and_corridor() -> void
 		stages_tac_ok and proc_det_ok and boss_tac_ok,
 		"M10 Stage Tactical Clusters: stages 2..6=%s, procedural det/clusters=%s (SA=%d RC=%d), boss flanks=%s (SA=%d RC=%d)"
 		% [str(stages_tac_ok), str(proc_det_ok), proc_sa, proc_rc, str(boss_tac_ok), boss_sa, boss_rc]
+	)
+
+
+# ==============================================================================
+# Milestone 11: Teardown Physics Toys (Rocket Tanks, Wrecking Cranes, Copper
+# Conduits), Crushing Collapse, FallingBodyPool & BiomeAtmosphere
+# ==============================================================================
+func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
+	# 1) Pressurized Rocket Fuel Tanks (MAT_ROCKET_TANK = 52): launch -> 1.2s tunnel -> r=6.0 detonate
+	var sim_r := GameSim.new()
+	sim_r.load_incremental_stage(0, 0, 1, false)
+	sim_r.grid.clear()
+	sim_r.grid.fill_box(0, 0, 0, sim_r.grid.width - 1, 0, sim_r.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_r.grid.fill_box(22, 1, 14, 42, 16, 44, VoxelPalettes.MAT_BRICK_RED)
+	sim_r.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_r.grid.set_voxel(32, 8, 44, VoxelPalettes.MAT_ROCKET_TANK)
+	sim_r.phase = VoxelTypes.GamePhase.PLAYING
+	var rem_r0: int = sim_r.grid.remaining_destructible
+	var rocket_pos: Vector3 = sim_r.grid.cell_to_world_center(Vector3i(32, 8, 44))
+	var launch_evs: Array[Dictionary] = []
+	var rid: int = sim_r.demo_props.launch_rocket_tank(rocket_pos, Vector3(0.0, 0.0, -1.0), launch_evs)
+	var saw_launch: bool = (rid >= 0 and not launch_evs.is_empty() and str(launch_evs[0].get("type", "")) == "rocket_tank_launch")
+	var saw_detonate: bool = false
+	var det_destroyed: int = 0
+	for _t: int in range(165): # 1.375s > 1.2s flight duration
+		for ev: Dictionary in sim_r.step(DT):
+			if str(ev.get("type", "")) == "rocket_tank_detonate":
+				saw_detonate = true
+				det_destroyed = int(ev.get("destroyed_count", 0))
+	var total_r_vox: int = rem_r0 - sim_r.grid.remaining_destructible
+	_assert(
+		VoxelPalettes.MAT_ROCKET_TANK == 52 and saw_launch and saw_detonate and det_destroyed >= 30 and total_r_vox >= 100,
+		"M11 Rocket Fuel Tank: launch=%s detonate=%s det_vox=%d total_vox=%d"
+		% [str(saw_launch), str(saw_detonate), det_destroyed, total_r_vox]
+	)
+
+	# 2) Suspended Wrecking Cranes (MAT_CRANE_CABLE = 53): scan_stage_props -> sever -> 1.4s pendulum smash
+	var sim_c := GameSim.new()
+	sim_c.load_incremental_stage(0, 0, 1, false)
+	sim_c.grid.clear()
+	sim_c.grid.fill_box(0, 0, 0, sim_c.grid.width - 1, 0, sim_c.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_c.grid.fill_box(22, 1, 20, 44, 16, 40, VoxelPalettes.MAT_CONCRETE)
+	sim_c.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	# Vertical 6-cell crane cable column overhanging masonry wall
+	sim_c.grid.fill_box(20, 12, 30, 20, 18, 30, VoxelPalettes.MAT_CRANE_CABLE)
+	var found_cranes: int = sim_c.demo_props.scan_stage_props(sim_c.grid)
+	sim_c.phase = VoxelTypes.GamePhase.PLAYING
+	var rem_c0: int = sim_c.grid.remaining_destructible
+	# Sever one cable cell -> step through 1.5s damped pendulum swing
+	sim_c.grid.damage_cell(Vector3i(20, 15, 30), 99, true)
+	var saw_snap: bool = false
+	var smash_count: int = 0
+	for _t: int in range(195):
+		for ev: Dictionary in sim_c.step(DT):
+			var et: String = str(ev.get("type", ""))
+			if et == "crane_cable_snap":
+				saw_snap = true
+			elif et == "crane_pendulum_smash":
+				smash_count += 1
+	var crane_vox: int = rem_c0 - sim_c.grid.remaining_destructible
+	_assert(
+		VoxelPalettes.MAT_CRANE_CABLE == 53 and found_cranes == 1 and saw_snap and smash_count >= 2 and crane_vox >= 40,
+		"M11 Wrecking Crane: scanned=%d snap=%s smashes=%d destroyed=%d"
+		% [found_cranes, str(saw_snap), smash_count, crane_vox]
+	)
+
+	# 3) Copper Electrical Conduits (MAT_COPPER_CONDUIT = 54): Lightning BFS surge detonates explosives & cracks masonry
+	var sim_e := GameSim.new()
+	sim_e.load_incremental_stage(0, 0, 1, false)
+	sim_e.grid.clear()
+	sim_e.grid.fill_box(0, 0, 0, sim_e.grid.width - 1, 0, sim_e.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_e.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_e.grid.fill_box(24, 6, 34, 35, 6, 34, VoxelPalettes.MAT_COPPER_CONDUIT) # 12 connected copper cells
+	sim_e.grid.fill_box(24, 5, 34, 35, 5, 34, VoxelPalettes.MAT_BRICK_RED)      # adjacent masonry
+	sim_e.grid.set_voxel(36, 6, 34, VoxelPalettes.MAT_ROCKET_TANK)              # adjacent rocket tank explosive
+	var surge_evs: Array[Dictionary] = []
+	var surge_res: Dictionary = sim_e.demo_props.trigger_conduit_surge(sim_e, Vector3i(24, 6, 34), surge_evs)
+	var saw_surge_ev: bool = false
+	var saw_chained_rocket: bool = false
+	for ev: Dictionary in surge_evs:
+		var et: String = str(ev.get("type", ""))
+		if et == "conduit_surge":
+			saw_surge_ev = true
+		elif et == "rocket_tank_launch":
+			saw_chained_rocket = true
+	_assert(
+		VoxelPalettes.MAT_COPPER_CONDUIT == 54
+		and saw_surge_ev and saw_chained_rocket
+		and int(surge_res.get("cell_count", 0)) == 12
+		and int(surge_res.get("explosives_triggered", 0)) >= 1
+		and int(surge_res.get("masonry_cracked", 0)) >= 10,
+		"M11 Copper Conduit Lightning BFS: cells=%d exp=%d masonry=%d chained_rocket=%s"
+		% [int(surge_res.get("cell_count", 0)), int(surge_res.get("explosives_triggered", 0)), int(surge_res.get("masonry_cracked", 0)), str(saw_chained_rocket)]
+	)
+
+	# 4) Crushing Collapse (GameSim.apply_collapse_crush_impact + FallingBodyPool structure vs floor detection)
+	var sim_cr := GameSim.new()
+	sim_cr.load_incremental_stage(0, 0, 1, false)
+	sim_cr.grid.clear()
+	sim_cr.grid.fill_box(0, 0, 0, sim_cr.grid.width - 1, 0, sim_cr.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_cr.grid.fill_box(24, 1, 28, 38, 6, 38, VoxelPalettes.MAT_BRICK_RED)
+	sim_cr.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	var crush_pos: Vector3 = sim_cr.grid.cell_to_world_center(Vector3i(31, 6, 33))
+	var light_res: Dictionary = sim_cr.apply_collapse_crush_impact(crush_pos, 20) # < 28 threshold -> ignored
+	var heavy_res: Dictionary = sim_cr.apply_collapse_crush_impact(crush_pos, 100) # >= 28 -> r=2.80 crater
+	var saw_crush_ev: bool = false
+	for ev: Dictionary in sim_cr.step(DT):
+		if str(ev.get("type", "")) == "collapse_crush":
+			saw_crush_ev = true
+
+	# FallingBodyPool: heavy structure impact -> crushes_structure=true; bare bedrock floor -> crushes_structure=false
+	var pool: Node3D = FallingBodyPoolScript.new()
+	var g_fb := VoxelGrid.new()
+	g_fb.set_plot_tier(0)
+	g_fb.clear()
+	g_fb.fill_box(0, 0, 0, g_fb.width - 1, 0, g_fb.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g_fb.fill_box(26, 1, 28, 36, 4, 38, VoxelPalettes.MAT_BRICK_RED)
+	var struct_top: Vector3 = g_fb.cell_to_world_center(Vector3i(31, 4, 33))
+	var pts_h := PackedVector3Array()
+	var cols_h := PackedColorArray()
+	for k: int in range(36):
+		pts_h.append(struct_top + Vector3(0.0, 4.5 + float(k % 3) * 0.25, 0.0))
+		cols_h.append(Color.ORANGE_RED)
+	pool.spawn_from_collapse_event({
+		"pos": struct_top + Vector3(0.0, 4.5, 0.0), "count": 36,
+		"dominant_mat": VoxelTypes.AudioMaterial.STONE, "spread_x": 1.4,
+		"positions": pts_h, "colors": cols_h, "mesh_arrays": [], "core_cells": PackedInt32Array(),
+	}, struct_top)
+	var heavy_crushed: bool = false
+	for _t: int in range(120):
+		for ev: Dictionary in pool.step(g_fb, DT):
+			if str(ev.get("type", "")) == "collapse_impact" and bool(ev.get("crushes_structure", false)):
+				heavy_crushed = true
+		if heavy_crushed:
+			break
+
+	# Bare bedrock floor impact with heavy chunk -> crushes_structure must stay false
+	var floor_pos: Vector3 = g_fb.cell_to_world_center(Vector3i(10, 1, 10))
+	var pts_f := PackedVector3Array()
+	var cols_f := PackedColorArray()
+	for k: int in range(36):
+		pts_f.append(floor_pos + Vector3(0.0, 4.5 + float(k % 3) * 0.25, 0.0))
+		cols_f.append(Color.GRAY)
+	pool.spawn_from_collapse_event({
+		"pos": floor_pos + Vector3(0.0, 4.5, 0.0), "count": 36,
+		"dominant_mat": VoxelTypes.AudioMaterial.STONE, "spread_x": 1.4,
+		"positions": pts_f, "colors": cols_f, "mesh_arrays": [], "core_cells": PackedInt32Array(),
+	}, floor_pos)
+	var floor_impact_seen: bool = false
+	var floor_crushed: bool = false
+	for _t: int in range(120):
+		for ev: Dictionary in pool.step(g_fb, DT):
+			if str(ev.get("type", "")) == "collapse_impact":
+				floor_impact_seen = true
+				if bool(ev.get("crushes_structure", false)):
+					floor_crushed = true
+		if floor_impact_seen:
+			break
+	pool.free()
+	_assert(
+		not bool(light_res.get("crushed", true))
+		and bool(heavy_res.get("crushed", false))
+		and int(heavy_res.get("destroyed_count", 0)) >= 20
+		and saw_crush_ev and heavy_crushed and floor_impact_seen and not floor_crushed,
+		"M11 Crushing Collapse & FallingBodyPool: light=ignored heavy=%dvox crush_ev=%s structCrush=%s floorCrush=%s"
+		% [int(heavy_res.get("destroyed_count", 0)), str(saw_crush_ev), str(heavy_crushed), str(floor_crushed)]
+	)
+
+	# 5) BiomeAtmosphere (all 5 biomes + Clockwork Gorge lightning) & DemoPropsView snapshot sync (0 leaks)
+	var atmo: Node3D = BiomeAtmosphereScript.new()
+	var env := Environment.new()
+	var sky_m := ProceduralSkyMaterial.new()
+	var k_lt := DirectionalLight3D.new()
+	var r_lt := DirectionalLight3D.new()
+	atmo.setup(env, sky_m, k_lt, r_lt)
+	var all_biomes_ok: bool = true
+	for bid: int in [
+		VoxelTypes.BiomeId.GOLDEN_VIADUCT,
+		VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
+		VoxelTypes.BiomeId.NORDIC_FROSTSPIRE,
+		VoxelTypes.BiomeId.CLOCKWORK_GORGE,
+		VoxelTypes.BiomeId.SUNSET_FORTRESS,
+	]:
+		atmo.apply_biome(bid)
+		if atmo.get_current_biome() != bid:
+			all_biomes_ok = false
+	atmo.apply_biome(VoxelTypes.BiomeId.CLOCKWORK_GORGE)
+	atmo._flash_cd = 0.01
+	atmo.tick(0.05)
+	atmo.tick(0.05)
+	var gorge_flash_ok: bool = r_lt.light_energy > 0.45
+	atmo.free()
+	k_lt.free()
+	r_lt.free()
+
+	var dp_view: Node3D = DemoPropsViewScript.new()
+	var fake_snap: Dictionary = {
+		"rockets": [{"id": 0, "active": true, "pos": Vector3(0.0, 6.0, -14.0), "vel": Vector3(0.0, 2.0, -20.0), "dir": Vector3.FORWARD, "ttl": 0.9, "max_ttl": 1.2}],
+		"cranes": [{"id": 0, "active": true, "snapped": true, "settled": false, "pivot": Vector3(0.0, 14.0, -16.0), "bob_pos": Vector3(3.0, 9.0, -16.0), "cable_length": 5.8, "swing_dir": Vector3.RIGHT, "angle": 0.5, "ttl": 0.8, "max_ttl": 1.4}],
+		"surges": [{"id": 0, "active": true, "pos": Vector3(2.0, 5.0, -15.0), "from_pos": Vector3(-2.0, 5.0, -15.0), "progress": 0.5, "ttl": 0.3}],
+	}
+	dp_view.sync_from_snapshot(fake_snap, 0.016)
+	var dpv_ok: bool = dp_view.get_active_rocket_count() == 1 and dp_view.get_active_crane_count() == 1 and dp_view.get_active_surge_count() >= 1
+	dp_view.clear()
+	dpv_ok = dpv_ok and dp_view.get_active_rocket_count() == 0 and dp_view.get_active_crane_count() == 0 and dp_view.get_active_surge_count() == 0
+	dp_view.free()
+	_assert(
+		all_biomes_ok and gorge_flash_ok and dpv_ok,
+		"M11 BiomeAtmosphere (5 biomes + Clockwork flash=%s) & DemoPropsView sync/clear=%s verified (0 leaks)"
+		% [str(gorge_flash_ok), str(dpv_ok)]
+	)
+
+	# 6) M11 Stage Interactive Toy Placement (Stages 1..6, Procedural SHA-256 determinism & Boss flanks)
+	var dp_scan := DemoPropsSystemScript.new()
+	var st_toys_ok: bool = true
+	var g_m11 := VoxelGrid.new()
+	for pair: Array in [[1, 0], [2, 1], [3, 1], [4, 2], [5, 2], [6, 3]]:
+		var s_i: int = int(pair[0])
+		var t_i: int = int(pair[1])
+		g_m11.set_plot_tier(t_i)
+		StageBuilder.build_incremental_stage(s_i, t_i, 1, g_m11)
+		var r_cnt: int = 0
+		var c_cnt: int = 0
+		for mi: int in range(g_m11.materials.size()):
+			var mv: int = g_m11.materials[mi]
+			if mv == VoxelPalettes.MAT_ROCKET_TANK:
+				r_cnt += 1
+			elif mv == VoxelPalettes.MAT_COPPER_CONDUIT:
+				c_cnt += 1
+		var cranes_found: int = dp_scan.scan_stage_props(g_m11)
+		if r_cnt < 1 or c_cnt < 4 or cranes_found < 1 or g_m11.remaining_cores < 1:
+			st_toys_ok = false
+
+	var g_mp1 := VoxelGrid.new()
+	var g_mp2 := VoxelGrid.new()
+	g_mp1.set_plot_tier(1)
+	g_mp2.set_plot_tier(1)
+	ProceduralStageBuilderScript.build_procedural_stage(g_mp1, 20261224, 1, 2)
+	ProceduralStageBuilderScript.build_procedural_stage(g_mp2, 20261224, 1, 2)
+	var mp_cranes: int = dp_scan.scan_stage_props(g_mp1)
+	var mp_rk: int = 0
+	var mp_cu: int = 0
+	for mi: int in range(g_mp1.materials.size()):
+		var mv: int = g_mp1.materials[mi]
+		if mv == VoxelPalettes.MAT_ROCKET_TANK:
+			mp_rk += 1
+		elif mv == VoxelPalettes.MAT_COPPER_CONDUIT:
+			mp_cu += 1
+	var mp_ok: bool = (g_mp1.materials == g_mp2.materials and mp_rk >= 2 and mp_cu >= 4 and mp_cranes >= 2)
+
+	var g_mb := VoxelGrid.new()
+	g_mb.set_plot_tier(2)
+	BossStageBuilderScript.build_boss_stage(g_mb, "iron_cathedral", 2, 2)
+	var mb_cranes: int = dp_scan.scan_stage_props(g_mb)
+	var mb_rk: int = 0
+	var mb_cu: int = 0
+	for mi: int in range(g_mb.materials.size()):
+		var mv: int = g_mb.materials[mi]
+		if mv == VoxelPalettes.MAT_ROCKET_TANK:
+			mb_rk += 1
+		elif mv == VoxelPalettes.MAT_COPPER_CONDUIT:
+			mb_cu += 1
+	var mb_ok: bool = (mb_rk >= 2 and mb_cu >= 4 and mb_cranes >= 2 and g_mb.remaining_cores >= 1)
+	_assert(
+		st_toys_ok and mp_ok and mb_ok,
+		"M11 Stage Demo Toys: stages 1..6=%s, proc det/toys=%s (rk=%d cu=%d cr=%d), boss=%s (rk=%d cu=%d cr=%d)"
+		% [str(st_toys_ok), str(mp_ok), mp_rk, mp_cu, mp_cranes, str(mb_ok), mb_rk, mb_cu, mb_cranes]
 	)
 
 

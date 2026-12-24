@@ -166,6 +166,7 @@ static func build_procedural_stage(
 			called_shot = _build_layout_courtyard_bastion(grid, theme, rng, clamped_tier, crust_max_z, norm_seed, cores_placed)
 
 	_place_tactical_m10_clusters(grid, clamped_tier, crust_max_z)
+	_place_m11_demo_toys(grid, clamped_tier, crust_max_z)
 	_place_forecourt_kit(grid, theme, rng, clamped_tier, crust_max_z, norm_seed)
 	_tag_called_shot_safe(
 		grid,
@@ -740,6 +741,29 @@ static func _place_tactical_m10_clusters(grid: VoxelGrid, tier: int, crust_max_z
 	var res_dx: int = maxi(10, w / 4 - 2)
 	_safe_paint_tactical(grid, cx - res_dx, 4, z_tact - 2, cx - res_dx + 1, 7, z_tact - 1, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
 	_safe_paint_tactical(grid, cx + res_dx - 1, 4, z_tact - 2, cx + res_dx, 7, z_tact - 1, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+
+
+static func _place_m11_demo_toys(grid: VoxelGrid, tier: int, crust_max_z: int) -> void:
+	var P := VoxelPalettes
+	var w: int = grid.width
+	var cx: int = w / 2
+	var z_tact: int = clampi(int(crust_max_z * 0.62), 14, crust_max_z - 9)
+	var r_dx: int = maxi(9, w / 5)
+	# Twin pressurized Rocket Fuel Tanks wired together by a Copper Conduit busbar
+	_safe_paint_tactical(grid, cx - r_dx, 4, z_tact + 2, cx - r_dx + 1, 6, z_tact + 3, P.MAT_ROCKET_TANK, crust_max_z)
+	_safe_paint_tactical(grid, cx + r_dx - 1, 4, z_tact + 2, cx + r_dx, 6, z_tact + 3, P.MAT_ROCKET_TANK, crust_max_z)
+	_safe_paint_tactical(grid, cx - r_dx, 4, z_tact + 1, cx + r_dx, 4, z_tact + 1, P.MAT_COPPER_CONDUIT, crust_max_z)
+	# Suspended Wrecking Crane derrick(s) with clean vertical >=6-cell MAT_CRANE_CABLE columns
+	var mast_top: int = mini(grid.height - 6, 17 + tier * 2)
+	var z_crane: int = clampi(z_tact - 5, 10, crust_max_z - 11)
+	_safe_paint_tactical(grid, 6, 4, z_crane, 6, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, 6, mast_top, z_crane, 10, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+	_safe_paint_tactical(grid, 10, mast_top - 6, z_crane, 10, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
+	if tier >= 1:
+		var rx: int = w - 7
+		_safe_paint_tactical(grid, rx, 4, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+		_safe_paint_tactical(grid, rx - 4, mast_top, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
+		_safe_paint_tactical(grid, rx - 4, mast_top - 6, z_crane, rx - 4, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
 
 
 static func _safe_paint_tactical(

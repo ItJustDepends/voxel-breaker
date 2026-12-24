@@ -24,7 +24,8 @@ enum {
 	CD_COMBO_BREAK, CD_CASCADE_BASS, CD_FINAL_SLOWMO, CD_TIER_EVO, CD_RECORD, CD_SHOCKWAVE,
 	CD_VOID, CD_EVO_IMPACT, CD_EVO_UNLOCK, CD_BOSS_INTRO, CD_BOSS_PHASE, CD_BOSS_DEFEAT,
 	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
-	CD_SPEED_DEFLECT, CD_RESONANCE, CD_COUNT
+	CD_SPEED_DEFLECT, CD_RESONANCE, CD_ROCKET_HISS, CD_CRANE_SNAP, CD_CRANE_SMASH,
+	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_COUNT
 }
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
@@ -722,6 +723,32 @@ func play_speed_deflect(pos: Vector3 = Vector3.ZERO) -> void:
 
 func play_resonance_shatter(pos: Vector3 = Vector3.ZERO) -> void:
 	_play_world_cd(CD_RESONANCE, 65, &"resonance_shatter", pos, -1.4, _rr(0.96, 1.06))
+
+
+func play_rocket_tank_hiss(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_cd(CD_ROCKET_HISS, 75, &"rocket_tank_hiss", pos, -1.6, _rr(0.94, 1.08))
+
+
+func play_crane_cable_snap(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_CRANE_SNAP, 90, &"crane_cable_snap", pos, -2.2, -1.8, 0.96, 1.06)
+
+
+func play_crane_smash(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_CRANE_SMASH, 85, &"crane_smash", pos, -1.4, -0.8, 0.92, 1.04)
+
+
+func play_conduit_surge(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_cd(CD_CONDUIT_SURGE, 55, &"conduit_surge", pos, -1.8, _rr(0.92, 1.12))
+
+
+func play_collapse_crush(mass: int = 40, pos: Vector3 = Vector3.ZERO) -> void:
+	if not _try_cooldown_slot(CD_COLLAPSE_CRUSH, 130):
+		return
+	var m: float = clampf(float(maxi(1, mass)) / 180.0, 0.0, 1.0)
+	var pit: float = lerpf(1.08, 0.78, m) * _rr(0.96, 1.04)
+	_play_world(&"collapse_crush", _world_pos(pos), lerpf(-4.2, -0.4, m), pit)
+	if mass >= 50:
+		_play_impact(&"collapse_crush", -5.8, pit * 0.92)
 
 
 func play_dash() -> void:
