@@ -97,6 +97,14 @@ var _beam_active: PackedByteArray = PackedByteArray()
 var _active_beam_count: int = 0
 var _beam_cursor: int = 0
 
+# Pooled 3D Demolition Finisher Target Beacon (hidden & 0 draw calls when inactive)
+var _finisher_beacon: Node3D
+var _finisher_ring: MeshInstance3D
+var _finisher_ring_mat: StandardMaterial3D
+var _finisher_needle: MeshInstance3D
+var _finisher_needle_mat: StandardMaterial3D
+var _finisher_dust_accum: float = 0.0
+
 var _time: float = 0.0
 
 
@@ -116,6 +124,7 @@ func _ensure_initialized() -> void:
 	_setup_flash_cores()
 	_setup_shockwaves()
 	_setup_orbital_beams()
+	_setup_finisher_beacon()
 
 
 func set_rubble_sim(sim_node: Node) -> void:
@@ -548,6 +557,46 @@ func _setup_orbital_beams() -> void:
 		_beam_mats.append(mat)
 
 
+func _setup_finisher_beacon() -> void:
+	_finisher_beacon = Node3D.new()
+	_finisher_beacon.name = "FinisherTargetBeacon"
+	_finisher_beacon.visible = false
+	add_child(_finisher_beacon)
+
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 1.15
+	ring_mesh.outer_radius = 1.44
+	ring_mesh.rings = 8
+	ring_mesh.ring_segments = 4
+	_finisher_ring_mat = StandardMaterial3D.new()
+	_finisher_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_finisher_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_finisher_ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_finisher_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_finisher_ring_mat.albedo_color = Color(1.0, 0.84, 0.22, 0.90)
+	_finisher_ring = MeshInstance3D.new()
+	_finisher_ring.name = "FinisherRing"
+	_finisher_ring.mesh = ring_mesh
+	_finisher_ring.material_override = _finisher_ring_mat
+	_finisher_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_finisher_beacon.add_child(_finisher_ring)
+
+	var needle_mesh := BoxMesh.new()
+	needle_mesh.size = Vector3(0.24, 11.5, 0.24)
+	_finisher_needle_mat = StandardMaterial3D.new()
+	_finisher_needle_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_finisher_needle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_finisher_needle_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_finisher_needle_mat.albedo_color = Color(1.0, 0.36, 0.86, 0.65)
+	_finisher_needle = MeshInstance3D.new()
+	_finisher_needle.name = "FinisherNeedle"
+	_finisher_needle.mesh = needle_mesh
+	_finisher_needle.material_override = _finisher_needle_mat
+	_finisher_needle.position = Vector3(0.0, 5.75, 0.0)
+	_finisher_needle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_finisher_beacon.add_child(_finisher_needle)
+
+
 func warm_up() -> void:
 	_ensure_initialized()
 	var offscreen := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.01), Vector3(0.0, -45.0, 8.0))
@@ -585,6 +634,9 @@ func clear_all() -> void:
 				_beam_active[i] = 0
 				_beams[i].visible = false
 		_active_beam_count = 0
+	if _finisher_beacon != null:
+		_finisher_beacon.visible = false
+	_finisher_dust_accum = 0.0
 
 
 func spawn_brick_hit(pos: Vector3, color: Color, audio_mat: int = -1) -> void:
@@ -1449,6 +1501,61 @@ func spawn_equipment_drop_burst(pos: Vector3, rarity: String = "legendary") -> v
 	_spawn_shockwave(pos, Vector3.BACK, 5.6 if is_leg else 3.6, 0.40, bright_col)
 	_emit_embers(pos, bright_col, _scaled_count(36 if is_leg else 22), 7.5, 21.0)
 	_emit_shards(pos, main_col, _scaled_count(22 if is_leg else 12), 6.0, 16.0)
+
+
+func is_finisher_beacon_visible() -> bool:
+	return _finisher_beacon != null and _finisher_beacon.visible
+
+
+func sync_finisher_beacon(armed: bool, target_pos: Vector3, dt: float) -> void:
+	_ensure_initialized()
+	if _finisher_beacon == null:
+		return
+	if not armed:
+		if _finisher_beacon.visible:
+			_finisher_beacon.visible = false
+		_finisher_dust_accum = 0.0
+		return
+	_finisher_beacon.visible = true
+	_finisher_beacon.position = target_pos
+	var pulse: float = 0.5 + 0.5 * sin(_time * 7.5)
+	var ring_sc: float = lerpf(0.92, 1.32, pulse)
+	_finisher_ring.scale = Vector3(ring_sc, 1.0, ring_sc)
+	_finisher_ring.rotation = Vector3(sin(_time * 2.4) * 0.22, _time * 2.8, cos(_time * 2.1) * 0.18)
+	var gold := Color(1.0, 0.86, 0.20, 0.92)
+	var mag := Color(1.0, 0.28, 0.84, 0.92)
+	_finisher_ring_mat.albedo_color = gold.lerp(mag, pulse)
+	var needle_w: float = lerpf(0.75, 1.35, 1.0 - pulse)
+	_finisher_needle.scale = Vector3(needle_w, 1.0, needle_w)
+	_finisher_needle.rotation.y = -_time * 3.6
+	var n_col: Color = mag.lerp(gold, pulse)
+	n_col.a = lerpf(0.42, 0.78, pulse)
+	_finisher_needle_mat.albedo_color = n_col
+
+	_finisher_dust_accum += clampf(dt, 0.0, 0.1)
+	if _finisher_dust_accum >= 0.16:
+		_finisher_dust_accum = 0.0
+		if _can_spawn_smoke(target_pos):
+			_emit_smoke_cubes(target_pos, Color(0.66, 0.60, 0.52), _scaled_count(3), 0.9, 2.8, 0.78)
+		_emit_embers(target_pos, Color(1.0, 0.72, 0.22), _scaled_count(4), 3.0, 8.5)
+
+
+func spawn_finisher_climax(pos: Vector3) -> void:
+	_ensure_initialized()
+	if _finisher_beacon != null:
+		_finisher_beacon.visible = false
+	_finisher_dust_accum = 0.0
+	var gold := Color(1.0, 0.82, 0.20, 1.0)
+	var blaze := Color(1.0, 0.48, 0.12, 1.0)
+	spawn_blast_light(pos + Vector3(0.0, 1.8, 0.0), gold, 30.0, 12.5, 0.42)
+	_spawn_flash_core(pos + Vector3(0.0, 0.8, 0.0), 5.2, 0.22, Color(2.8, 2.0, 0.75))
+	_spawn_shockwave(pos + Vector3(0.0, 0.35, 0.0), Vector3.UP, 12.5, 0.56, gold)
+	_spawn_shockwave(pos + Vector3(0.0, 0.65, 0.0), Vector3.BACK, 9.8, 0.46, blaze)
+	emit_collapse_dust_cloud(pos, 7.5, Color(0.68, 0.62, 0.54), 34)
+	_emit_fire_cubes(pos, blaze, _scaled_count(20), 3.8, 11.5, 1.45)
+	_emit_embers(pos, gold, _scaled_count(44), 9.0, 24.0)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 13.0, 17.0)
 
 
 func tick(dt: float) -> void:

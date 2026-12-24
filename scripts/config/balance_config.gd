@@ -176,12 +176,12 @@ const TERRAIN_HP_CAP: int = 12
 # =============================================================================
 # 5. BASE MATERIAL SCRAP TABLE
 # =============================================================================
-const BASE_SCRAP_SOFT_STANDARD: float = 0.25 # Wood / Dirt standard voxels
-const BASE_SCRAP_DEFAULT: float = 0.25
+const BASE_SCRAP_SOFT_STANDARD: float = 0.08 # Wood / Dirt standard voxels
+const BASE_SCRAP_DEFAULT: float = 0.08
 
 const BASE_SCRAP_BY_KIND: Dictionary = {
-	VoxelTypes.BrickKind.STANDARD: 0.5,
-	VoxelTypes.BrickKind.ARMORED: 1.5,
+	VoxelTypes.BrickKind.STANDARD: 0.14,
+	VoxelTypes.BrickKind.ARMORED: 0.55,
 	VoxelTypes.BrickKind.REINFORCED: 4.0,
 	VoxelTypes.BrickKind.REGEN: 4.0,
 	VoxelTypes.BrickKind.VAULT_GATE: 4.0,
@@ -192,13 +192,13 @@ const BASE_SCRAP_BY_KIND: Dictionary = {
 	VoxelTypes.BrickKind.MAGMA_SLAG: 8.0,
 	VoxelTypes.BrickKind.SHIELD_GEN: 8.0,
 	VoxelTypes.BrickKind.LOCK_NODE: 8.0,
-	VoxelTypes.BrickKind.CORE: 25.0,
+	VoxelTypes.BrickKind.CORE: 45.0,
 }
 
 # =============================================================================
 # 6. COLLAPSE, REACTION, FRENZY & RECYCLE MULTIPLIERS
 # =============================================================================
-const COLLAPSE_SCRAP_MULT_BASE: float = 2.0
+const COLLAPSE_SCRAP_MULT_BASE: float = 0.85
 const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 1.25
 
 # Unified base operational Scrap/s per hired crew unit (before milestones, worker speed,
@@ -588,6 +588,15 @@ static func base_scrap_for_kind(
 			return BASE_SCRAP_SOFT_STANDARD
 		return float(BASE_SCRAP_BY_KIND[VoxelTypes.BrickKind.STANDARD])
 	return float(BASE_SCRAP_BY_KIND.get(kind, BASE_SCRAP_DEFAULT))
+
+
+## Smooth diminishing-returns effective voxel count for structural collapse Scrap.
+## Linear up to 40 voxels, then sqrt scaling: 40 -> 40, 400 -> ~135, 1400 -> ~224.
+static func effective_collapse_scrap_voxels(voxel_count: int) -> float:
+	var n: float = float(maxi(0, voxel_count))
+	if n <= 40.0:
+		return n
+	return 40.0 + sqrt(n - 40.0) * 5.0
 
 
 static func offline_cap_hours(foreman_lv: int) -> float:

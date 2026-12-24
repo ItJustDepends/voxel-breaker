@@ -73,6 +73,9 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	# Rear Stone Granary Keep (x = 22..41, z = 5..15, y = 4..20)
 	_Kit.fill_noisy_box(grid, 22, 4, 5, 41, 18, 15, P.MAT_SANDSTONE, P.MAT_STONE_MASONRY, 26, seed_val + 40)
 	grid.fill_box(24, 5, 6, 39, 17, 14, 0)
+	# Twin front glass beacon bays so Zone 3 Rear Citadel Cores glow cleanly once front falls
+	grid.fill_box(26, 8, 15, 29, 11, 15, P.MAT_GLASS)
+	grid.fill_box(34, 8, 15, 37, 11, 15, P.MAT_GLASS)
 	_Kit.build_gabled_roof(grid, 22, 41, 19, 5, 15, P.MAT_TERRACOTTA_ROOF, P.MAT_SANDSTONE, true, P.MAT_GLASS)
 
 	Landmarks.mill(grid)
@@ -85,13 +88,20 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_infuser(grid, 49, 4, 54, P.MAT_INFUSER_FROST)
 	_Kit.place_prism(grid, 31, 4, 30)
 
-	# 6 Armored-Vault Core Reactors
-	_Kit.place_core_cluster(grid, 16, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Left Arch Pier
-	_Kit.place_core_cluster(grid, 45, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Arch Pier
-	_Kit.place_core_cluster(grid, 15, 7, 22, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)   # Sawmill Furnace
-	_Kit.place_core_cluster(grid, 15, 15, 22, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Sawmill Upper Loft
-	_Kit.place_core_cluster(grid, 43, 9, 22, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)   # Brick Silo Heart
-	_Kit.place_core_cluster(grid, 31, 10, 10, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Rear Granary Keep
+	# 6 Weak-Point Cores distributed into 3 progressive demolition zones (M16 Pacing):
+	# Zone 1 (Front Approach, 2 Cores) — fast initial satisfaction on viaduct breach
+	_Kit.place_core_cluster(grid, 16, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Z1 Left Arch Pier
+	_Kit.place_core_cluster(grid, 45, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Z1 Right Arch Pier
+	# Zone 2 (Mid-Compound, 2 Cores) — grounded reinforced vaults surviving early roof collapse
+	grid.fill_box(14, 4, 20, 17, 5, 23, P.MAT_REINFORCED)
+	grid.fill_box(42, 4, 21, 45, 5, 24, P.MAT_REINFORCED)
+	_Kit.place_core_cluster(grid, 15, 6, 21, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)      # Z2 Sawmill Vault
+	_Kit.place_core_cluster(grid, 43, 6, 22, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)      # Z2 Brick Silo Vault
+	# Zone 3 (Rear Millhouse Citadel, 2 Cores) — elevated reinforced stone plinths & beacons
+	grid.fill_box(26, 4, 9, 29, 7, 12, P.MAT_REINFORCED)
+	grid.fill_box(34, 4, 9, 37, 7, 12, P.MAT_REINFORCED)
+	_Kit.place_core_cluster(grid, 27, 9, 10, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)         # Z3 Citadel West
+	_Kit.place_core_cluster(grid, 35, 9, 10, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)      # Z3 Citadel East
 
 	# M15 Load-Bearing Viaduct Piers & Sawmill Corner Columns (barrel blasts trigger cascades!)
 	grid.mark_load_bearing_box(9, 4, 38, 12, 12, 46)

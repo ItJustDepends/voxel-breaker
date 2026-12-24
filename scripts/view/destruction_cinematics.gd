@@ -11,6 +11,8 @@ const COLLAPSE_EPIC_MIN_VOXELS: int = 350
 const MAX_COLLAPSE_PULLBACK: float = 3.5
 const FINAL_CORE_SLOWMO_SCALE: float = 0.28
 const FINAL_CORE_SLOWMO_DUR: float = 0.28
+const FINISHER_SLOWMO_SCALE: float = 0.35
+const FINISHER_SLOWMO_DUR: float = 0.55
 const FARM_CINEMATIC_SCALE: float = 0.30
 
 var cinematics_enabled: bool = true
@@ -68,6 +70,21 @@ func trigger_final_core_slowmo(is_farm_repeat: bool = false) -> bool:
 	var mult: float = FARM_CINEMATIC_SCALE if is_farm_repeat else 1.0
 	_slowmo_remaining = maxf(_slowmo_remaining, FINAL_CORE_SLOWMO_DUR * mult)
 	_apply_time_scale(FINAL_CORE_SLOWMO_SCALE)
+	return true
+
+
+func trigger_finisher_climax(is_farm_repeat: bool = false) -> bool:
+	if not cinematics_enabled:
+		return false
+	var mult: float = FARM_CINEMATIC_SCALE if is_farm_repeat else 1.0
+	_slowmo_remaining = maxf(_slowmo_remaining, FINISHER_SLOWMO_DUR * mult)
+	_apply_time_scale(FINISHER_SLOWMO_SCALE)
+	_pullback_target = MAX_COLLAPSE_PULLBACK
+	_pullback_duration = 1.45 * mult
+	_pullback_timer = maxf(_pullback_timer, _pullback_duration)
+	_pitch_target = deg_to_rad(-3.6)
+	_dramatic_side = -_dramatic_side
+	_yaw_target = deg_to_rad(10.5 * _dramatic_side)
 	return true
 
 

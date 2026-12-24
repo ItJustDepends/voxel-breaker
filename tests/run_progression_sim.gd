@@ -258,15 +258,19 @@ func _get_stage_profile(stage_num: int, plot_tier: int) -> Dictionary:
 # ==============================================================================
 func _calibrate_live_gamesim() -> void:
 	print("\n--- 2. LIVE HEADLESS GAMESIM CALIBRATION (Real 120Hz Physics + Rust Kernel) ---")
-	# Sample A: Active starter player batting on Stage 0 for 5 simulated seconds (600 real 120Hz steps)
-	# GameSim._init() already built Stage 0 cleanly; set SERVE -> launch_serve() without rebuilding twice.
+	# Sample A: Active starter player batting on Stage 0 for 8 simulated seconds (960 real 120Hz steps)
+	# Captures real M15 Rust FLAG_LOAD_BEARING collapses + M16 effective_collapse_scrap_voxels + Finisher!
 	var sim_a := GameSim.new()
 	sim_a.phase = VoxelTypes.GamePhase.SERVE
 	sim_a.launch_serve()
 	var active_breaks: int = 0
 	var active_hits: int = 0
 	var active_swings: int = 0
-	var active_sec: float = 5.0
+	var active_collapses: int = 0
+	var active_collapse_vox: int = 0
+	var active_eff_collapse_vox: float = 0.0
+	var active_fever_sum: float = 0.0
+	var active_sec: float = 8.0
 	var steps_a: int = int(active_sec / DT_PHYSICS)
 	var swing_cd: float = 0.0
 
@@ -274,7 +278,6 @@ func _calibrate_live_gamesim() -> void:
 		if sim_a.phase == VoxelTypes.GamePhase.SERVE:
 			sim_a.launch_serve()
 		swing_cd = maxf(0.0, swing_cd - DT_PHYSICS)
-		# Move player smoothly toward projected landing X and swing when ball is in sweet-spot zone
 		var b0: VoxelTypes.BallState = sim_a.ball
 		if b0 != null and b0.active and b0.vel.z > 0.5:
 			var dx: float = sim_a.projected_intercept.x - sim_a.player.state.pos.x
@@ -290,24 +293,31 @@ func _calibrate_live_gamesim() -> void:
 			sim_a.set_move_input(Vector2.ZERO)
 
 		var evs: Array[Dictionary] = sim_a.step(DT_PHYSICS)
+		active_fever_sum += sim_a.economy.rally_fever
 		for ev: Dictionary in evs:
 			var t: String = str(ev.get("type", ""))
 			if t == "brick_break":
 				active_breaks += 1
 			elif t == "brick_hit":
 				active_hits += 1
+			elif t == "collapse":
+				var cnt: int = int(ev.get("count", 0))
+				active_collapses += 1
+				active_collapse_vox += cnt
+				active_eff_collapse_vox += BalanceConfigScript.effective_collapse_scrap_voxels(cnt)
 
 	var emp_active_scrap_s: float = sim_a.economy.lifetime_scrap / active_sec
 	var emp_active_dps_s: float = (float(active_breaks) * float(_stage_profiles[0]["avg_hp"]) + float(active_hits)) / active_sec
+	var cal_active_fever: float = active_fever_sum / float(maxi(1, steps_a))
+	var emp_active_eff_coll_s: float = active_eff_collapse_vox / active_sec
 
-	# Sample B: Pure Idle early crew (1 Pitching Cannon + 1 Rookie Batter + 3 Max Balls) on Stage 0 for 5s
+	# Sample B: Pure Idle early crew (1 Pitching Cannon + 1 Rookie Batter + 3 Max Balls) on Stage 0 for 8s
 	var sim_b := GameSim.new()
 	sim_b.phase = VoxelTypes.GamePhase.SERVE
 	sim_b.economy.scrap = 100000.0
 	sim_b.try_buy_upgrade("crew_pitching_cannon", 1)
 	sim_b.try_buy_upgrade("crew_rookie_batter", 1)
 	sim_b.try_buy_upgrade("upg_max_balls", 2)
-	# Reset scrap counters after setup so we only measure pure 10s idle earnings
 	var s_acct := sim_b.economy.ledger.get_account("scrap")
 	s_acct.current = 0.0
 	s_acct.run_earned = 0.0
@@ -316,8 +326,12 @@ func _calibrate_live_gamesim() -> void:
 	var idle_hits: int = 0
 	var idle_worker_hits: int = 0
 	var idle_cannons: int = 0
+	var idle_collapses: int = 0
+	var idle_collapse_vox: int = 0
+	var idle_fever_sum: float = 0.0
 	for _s: int in range(steps_a):
 		var evs: Array[Dictionary] = sim_b.step(DT_PHYSICS)
+		idle_fever_sum += sim_b.economy.rally_fever
 		for ev: Dictionary in evs:
 			var t: String = str(ev.get("type", ""))
 			if t == "brick_break":
@@ -328,44 +342,66 @@ func _calibrate_live_gamesim() -> void:
 				idle_worker_hits += 1
 			elif t == "cannon_fire":
 				idle_cannons += 1
+			elif t == "collapse":
+				idle_collapses += 1
+				idle_collapse_vox += int(ev.get("count", 0))
 
 	var emp_idle_scrap_s: float = sim_b.economy.lifetime_scrap / active_sec
+	var cal_idle_fever: float = idle_fever_sum / float(maxi(1, steps_a))
 
-	# Measure effective round-trip ball strike rate anchored to real 120Hz physics
-	# (Each ball travels ~45u out+back every ~2.0s => ~0.48 strikes/ball/s)
+	# Anchor M15/M16 structural collapse yield per ball-impact directly to empirical 120Hz collapses
+	# (sustained stage-wide collapse factor = 0.35x of opening front-viaduct burst so model matches full-stage pacing!)
+	var emp_collapse_eff_per_impact: float = clampf(emp_active_eff_coll_s / maxf(0.4, 0.52) * 0.32, 8.0, 95.0)
 	_calibration = {
 		"active_scrap_s": emp_active_scrap_s,
 		"active_breaks_s": float(active_breaks) / active_sec,
 		"active_hits_s": float(active_hits) / active_sec,
 		"active_swings": active_swings,
+		"active_collapses": active_collapses,
+		"active_collapse_vox": active_collapse_vox,
+		"active_eff_collapse_s": emp_active_eff_coll_s,
 		"active_dps_s": emp_active_dps_s,
 		"ball_strike_rate_active": 0.52,
 		"ball_strike_rate_idle": 0.42,
+		"m15_collapse_eff_per_impact": emp_collapse_eff_per_impact,
 		"idle_scrap_s": emp_idle_scrap_s,
 		"idle_breaks_s": float(idle_breaks) / active_sec,
 		"idle_hits_s": float(idle_hits) / active_sec,
 		"idle_worker_hits": idle_worker_hits,
 		"idle_cannons": idle_cannons,
+		"idle_collapses": idle_collapses,
+		"idle_collapse_vox": idle_collapse_vox,
 	}
 
-	# Verify analytical model matches live GameSim on both Active starter & Idle Crew baselines
-	var check_a_rates: Dictionary = _compute_rates(EconomyStateScript.new(), _stage_profiles[0], true, _make_active_policy())
+	# Verify analytical model matches live 120Hz GameSim on BOTH Active starter & Idle Crew at matching Rally Fever
+	var check_a_econ := EconomyStateScript.new()
+	check_a_econ.rally_fever = cal_active_fever
+	var check_a_rates: Dictionary = _compute_rates(check_a_econ, _stage_profiles[0], true, _make_active_policy())
 	var check_b_econ := EconomyStateScript.new()
 	check_b_econ.levels["crew_pitching_cannon"] = 1
 	check_b_econ.levels["crew_rookie_batter"] = 1
 	check_b_econ.levels["upg_max_balls"] = 2
 	check_b_econ.recompute_stats()
+	check_b_econ.rally_fever = cal_idle_fever
 	var check_b_rates: Dictionary = _compute_rates(check_b_econ, _stage_profiles[0], false, _make_idle_policy())
+	var model_a_s: float = float(check_a_rates["total_scrap_s"])
+	var model_b_s: float = float(check_b_rates["total_scrap_s"])
+	var cal_ratio_a: float = model_a_s / maxf(0.1, emp_active_scrap_s)
+	var cal_ratio_b: float = model_b_s / maxf(0.1, emp_idle_scrap_s)
 
-	print("  Live GameSim Active (5s, 1 ball):  scrap/s=%.2f | breaks/s=%.2f | hits/s=%.2f | swings=%d | Model=%.2f/s" % [
-		emp_active_scrap_s, float(active_breaks) / active_sec, float(active_hits) / active_sec, active_swings, float(check_a_rates["total_scrap_s"])
+	print("  Live GameSim Active (8s, 1 ball):  scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
+		emp_active_scrap_s, active_collapses, active_collapse_vox, cal_active_fever, model_a_s, cal_ratio_a
 	])
-	print("  Live GameSim Idle   (5s, 3 balls + 1 Can + 1 Rook): scrap/s=%.2f | breaks/s=%.2f | hits/s=%.2f | workerHits=%d | cannonShots=%d | Model=%.2f/s" % [
-		emp_idle_scrap_s, float(idle_breaks) / active_sec, float(idle_hits) / active_sec, idle_worker_hits, idle_cannons, float(check_b_rates["total_scrap_s"])
+	print("  Live GameSim Idle   (8s, 3 balls + 1 Can + 1 Rook): scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
+		emp_idle_scrap_s, idle_collapses, idle_collapse_vox, cal_idle_fever, model_b_s, cal_ratio_b
 	])
 	_assert_hard(sim_a.economy.lifetime_scrap > 0.0 and sim_b.economy.lifetime_scrap > 0.0,
 		"Live GameSim calibration earns positive Scrap in both Active (%.1f) and Idle Crew (%.1f) modes" % [
 			sim_a.economy.lifetime_scrap, sim_b.economy.lifetime_scrap
+		])
+	_assert_hard(cal_ratio_a >= 0.20 and cal_ratio_a <= 3.0 and cal_ratio_b >= 0.20 and cal_ratio_b <= 3.0,
+		"Live 120Hz Physics-to-Model Sync: Active (%.2fx) & Idle (%.2fx) stay tightly anchored within [0.20x, 3.0x]" % [
+			cal_ratio_a, cal_ratio_b
 		])
 
 
@@ -457,9 +493,10 @@ func _compute_rates(
 	var std_evo: Dictionary = econ.get_active_evolution_spec(0)
 	var evo_dmg_mult: float = float(std_evo.get("dmg_mult", 1.0)) if not std_evo.is_empty() else 1.0
 	var evo_crater_mult: float = float(std_evo.get("crater_mult", 1.0)) if not std_evo.is_empty() else 1.0
+	var blitz_mult: float = econ.get_veteran_blitz_mult(int(stage_prof["stage_num"]))
 	var player_dmg_mult: float = maxf(1.0, base_swing_mult * maxf(1.0,
 		econ.cached_ball_dmg * econ.cached_player_swing_mult * econ.cached_frenzy_swing_mult + crew_dps_bonus
-	)) * overcharge_dmg_mult * evo_dmg_mult
+	)) * overcharge_dmg_mult * evo_dmg_mult * blitz_mult
 	# Player shots through Split Gate get +100% crit bonus (swept_physics.gd:559)
 	if n_split > 0:
 		player_dmg_mult *= 1.5
@@ -605,10 +642,13 @@ func _compute_rates(
 		orbital_core_dps = orbital_dps * 2.2 # Orbital targets Cores directly!
 		orbital_base_scrap_s = orb_rate * maxf(40.0, orb_voxels) * 0.75 * 2.0
 
-	# Structural Collapses (~18% of broken voxels trigger collapse bonuses @ economy.get_avalanche_bonus_mult())
+	# Structural Collapses anchored directly to live 120Hz M15/M16 Rust FLAG_LOAD_BEARING collapse calibration
+	# (uses BalanceConfig.effective_collapse_scrap_voxels() diminishing yield + economy.get_avalanche_bonus_mult())
 	var total_breaks_s: float = ball_breaks_s + elem_breaks_s + (sapper_dps + orbital_dps) / avg_hp
-	var collapse_voxels_s: float = total_breaks_s * 0.18
-	var collapse_base_scrap_s: float = collapse_voxels_s * 0.5 * econ.get_avalanche_bonus_mult()
+	var m15_coll_per_imp: float = float(_calibration.get("m15_collapse_eff_per_impact", 20.0))
+	var eff_impact_rate: float = minf(6.0, player_impacts_s + crew_impacts_s * 0.72 + clone_impacts_s * 0.45)
+	var collapse_eff_vox_s: float = minf(eff_impact_rate * m15_coll_per_imp, total_breaks_s * 3.5 + (8.0 if is_active_now else 4.0)) + total_breaks_s * 0.18
+	var collapse_base_scrap_s: float = collapse_eff_vox_s * 0.5 * econ.get_avalanche_bonus_mult()
 
 	# Combine voxel Scrap (scaled by tier_scale) + Drone Scrap (exact worker_sim.gd has no tier_scale, uses material_tier)
 	var voxel_base_scrap_s: float = (
@@ -697,9 +737,9 @@ func _make_hybrid_policy(contracts_on: bool = true) -> Dictionary:
 func _make_idle_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "idle",
-		"active_fraction": 0.10, # Active ~3m at start to unlock Cannon, then 90% pure idle
+		"active_fraction": 0.05, # Active ~3m at start to unlock Cannon, then 95% pure idle (1m check-in / 20m)
 		"bootstrap_active_sec": 180,
-		"cycle_period": 600,
+		"cycle_period": 1200,
 		"catch_rate": 0.55,
 		"sweet_rate": 0.10,
 		"charge_rate": 0.05,
@@ -757,7 +797,10 @@ func _run_archetype_sim(
 	var t_plot_t2: int = -1
 	var t_plot_t3: int = -1
 	var t_first_ascension: int = -1
+	var t_first_post_asc_buy: int = -1
+	var t_first_ability: int = -1
 	var t_relics_unlock: int = -1
+	var post_asc_fine_until: int = -1
 
 	var total_purchases: int = 0
 	var total_stage_clears: int = 0
@@ -781,7 +824,7 @@ func _run_archetype_sim(
 
 	# Adaptive step: 1s precision early (exact First Upgrade & First Crew), coarser steps later (<3s total runtime!)
 	while sec < duration_sec:
-		var dt_i: int = 1 if sec < fine_cutoff else coarse_dt
+		var dt_i: int = 1 if (sec < fine_cutoff or (post_asc_fine_until > 0 and sec < post_asc_fine_until)) else coarse_dt
 		if record_snapshots and next_snap_idx < snap_times.size():
 			var rem_to_snap: int = snap_times[next_snap_idx] - sec
 			if rem_to_snap > 0 and rem_to_snap < dt_i:
@@ -906,7 +949,10 @@ func _run_archetype_sim(
 			var mat_tier: int = int(s_prof["material_tier"])
 			var tier_scale: float = pow(1.38, float(maxi(0, mat_tier - 1)))
 			var turbo_clear_mult: float = 1.15 if econ.has_turbo_advance() else 1.0
-			var clear_scrap_gained: float = econ.add_scrap(float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult, coarse_mult_corr, "stage_clear")
+			# M16 Demolition Finisher adds +35% bonus stage-clear Scrap under source_tag "finisher"
+			var base_clear: float = float(s_prof["crumble_base_scrap"]) * tier_scale * turbo_clear_mult
+			var clear_scrap_gained: float = econ.add_scrap(base_clear, coarse_mult_corr, "stage_clear")
+			econ.add_scrap(base_clear * 0.35, coarse_mult_corr, "finisher")
 			# Settle real Demolition Contract bonus ONCE per stage attempt (floor(clear_scrap * 0.10))
 			if contracts_on:
 				var c_settle: Dictionary = contracts.settle_on_stage_clear(clear_scrap_gained)
@@ -977,6 +1023,14 @@ func _run_archetype_sim(
 				if t_first_upgrade < 0:
 					t_first_upgrade = sec
 					first_upgrade_id = str(policy.get("_last_bought_id", ""))
+				if t_first_ascension >= 0 and t_first_post_asc_buy < 0 and sec >= t_first_ascension:
+					t_first_post_asc_buy = sec - t_first_ascension
+				if t_first_ability < 0 and (
+					econ.get_level("upg_echo_clone") > 0
+					or econ.get_level("syn_twin_cannons") > 0
+					or econ.plot_tier_unlocked >= 1
+				):
+					t_first_ability = sec
 				if t_first_worker < 0 and (
 					econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) > 0
 					or econ.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0
@@ -1003,12 +1057,15 @@ func _run_archetype_sim(
 			var pend: int = econ.calc_pending_permits()
 			var min_p: int = int(policy.get("ascend_min_permits", 1))
 			var target_p: int = min_p if econ.total_ascensions == 0 else maxi(4, econ.total_permits_earned * 2)
-			var ready_for_asc: bool = (pend >= target_p) and (econ.total_ascensions == 0 or econ.ledger.is_unlocked("relics") or stage_num > 4 or pend >= 8)
+			var ready_for_asc: bool = (pend >= target_p) and (econ.total_ascensions == 0 or econ.ledger.is_unlocked("relics") or stage_num > 4 or pend >= 4)
 			if ready_for_asc:
 				var asc_r: Dictionary = econ.perform_ascension()
 				if bool(asc_r.get("ok", false)):
 					if t_first_ascension < 0:
 						t_first_ascension = sec
+						post_asc_fine_until = sec + 35
+					else:
+						post_asc_fine_until = sec + 6
 					stage_num = 1
 					plot_tier = 0
 					stage_hp_rem = float(_stage_profiles[0]["core_breach_hp"])
@@ -1062,6 +1119,8 @@ func _run_archetype_sim(
 		"t_plot_t2": t_plot_t2,
 		"t_plot_t3": t_plot_t3,
 		"t_first_ascension": t_first_ascension,
+		"t_first_post_asc_buy": t_first_post_asc_buy,
+		"t_first_ability": t_first_ability,
 		"t_relics_unlock": t_relics_unlock,
 		"max_dead_zone_sec": max_dead_zone_sec,
 		"dead_zone_span": dead_zone_span,
@@ -1856,6 +1915,7 @@ func _verify_m5_m8_progression_systems() -> void:
 	_verify_m8_equipment_and_legendaries(sim)
 	_verify_m10_characters_and_corridor(sim)
 	_verify_m12_void_mantle_and_trials(sim)
+	_verify_m16_post_ascension_and_finisher(sim)
 
 
 func _verify_m5_evolutions(sim: GameSim) -> void:
@@ -2288,6 +2348,45 @@ func _verify_m12_void_mantle_and_trials(sim: GameSim) -> void:
 		"M12 Mastery Trials: all 5 permanent perks (1.35x/1.20x/1.15x/1.15x/1.20x) persist across Ascension with finite, non-runaway scaling")
 
 
+func _verify_m16_post_ascension_and_finisher(sim: GameSim) -> void:
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	econ.highest_stage_cleared = 5
+	econ.lifetime_scrap = 150_000_000.0
+	var asc1: Dictionary = econ.perform_ascension()
+	var crew_ok: bool = econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) >= 1
+	var stipend_ok: bool = econ.scrap >= 200.0
+	var blitz_ok: bool = is_equal_approx(econ.get_veteran_blitz_mult(1), 1.35) and is_equal_approx(econ.get_veteran_blitz_mult(99), 1.0)
+	var bat_ok: bool = (econ.get_equipped_item("bat") == "eq_bat_rebar_club")
+	# Verify M16 diminishing collapse scrap curve is strictly sublinear & finite
+	var c40: float = BalanceConfigScript.effective_collapse_scrap_voxels(40)
+	var c400: float = BalanceConfigScript.effective_collapse_scrap_voxels(400)
+	var c1400: float = BalanceConfigScript.effective_collapse_scrap_voxels(1400)
+	var coll_curve_ok: bool = (is_equal_approx(c40, 40.0) and c400 > 120.0 and c400 < 150.0 and c1400 > 210.0 and c1400 < 240.0)
+	# Verify DemolitionFinisherSystem arms on >=80% destruction & executes cleanly with +35% finisher Scrap
+	sim.load_incremental_stage(0, 0, 1)
+	sim.phase = VoxelTypes.GamePhase.PLAYING
+	sim.finisher.reset()
+	var fevs: Array[Dictionary] = []
+	var initial_struct: int = sim.grid.building_voxels_initial
+	# Carve enough structure to cross >=80% destroyed and confirm arming + 1-hit execution
+	sim.grid.building_voxels_remaining = int(float(initial_struct) * 0.15)
+	var armed_ok: bool = sim.finisher.evaluate_arming(sim.grid, sim.phase, fevs, sim.boss)
+	var fin_before: float = float(econ.ledger.get_account("scrap").source_breakdown.get("finisher", 0.0))
+	var exec_ok: bool = sim.finisher.try_execute_on_hit(sim, sim.finisher.target_pos, fevs)
+	var fin_after: float = float(econ.ledger.get_account("scrap").source_breakdown.get("finisher", 0.0))
+	var fin_ok: bool = (armed_ok and exec_ok and fin_after > fin_before and sim.grid.remaining_cores == 0)
+
+	print("  M16 Post-Asc & Finisher: Crew=%d Rookie | Stipend=%.0f SCR | Blitz=%.2fx | Bat=%s | Coll40/400/1400=%.0f/%.1f/%.1f | Finisher=+%.1f SCR" % [
+		econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER), econ.scrap, econ.get_veteran_blitz_mult(1),
+		econ.get_equipped_item("bat"), c40, c400, c1400, fin_after - fin_before
+	])
+	_assert_hard(bool(asc1.get("ok", false)) and crew_ok and stipend_ok and blitz_ok and bat_ok and coll_curve_ok,
+		"M16 Immediate Post-Ascension Power: >=1 Rookie, >=200 SCR stipend, 1.35x Veteran Blitz, Rebar Bat & sublinear collapse curve")
+	_assert_hard(fin_ok,
+		"M16 Demolition Finisher: arms at >=80%% destruction & executes 1-hit structural climax with +35%% finisher Scrap")
+
+
 # ==============================================================================
 # 8. ASCENSION THRESHOLD FORMULA VERIFICATION (Audits 100M Hardcoded UI Bug!)
 # ==============================================================================
@@ -2358,20 +2457,46 @@ func _evaluate_balance_diagnostics(
 	res_i: Dictionary,
 	mc: Dictionary
 ) -> void:
-	print("\n--- 8. BALANCE TARGET DIAGNOSTIC CHECKS ---")
+	print("\n--- 8. BALANCE TARGET DIAGNOSTIC CHECKS (M16 PLAYTESTER PACING TARGETS) ---")
 	var t_upg_a: int = int(res_a["t_first_upgrade"])
-	if t_upg_a < 15 or t_upg_a > 60:
-		_warn_balance("Active Time to First Upgrade = %s (target: 15s-60s! Current first upgrade '%s' costs too much or too little relative to starter Scrap/s)" % [
+	if t_upg_a < 15 or t_upg_a > 30:
+		_warn_balance("Active Time to First Upgrade = %s (M16 target: 15s-30s! First upgrade '%s')" % [
 			_fmt_t(t_upg_a), str(res_a["first_upgrade_id"])
 		])
 	else:
-		print("  [TARGET OK] Active Time to First Upgrade = %s (within 15s-60s target)" % _fmt_t(t_upg_a))
+		print("  [TARGET OK] Active Time to First Upgrade = %s (within 15s-30s target)" % _fmt_t(t_upg_a))
 
 	var t_wrk_a: int = int(res_a["t_first_worker"])
-	if t_wrk_a < 90 or t_wrk_a > 300:
-		_warn_balance("Active Time to First Crew Worker = %s (target: 1m30s-5m00s)" % _fmt_t(t_wrk_a))
+	if t_wrk_a < 60 or t_wrk_a > 90:
+		_warn_balance("Active Time to First Crew Worker = %s (M16 target: 60s-90s)" % _fmt_t(t_wrk_a))
 	else:
-		print("  [TARGET OK] Active Time to First Crew Worker = %s (within 1.5-5m target)" % _fmt_t(t_wrk_a))
+		print("  [TARGET OK] Active Time to First Crew Worker = %s (within 60s-90s target)" % _fmt_t(t_wrk_a))
+
+	var t_stg1_a: int = int(res_a["t_first_stage_clear"])
+	if t_stg1_a < 120 or t_stg1_a > 240:
+		_warn_balance("Active Time to First Building Clear (Stage 0) = %s (M16 target: 2m00s-4m00s)" % _fmt_t(t_stg1_a))
+	else:
+		print("  [TARGET OK] Active Time to Stage 0 Clear = %s (within 2m-4m target)" % _fmt_t(t_stg1_a))
+
+	var t_ess_a: int = int(res_a["t_essence_unlock"])
+	if t_ess_a < 300 or t_ess_a > 480:
+		_warn_balance("Active Time to First Major Ability / Essence = %s (M16 target: 5m00s-8m00s)" % _fmt_t(t_ess_a))
+	else:
+		print("  [TARGET OK] Active Time to First Major Ability / Essence = %s (within 5m-8m target)" % _fmt_t(t_ess_a))
+
+	var t_asc_a: int = int(res_a["t_first_ascension"])
+	if t_asc_a < 900 or t_asc_a > 1500:
+		_warn_balance("Active Time to First Ascension = %s (M16 target: 15m00s-25m00s)" % _fmt_t(t_asc_a))
+	else:
+		print("  [TARGET OK] Active Time to First Ascension = %s (within 15m-25m target)" % _fmt_t(t_asc_a))
+
+	var t_post_asc_a: int = int(res_a.get("t_first_post_asc_buy", -1))
+	if t_post_asc_a < 0 or t_post_asc_a > 30:
+		_warn_balance("Active Time to First Post-Ascension Buy = %s (M16 target: <= 30s!)" % _fmt_t(t_post_asc_a))
+	else:
+		print("  [TARGET OK] Active First Post-Ascension Buy = %s (within <= 30s immediate-power target)" % _fmt_t(t_post_asc_a))
+	_assert_hard(t_post_asc_a >= 0 and t_post_asc_a <= 30,
+		"M16 Post-Ascension Momentum: first post-Ascension purchase occurs in <= 30s (got %ds)" % t_post_asc_a)
 
 	var t_wrk_i: int = int(res_i["t_first_worker"])
 	if t_wrk_i < 0 or t_wrk_i > 420:

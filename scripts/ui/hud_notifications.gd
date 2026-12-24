@@ -473,6 +473,14 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 		"mastery_trial_failed":
 			trigger_callout("TRIAL FAILED: %s" % str(ev.get("reason", "TIME EXPIRED")).to_upper(), COL_RED, 7, 2.4)
 			return COL_RED
+		"finisher_armed":
+			trigger_callout("STRUCTURAL FAILURE! ONE FINAL HIT!", Color(1.0, 0.42, 0.76, 1.0), 6, 1.5)
+			return Color(1.0, 0.42, 0.76, 1.0)
+		"demolition_finisher_triggered":
+			var f_scrap: float = float(ev.get("bonus_scrap", 0.0))
+			var f_txt: String = "DEMOLITION FINISHER! +%s SCRAP" % BigNumScript.fmt(f_scrap) if f_scrap > 0.0 else "DEMOLITION FINISHER!"
+			trigger_callout(f_txt, COL_GOLD, 7, 1.8)
+			return COL_GOLD
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
@@ -557,7 +565,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var spec := VoxelTypes.PlotTierSpec.for_tier(int(ev.get("plot_tier", plot_tier)))
 			trigger_callout("PLOT EXPANDED: %s!" % spec.name.to_upper(), COL_GOLD, 6, 1.8)
 		"ascension":
-			trigger_callout("ASCENDED! +%d DEMOLITION PERMITS!" % int(ev.get("permits_gained", 1)), COL_GOLD, 6, 2.0)
+			trigger_callout("ASCENDED! +%d PERMITS · CREW & STIPEND READY!" % int(ev.get("permits_gained", 1)), COL_GOLD, 6, 2.0)
 		"currency_unlocked":
 			show_currency_unlock_banner(
 				str(ev.get("display_name", str(ev.get("currency", "CURRENCY")))),

@@ -3,14 +3,14 @@ extends Node
 
 ## 32 kHz procedural destruction audio engine (AudioSynthBank PCM, 32-voice pool, 48-slot granular scheduler, headless-safe).
 
-const AudioSynthBankScript = preload("res://scripts/view/audio_synth_bank.gd")
-const MusicDirectorScript = preload("res://scripts/view/music_director.gd")
+const Bank = preload("res://scripts/view/audio_synth_bank.gd")
+const MusicDir = preload("res://scripts/view/music_director.gd")
 
-const SAMPLE_RATE: int = 32000
-const IMPACT_POOL_SIZE: int = 10
-const WORLD_POOL_SIZE: int = 10
-const DEBRIS_POOL_SIZE: int = 12
-const MAX_GRAINS: int = 48
+const SAMPLE_RATE := 32000
+const IMPACT_POOL_SIZE := 10
+const WORLD_POOL_SIZE := 10
+const DEBRIS_POOL_SIZE := 12
+const MAX_GRAINS := 48
 const PENTATONIC_SEMITONES: Array[int] = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
 
 enum { AUDIO_STONE, AUDIO_DIRT, AUDIO_WOOD, AUDIO_METAL, AUDIO_GLASS, AUDIO_EXPLOSIVE, AUDIO_CORE, AUDIO_MAT_COUNT }
@@ -26,7 +26,7 @@ enum {
 	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
 	CD_SPEED_DEFLECT, CD_RESONANCE, CD_ROCKET_HISS, CD_CRANE_SNAP, CD_CRANE_SMASH,
 	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_CREAK, CD_SETTLE,
-	CD_ROTOR_DETACH, CD_ROTOR_CRASH, CD_COUNT
+	CD_ROTOR_DETACH, CD_ROTOR_CRASH, CD_FINISHER_ARMED, CD_FINISHER_CLIMAX, CD_COUNT
 }
 
 const DEFAULT_WORLD_POS := Vector3(0.0, 5.0, -18.0)
@@ -39,7 +39,7 @@ var _world_voices: Array[AudioStreamPlayer3D] = []
 var _debris_voices: Array[AudioStreamPlayer3D] = []
 var _tti_voice: AudioStreamPlayer3D = null
 var _collapse_voice: AudioStreamPlayer3D = null
-var _music: MusicDirectorScript = null
+var _music: MusicDir = null
 var _impact_cursor := 0
 var _world_cursor := 0
 var _debris_cursor := 0
@@ -160,20 +160,14 @@ func _ensure_initialized() -> void:
 		rev.dry = 0.94
 		AudioServer.add_bus_effect(world_idx, rev)
 
-	for i: int in range(IMPACT_POOL_SIZE):
+	for i in range(IMPACT_POOL_SIZE):
 		var p := AudioStreamPlayer.new()
 		p.name = "ImpactVoice_%d" % i
 		p.bus = &"SFX_Impact"
 		add_child(p)
 		_impact_voices.append(p)
-	for i: int in range(WORLD_POOL_SIZE):
-		var p3: AudioStreamPlayer3D = _create_world_player("WorldVoice_%d" % i, &"SFX_World")
-		add_child(p3)
-		_world_voices.append(p3)
-	for i: int in range(DEBRIS_POOL_SIZE):
-		var pd: AudioStreamPlayer3D = _create_world_player("DebrisVoice_%d" % i, &"SFX_World")
-		add_child(pd)
-		_debris_voices.append(pd)
+	_fill_3d_pool(_world_voices, "WorldVoice_%d", WORLD_POOL_SIZE)
+	_fill_3d_pool(_debris_voices, "DebrisVoice_%d", DEBRIS_POOL_SIZE)
 
 	_tti_voice = _create_world_player("TtiStereoVoice", &"SFX_Impact")
 	_tti_voice.panning_strength = 0.78
@@ -189,17 +183,17 @@ func _ensure_initialized() -> void:
 
 
 func _generate_all_streams() -> void:
-	_streams = AudioSynthBankScript.build_all_streams()
+	_streams = Bank.build_all_streams()
 
 
 func _ensure_music_director() -> void:
 	if is_instance_valid(_music):
 		return
 	var existing: Node = get_node_or_null("MusicDirector")
-	if existing is MusicDirectorScript:
-		_music = existing as MusicDirectorScript
+	if existing is MusicDir:
+		_music = existing as MusicDir
 		return
-	_music = MusicDirectorScript.new()
+	_music = MusicDir.new()
 	_music.name = "MusicDirector"
 	add_child(_music)
 
@@ -233,6 +227,13 @@ func _ensure_bus(bus_name: StringName, send_to: StringName) -> int:
 		AudioServer.set_bus_name(idx, bus_name)
 		AudioServer.set_bus_send(idx, send_to)
 	return idx
+
+
+func _fill_3d_pool(pool: Array[AudioStreamPlayer3D], fmt: String, count: int) -> void:
+	for i in range(count):
+		var p := _create_world_player(fmt % i, &"SFX_World")
+		add_child(p)
+		pool.append(p)
 
 
 func _create_world_player(node_name: String, bus_name: StringName) -> AudioStreamPlayer3D:
@@ -306,13 +307,13 @@ func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int =
 	var duck_db: float = _try_ball_impact_slot(CD_HIT, 36)
 	if duck_db < -100.0:
 		return
-	var am: int = clampi(audio_mat if audio_mat >= 0 else AudioSynthBankScript.infer_audio_mat(mat_kind), 0, AUDIO_MAT_COUNT - 1)
-	_play_world(AudioSynthBankScript.HIT_STREAM_BY_MAT[am], _world_pos(pos), AudioSynthBankScript.HIT_VOL_BY_MAT[am] + duck_db, _rr(0.90, 1.15))
+	var am: int = clampi(audio_mat if audio_mat >= 0 else Bank.infer_audio_mat(mat_kind), 0, AUDIO_MAT_COUNT - 1)
+	_play_world(Bank.HIT_STREAM_BY_MAT[am], _world_pos(pos), Bank.HIT_VOL_BY_MAT[am] + duck_db, _rr(0.90, 1.15))
 
 
 func play_brick_break(combo: int, kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
 	_ensure_initialized()
-	var am: int = audio_mat if audio_mat >= 0 else AudioSynthBankScript.infer_audio_mat(kind)
+	var am: int = audio_mat if audio_mat >= 0 else Bank.infer_audio_mat(kind)
 	if kind == VoxelTypes.BrickKind.CORE or am == AUDIO_CORE:
 		_play_impact(&"core_break", -0.8, 1.0)
 		return
@@ -668,7 +669,7 @@ func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZER
 		return
 	var t: int = clampi(tier, 1, 3)
 	var wpos: Vector3 = _world_pos(pos)
-	_play_world(AudioSynthBankScript.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rr(0.96, 1.04))
+	_play_world(Bank.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rr(0.96, 1.04))
 	if t >= 3:
 		if evo_id == "fire_supernova" or evo_id == "fire_cluster_bomb":
 			_play_world(&"exp_crack", wpos, -3.5 + duck_db, 0.92)
@@ -764,6 +765,14 @@ func play_rotor_detach(pos: Vector3 = Vector3.ZERO) -> void:
 
 func play_rotor_crash(pos: Vector3 = Vector3.ZERO) -> void:
 	_play_hero_cd(CD_ROTOR_CRASH, 85, &"rotor_crash", pos, -1.6, -1.0, 0.92, 1.06)
+
+
+func play_finisher_armed(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_FINISHER_ARMED, 350, &"finisher_armed", pos, -1.4, -1.2, 0.98, 1.03)
+
+
+func play_finisher_climax(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_FINISHER_CLIMAX, 500, &"finisher_climax", pos, -0.6, -0.4, 0.98, 1.02)
 
 
 func play_dash() -> void:
@@ -871,58 +880,58 @@ func _try_ball_impact_slot(slot: int, min_ms: int) -> float:
 	return duck_db
 
 
-func _play_impact(key: StringName, volume_db: float, pitch_scale: float) -> void:
+func _play_impact(key: StringName, v_db: float, pit: float) -> void:
 	if _is_silent_env or not _streams.has(key) or _impact_voices.is_empty():
 		return
-	var p: AudioStreamPlayer = _impact_voices[_impact_cursor]
+	var p := _impact_voices[_impact_cursor]
 	_impact_cursor = (_impact_cursor + 1) % _impact_voices.size()
 	if p.playing:
 		p.stop()
 	p.stream = _streams[key]
-	p.volume_db = volume_db
-	p.pitch_scale = clampf(pitch_scale, 0.35, 3.0)
+	p.volume_db = v_db
+	p.pitch_scale = clampf(pit, 0.35, 3.0)
 	p.play()
 
 
-func _play_3d_voice(p: AudioStreamPlayer3D, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+func _play_3d_voice(p: AudioStreamPlayer3D, key: StringName, pos: Vector3, v_db: float, pit: float) -> void:
 	if p.playing:
 		p.stop()
 	p.global_position = pos
 	p.stream = _streams[key]
-	p.volume_db = volume_db
-	p.pitch_scale = clampf(pitch_scale, 0.35, 3.0)
+	p.volume_db = v_db
+	p.pitch_scale = clampf(pit, 0.35, 3.0)
 	p.play()
 
 
-func _play_world(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+func _play_world(key: StringName, pos: Vector3, v_db: float, pit: float) -> void:
 	if _is_silent_env or not _streams.has(key) or _world_voices.is_empty():
 		return
-	var p: AudioStreamPlayer3D = _world_voices[_world_cursor]
+	var p := _world_voices[_world_cursor]
 	_world_cursor = (_world_cursor + 1) % _world_voices.size()
-	_play_3d_voice(p, key, pos, volume_db, pitch_scale)
+	_play_3d_voice(p, key, pos, v_db, pit)
 
 
-func _play_debris_stream(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
+func _play_debris_stream(key: StringName, pos: Vector3, v_db: float, pit: float) -> void:
 	if _is_silent_env or not _streams.has(key) or _debris_voices.is_empty():
 		return
-	var p: AudioStreamPlayer3D = _debris_voices[_debris_cursor]
+	var p := _debris_voices[_debris_cursor]
 	_debris_cursor = (_debris_cursor + 1) % _debris_voices.size()
-	_play_3d_voice(p, key, pos, volume_db, pitch_scale)
+	_play_3d_voice(p, key, pos, v_db, pit)
 
 
-func _play_material_break(audio_mat: int, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
-	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+func _play_material_break(audio_mat: int, pos: Vector3, v_db: float, pit: float) -> void:
+	var am := clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
 	if am == AUDIO_CORE:
 		_play_impact(&"core_break", -0.8, 1.0)
 		return
-	var key: StringName = AudioSynthBankScript.BREAK_STREAM_A[am] if (_rng.randi() & 1) == 0 else AudioSynthBankScript.BREAK_STREAM_B[am]
-	_play_world(key, pos, volume_db + AudioSynthBankScript.BREAK_VOL_OFF[am], pitch_scale * (0.88 if am == AUDIO_EXPLOSIVE else 1.0))
+	var key: StringName = Bank.BREAK_STREAM_A[am] if (_rng.randi() & 1) == 0 else Bank.BREAK_STREAM_B[am]
+	_play_world(key, pos, v_db + Bank.BREAK_VOL_OFF[am], pit * (0.88 if am == AUDIO_EXPLOSIVE else 1.0))
 
 
-func _play_debris_mat(audio_mat: int, pos: Vector3, volume_db: float, pitch_scale: float) -> void:
-	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
-	var key: StringName = AudioSynthBankScript.DEBRIS_STREAM_A[am] if (_rng.randi() & 1) == 0 else AudioSynthBankScript.DEBRIS_STREAM_B[am]
-	_play_debris_stream(key, pos, volume_db + AudioSynthBankScript.DEBRIS_VOL_OFF[am], pitch_scale)
+func _play_debris_mat(audio_mat: int, pos: Vector3, v_db: float, pit: float) -> void:
+	var am := clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
+	var key: StringName = Bank.DEBRIS_STREAM_A[am] if (_rng.randi() & 1) == 0 else Bank.DEBRIS_STREAM_B[am]
+	_play_debris_stream(key, pos, v_db + Bank.DEBRIS_VOL_OFF[am], pit)
 
 
 func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:

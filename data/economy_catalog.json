@@ -15,7 +15,7 @@
 			"name": "Rookie Batter",
 			"desc": "Patrols outer infield lanes & bats returning balls into the fortress.",
 			"currency": "scrap",
-			"base_cost": 3200.0,
+			"base_cost": 1800.0,
 			"growth": 1.2,
 			"max_level": 0,
 			"unit_id": 0,
@@ -29,7 +29,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 3200.0
+				"scrap": 1800.0
 			}
 		},
 		{
@@ -38,7 +38,7 @@
 			"name": "Pitching Cannon",
 			"desc": "Auto-serves recycled balls & fires steady sideline barrages.",
 			"currency": "scrap",
-			"base_cost": 4800.0,
+			"base_cost": 3000.0,
 			"growth": 1.22,
 			"max_level": 0,
 			"unit_id": 1,
@@ -52,7 +52,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 4800.0
+				"scrap": 3000.0
 			}
 		},
 		{
@@ -61,11 +61,11 @@
 			"name": "Scrap Magnet Drone",
 			"desc": "Vacuums elemental orbs & harvests bonus rubble Scrap every second.",
 			"currency": "scrap",
-			"base_cost": 18000.0,
+			"base_cost": 12000.0,
 			"growth": 1.22,
 			"max_level": 0,
 			"unit_id": 2,
-			"unlock_scrap": 2500.0,
+			"unlock_scrap": 1200.0,
 			"icon": "crew_drone",
 			"icon_tag": "DRN",
 			"accent": [
@@ -75,7 +75,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 18000.0
+				"scrap": 12000.0
 			}
 		},
 		{
@@ -84,11 +84,11 @@
 			"name": "Pro Slugger",
 			"desc": "Elite batter aiming Sweet-Spot crits directly at fortress Cores.",
 			"currency": "scrap",
-			"base_cost": 48000.0,
+			"base_cost": 36000.0,
 			"growth": 1.24,
 			"max_level": 0,
 			"unit_id": 3,
-			"unlock_scrap": 10000.0,
+			"unlock_scrap": 4500.0,
 			"icon": "crew_pro",
 			"icon_tag": "PRO",
 			"accent": [
@@ -98,7 +98,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 48000.0
+				"scrap": 36000.0
 			}
 		},
 		{
@@ -245,7 +245,7 @@
 			"name": "Extra Ball Slot (+1)",
 			"desc": "Adds +1 simultaneous ball in the arena (up to 50-ball storms!).",
 			"currency": "scrap",
-			"base_cost": 850.0,
+			"base_cost": 1050.0,
 			"growth": 2.45,
 			"max_level": 49,
 			"unit_id": -1,
@@ -259,7 +259,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 850.0
+				"scrap": 1050.0
 			}
 		},
 		{
@@ -268,7 +268,7 @@
 			"name": "Tungsten Ball Core",
 			"desc": "+30% impact damage for all balls & crew pitches per rank.",
 			"currency": "scrap",
-			"base_cost": 520.0,
+			"base_cost": 750.0,
 			"growth": 1.42,
 			"max_level": 0,
 			"unit_id": -1,
@@ -282,7 +282,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 520.0
+				"scrap": 750.0
 			}
 		},
 		{
@@ -291,7 +291,7 @@
 			"name": "Cataclysm Slugger Bat",
 			"desc": "+40% Player Swing & Hold-to-Charge Cataclysm blast power.",
 			"currency": "scrap",
-			"base_cost": 750.0,
+			"base_cost": 920.0,
 			"growth": 1.55,
 			"max_level": 0,
 			"unit_id": -1,
@@ -305,7 +305,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 750.0
+				"scrap": 920.0
 			}
 		},
 		{
@@ -314,7 +314,7 @@
 			"name": "Turbo Ball Loader",
 			"desc": "Cuts ball recycle delay (1.5s down to 0.15s) for nonstop rallies.",
 			"currency": "scrap",
-			"base_cost": 950.0,
+			"base_cost": 1200.0,
 			"growth": 1.55,
 			"max_level": 10,
 			"unit_id": -1,
@@ -328,7 +328,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 950.0
+				"scrap": 1200.0
 			}
 		},
 		{
@@ -337,7 +337,7 @@
 			"name": "Salvage Refinery",
 			"desc": "+18% Voxel Scrap yield from every brick, crater, and collapse (25 ranks).",
 			"currency": "scrap",
-			"base_cost": 1600.0,
+			"base_cost": 1450.0,
 			"growth": 1.72,
 			"max_level": 25,
 			"unit_id": -1,
@@ -351,7 +351,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 1600.0
+				"scrap": 1450.0
 			}
 		},
 		{
@@ -360,11 +360,11 @@
 			"name": "Seismic Crater Matrix",
 			"desc": "+12% blast crater radius on explosive, Meteor & Cataclysm hits.",
 			"currency": "scrap",
-			"base_cost": 1800.0,
+			"base_cost": 1600.0,
 			"growth": 1.65,
 			"max_level": 12,
 			"unit_id": -1,
-			"unlock_scrap": 400.0,
+			"unlock_scrap": 120.0,
 			"icon": "upg_crater",
 			"icon_tag": "RAD",
 			"accent": [
@@ -374,7 +374,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 1800.0
+				"scrap": 1600.0
 			}
 		},
 		{
@@ -387,7 +387,7 @@
 			"growth": 1.75,
 			"max_level": 10,
 			"unit_id": -1,
-			"unlock_scrap": 600.0,
+			"unlock_scrap": 250.0,
 			"icon": "fever",
 			"icon_tag": "HYP",
 			"accent": [
@@ -406,7 +406,7 @@
 			"name": "Echo Clone Projector",
 			"desc": "Deploy a short-lived Echo Clone [Q/F/LB] to return distant balls (1->3 clones, 4.5s->9.0s).",
 			"currency": "scrap",
-			"base_cost": 1800.0,
+			"base_cost": 4200.0,
 			"growth": 3.2,
 			"max_level": 5,
 			"unit_id": -1,
@@ -420,7 +420,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 1800.0
+				"scrap": 4200.0
 			}
 		},
 		{

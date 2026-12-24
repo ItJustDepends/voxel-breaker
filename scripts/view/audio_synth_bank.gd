@@ -146,6 +146,10 @@ static func build_all_streams() -> Dictionary:
 	# Milestone 15: Interactive Spinning Fan / Rotor Shear & Crash
 	streams[&"rotor_detach"] = _synth_rotor_detach()
 	streams[&"rotor_crash"] = _synth_rotor_crash()
+
+	# Milestone 16: Demolition Finisher Armed & Climax
+	streams[&"finisher_armed"] = _synth_finisher_armed()
+	streams[&"finisher_climax"] = _synth_finisher_climax()
 	return streams
 
 
@@ -3828,4 +3832,100 @@ static func _synth_rotor_crash() -> AudioStreamWAV:
 		e_sub *= d_sub
 		e_met *= d_met
 		e_spk *= d_spk
+	return _make_wav_from_pcm(bytes)
+
+
+# ==============================================================================
+# MILESTONE 16: DEMOLITION FINISHER ARMED & CLIMAX
+# ==============================================================================
+
+# Ominous resonant structural stress groan + rising crystalline target-lock ping (0.65 s)
+static func _synth_finisher_armed() -> AudioStreamWAV:
+	var n: int = int(0.65 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var ping_i: int = int(0.18 * SAMPLE_RATE)
+	var p_gr: float = 0.0
+	var p_sub: float = 0.0
+	var p_p1: float = 0.0
+	var p_p2: float = 0.0
+	var e_ping: float = 0.0
+	var d_ping: float = exp(-6.8 * inv_sr)
+	var lp_gr: float = 0.0
+	var s_seed: int = 812417
+	for i: int in range(n):
+		if i == ping_i:
+			e_ping = 0.96
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_gr += (w - lp_gr) * 0.12
+		var gr_env: float = minf(1.0, float(i) / (0.04 * float(SAMPLE_RATE))) * pow(maxf(0.0, 1.0 - u), 0.72)
+		var groan: float = (sin(p_gr) * 0.44 + sin(p_gr * 2.01) * 0.28 + sin(p_gr * 3.12) * 0.16 + lp_gr * 0.38) * gr_env * 0.54
+		var sub: float = sin(p_sub) * gr_env * 0.40
+		var ping: float = (sin(p_p1) * 0.52 + sin(p_p2) * 0.34 + sin(p_p2 * 2.0) * 0.14) * e_ping * 0.68
+		var s: float = tanh((groan + sub + ping) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_gr += tau_inv * lerpf(118.0, 68.0, u)
+		p_sub += tau_inv * lerpf(56.0, 38.0, u)
+		var pu: float = clampf(float(i - ping_i) / float(maxi(1, n - ping_i)), 0.0, 1.0)
+		var ping_hz: float = lerpf(880.0, 1318.51, minf(1.0, pu * 2.8))
+		p_p1 += tau_inv * ping_hz
+		p_p2 += tau_inv * ping_hz * 1.5
+		e_ping *= d_ping
+	return _make_wav_from_pcm(bytes)
+
+
+# Massive sub-bass drop (88->28 Hz) + cascading concrete-shatter boom + bright brass-chord swell (1.10 s)
+static func _synth_finisher_climax() -> AudioStreamWAV:
+	var n: int = int(1.10 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var swell_i: int = int(0.14 * SAMPLE_RATE)
+	var c1_i: int = int(0.08 * SAMPLE_RATE)
+	var p_sub: float = 0.0
+	var p_b1: float = 0.0
+	var p_b2: float = 0.0
+	var p_b3: float = 0.0
+	var p_b4: float = 0.0
+	var e_sub: float = 1.0
+	var d_sub: float = exp(-2.4 * inv_sr)
+	var e_boom: float = 1.0
+	var d_boom: float = exp(-4.8 * inv_sr)
+	var lp_lo: float = 0.0
+	var lp_mid: float = 0.0
+	var s_seed: int = 829513
+	for i: int in range(n):
+		if i == c1_i:
+			e_boom = minf(1.0, e_boom + 0.45)
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_lo += (w - lp_lo) * 0.06
+		lp_mid += (w - lp_mid) * 0.28
+		var sub_hz: float = 28.0 + 60.0 * exp(-u * 6.8)
+		var sub: float = (sin(p_sub) * 0.78 + sin(p_sub * 2.0) * 0.18) * e_sub * 0.76
+		var boom: float = (lp_lo * 1.55 + (lp_mid - lp_lo) * 1.10 + (w - lp_mid) * 0.36) * e_boom * 0.62
+		var sw_t: float = clampf(float(i - swell_i) / float(maxi(1, n - swell_i)), 0.0, 1.0)
+		var sw_env: float = (sin(minf(1.0, sw_t * 2.6) * PI * 0.5) * pow(maxf(0.0, 1.0 - sw_t), 0.78)) if i >= swell_i else 0.0
+		var b1: float = sin(p_b1) + 0.38 * sin(p_b1 * 2.0) + 0.16 * sin(p_b1 * 3.0)
+		var b2: float = sin(p_b2) + 0.34 * sin(p_b2 * 2.0) + 0.14 * sin(p_b2 * 3.0)
+		var b3: float = sin(p_b3) + 0.30 * sin(p_b3 * 2.0)
+		var b4: float = sin(p_b4) + 0.24 * sin(p_b4 * 2.0)
+		var brass: float = (b1 * 0.28 + b2 * 0.24 + b3 * 0.22 + b4 * 0.18) * sw_env * 0.56
+		var s: float = tanh((sub + boom + brass) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_sub += tau_inv * sub_hz
+		p_b1 += tau_inv * 261.63  # C4
+		p_b2 += tau_inv * 392.00  # G4
+		p_b3 += tau_inv * 523.25  # C5
+		p_b4 += tau_inv * 659.25  # E5
+		e_sub *= d_sub
+		e_boom *= d_boom
 	return _make_wav_from_pcm(bytes)

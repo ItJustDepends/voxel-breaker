@@ -206,6 +206,7 @@ func _ingest_phys_brick_break(
 		evo_resolver.handle_special_brick_impact(sim, ev, true, out_events, self)
 		if is_player_hit:
 			equipment_fx.tick_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
+		_try_execute_finisher_on_struct_event(sim, ev, out_events)
 
 
 func _ingest_phys_brick_hit(
@@ -235,6 +236,19 @@ func _ingest_phys_brick_hit(
 		evo_resolver.handle_special_brick_impact(sim, ev, false, out_events, self)
 		if hit_src_h == "player":
 			equipment_fx.tick_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
+		_try_execute_finisher_on_struct_event(sim, ev, out_events)
+
+
+func _try_execute_finisher_on_struct_event(sim: Variant, ev: Dictionary, out_events: Array[Dictionary]) -> bool:
+	if sim.finisher == null or not sim.finisher.armed:
+		return false
+	if int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)) == VoxelTypes.BrickKind.INDESTRUCTIBLE:
+		return false
+	if ev.has("cell"):
+		var c: Vector3i = Vector3i(ev["cell"])
+		if sim.grid.in_bounds(c.x, c.y, c.z) and (sim.grid.flags[sim.grid.idx(c.x, c.y, c.z)] & VoxelGrid.FLAG_TERRAIN) != 0:
+			return false
+	return sim.finisher.try_execute_on_hit(sim, ev.get("pos", sim.finisher.target_pos), out_events)
 
 
 func step_collapse(
@@ -258,7 +272,8 @@ func step_collapse(
 					sim.score += bonus
 					sim.high_score = maxi(sim.high_score, sim.score)
 					cev["score_add"] = bonus
-					cev["scrap_add"] = sim._award_voxel_scrap(float(cnt) * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
+					var eff_v: float = BalanceConfigScript.effective_collapse_scrap_voxels(cnt)
+					cev["scrap_add"] = sim._award_voxel_scrap(eff_v * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
 					sim.workers.shave_orbital_cooldown(2.0)
 					if sim.replay != null and sim.replay.is_recording() and cnt >= BalanceConfigScript.FALLING_BODY_VOXEL_THRESHOLD:
 						sim.replay.record_collapse_bookmark(sim.sim_tick, cnt, cev.get("center", sim.grid.last_blast_world))

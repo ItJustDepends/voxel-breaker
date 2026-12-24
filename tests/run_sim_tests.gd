@@ -103,6 +103,7 @@ func _init() -> void:
 	_test_milestone13_stage_editor_demo_rebind_localization()
 	_test_milestone14_demolition_overhaul()
 	_test_milestone15_load_bearing_rotors_and_material_debris()
+	_test_milestone16_finisher_stage0_pacing_and_ascension_power()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -354,8 +355,8 @@ func _test_economy_catalog_five_currencies_and_hardening() -> void:
 	var asc2: Dictionary = econ_asc.perform_ascension()
 	_assert(
 		bool(asc2.get("ok", false))
-		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == 1
-		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 1
+		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == 3
+		and econ_asc.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 2
 		and econ_asc.relics >= 2,
 		"Veteran Crew Charter & Obsidian Relics persist cleanly across subsequent Ascensions"
 	)
@@ -2015,7 +2016,7 @@ func _test_milestone4_core_analytics_preview_records_and_tiers() -> void:
 	var av_m0: float = sim_p0.get_collapse_scrap_mult()
 	sim_p0.try_buy_upgrade("syn_avalanche_bonus", 2)
 	var av_m2: float = sim_p0.get_collapse_scrap_mult()
-	_assert(is_equal_approx(av_m0, 2.0) and is_equal_approx(av_m2, 4.5),
+	_assert(is_equal_approx(av_m0, 0.85) and is_equal_approx(av_m2, 3.35),
 		"P0-4 syn_avalanche_bonus measurably scales collapse Scrap mult (%.2fx -> %.2fx)" % [av_m0, av_m2])
 
 	# Verify 1Hz live idle crew Scrap ticks under "crew" matching get_idle_crew_scrap_per_sec()
@@ -4431,6 +4432,125 @@ func _run_m15_load_bearing_collapse_probe(s_idx: int, t_idx: int) -> int:
 		for ev: Dictionary in gs.step_structural_collapse(0.25):
 			total_col += int(ev.get("count", 0))
 	return total_col
+
+
+# ==============================================================================
+# Milestone 16: Demolition Finisher, Stage 0 3-Zone Core Pacing,
+# Diminishing Collapse Scrap & Immediate Post-Ascension Power
+# ==============================================================================
+func _test_milestone16_finisher_stage0_pacing_and_ascension_power() -> void:
+	# 1) DemolitionFinisherSystem: tiny-grid skip, >=80% arm + 1-hit total collapse & +35% bonus,
+	#    1-core + >=60% arm, Boss >1-component 85% guard & stage-load reset
+	var sim_f := GameSim.new()
+	sim_f.load_incremental_stage(0, 0, 1, false)
+	sim_f.grid.clear()
+	sim_f.grid.fill_box(0, 0, 0, sim_f.grid.width - 1, 0, sim_f.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_f.grid.fill_box(28, 1, 28, 31, 3, 31, VoxelPalettes.MAT_BRICK_RED) # 48 vox (< 100 tiny-grid guard)
+	sim_f.grid.set_voxel(30, 4, 30, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_f.grid.building_voxels_initial = 49
+	sim_f.grid.building_voxels_remaining = 4
+	sim_f.finisher.reset()
+	var tiny_evs: Array[Dictionary] = []
+	var tiny_skip_ok: bool = not sim_f.finisher.evaluate_arming(sim_f.grid, VoxelTypes.GamePhase.PLAYING, tiny_evs)
+
+	# 80% arming + 1-hit execution on real Stage 0
+	sim_f.load_incremental_stage(0, 0, 1, false)
+	sim_f.phase = VoxelTypes.GamePhase.PLAYING
+	var init_b: int = sim_f.grid.building_voxels_initial
+	sim_f.grid.building_voxels_remaining = int(floor(float(init_b) * 0.18)) # 82% destroyed
+	var arm_evs: Array[Dictionary] = []
+	var armed_80: bool = sim_f.finisher.evaluate_arming(sim_f.grid, VoxelTypes.GamePhase.PLAYING, arm_evs)
+	var saw_armed_ev: bool = not arm_evs.is_empty() and str(arm_evs[0].get("type", "")) == "finisher_armed"
+	var fin_before_scrap: float = float(sim_f.economy.ledger.get_account("scrap").source_breakdown.get("finisher", 0.0))
+	var exec_evs: Array[Dictionary] = []
+	var exec_ok: bool = sim_f.finisher.try_execute_on_hit(sim_f, sim_f.finisher.target_pos, exec_evs)
+	var saw_trig_ev: bool = false
+	var saw_fin_clear: bool = false
+	for ev: Dictionary in exec_evs:
+		var et: String = str(ev.get("type", ""))
+		if et == "demolition_finisher_triggered" and int(ev.get("collapsed_voxels", 0)) > 0:
+			saw_trig_ev = true
+		elif et == "stage_clear":
+			saw_fin_clear = true
+	var fin_scrap_gain: float = float(sim_f.economy.ledger.get_account("scrap").source_breakdown.get("finisher", 0.0)) - fin_before_scrap
+
+	# 1-core + >=60% arming + Boss >1-component 85% guard + reset on stage load
+	sim_f.load_incremental_stage(0, 0, 1, false)
+	var reset_ok: bool = (not sim_f.finisher.armed) and (not sim_f.finisher.triggered)
+	sim_f.grid.remaining_cores = 1
+	sim_f.grid.building_voxels_remaining = int(floor(float(sim_f.grid.building_voxels_initial) * 0.35)) # 65% destroyed
+	var arm_60_evs: Array[Dictionary] = []
+	var armed_60_1core: bool = sim_f.finisher.evaluate_arming(sim_f.grid, VoxelTypes.GamePhase.PLAYING, arm_60_evs)
+
+	# Boss guard (Stage 10 = Boss 0 with 4 intact components): blocked at 82%, arms at 87%
+	sim_f.load_incremental_stage(9, 2, 2, false)
+	sim_f.grid.building_voxels_remaining = int(floor(float(sim_f.grid.building_voxels_initial) * 0.18)) # 82%
+	var boss_evs1: Array[Dictionary] = []
+	var boss_blocked_82: bool = not sim_f.finisher.evaluate_arming(sim_f.grid, VoxelTypes.GamePhase.PLAYING, boss_evs1, sim_f.boss)
+	sim_f.grid.building_voxels_remaining = int(floor(float(sim_f.grid.building_voxels_initial) * 0.13)) # 87%
+	var boss_evs2: Array[Dictionary] = []
+	var boss_arms_87: bool = sim_f.finisher.evaluate_arming(sim_f.grid, VoxelTypes.GamePhase.PLAYING, boss_evs2, sim_f.boss)
+	_assert(
+		tiny_skip_ok and armed_80 and saw_armed_ev and exec_ok and saw_trig_ev and saw_fin_clear and fin_scrap_gain > 0.0
+		and reset_ok and armed_60_1core and boss_blocked_82 and boss_arms_87,
+		"M16 DemolitionFinisherSystem: tinySkip=%s arm80=%s exec=%s (+%.1f finSCR) arm60/1core=%s bossGuard82/87=%s/%s reset=%s"
+		% [str(tiny_skip_ok), str(armed_80), str(exec_ok and saw_trig_ev and saw_fin_clear), fin_scrap_gain, str(armed_60_1core), str(boss_blocked_82), str(boss_arms_87), str(reset_ok)]
+	)
+
+	# 2) Stage 0 (Timber Mill) 3-Zone Core Architecture (2/2/2, 0 untouched collapses, >=1000 front collapse w/ Zone 2&3 cores surviving)
+	var g0 := VoxelGrid.new()
+	g0.set_plot_tier(0)
+	StageBuilder.build_incremental_stage(0, 0, 1, g0)
+	var z1_c: int = 0
+	var z2_c: int = 0
+	var z3_c: int = 0
+	var all_y_ok: bool = true
+	for wpos: Vector3 in g0.get_core_world_positions():
+		var cc: Vector3i = g0.world_to_cell(wpos)
+		if cc.y < 6:
+			all_y_ok = false
+		if cc.z >= 36:
+			z1_c += 1
+		elif cc.z >= 18:
+			z2_c += 1
+		else:
+			z3_c += 1
+	var untouched_s0: bool = g0.step_structural_collapse(0.5).is_empty()
+	# Blast front viaduct piers (z~41, y=5) -> big collapse while mid & rear cores survive
+	var front_col: int = 0
+	for fx: int in [12, 20, 41, 49]:
+		g0.carve_crater(g0.cell_to_world_center(Vector3i(fx, 5, 41)), 5.0, 26.0, VoxelTypes.Element.FIRE, 1600 + fx)
+		g0.tick_explosions(0.25)
+		for ev: Dictionary in g0.step_structural_collapse(0.25):
+			front_col += int(ev.get("count", 0))
+	var cores_surviving: int = g0.remaining_cores
+	_assert(
+		z1_c == 2 and z2_c == 2 and z3_c == 2 and all_y_ok and untouched_s0 and front_col >= 1000 and cores_surviving >= 4,
+		"M16 Stage 0 3-Zone Pacing: cores=%d/%d/%d y>=6=%s untouched=%s frontCollapse=%dvox coresSurviving=%d"
+		% [z1_c, z2_c, z3_c, str(all_y_ok), str(untouched_s0), front_col, cores_surviving]
+	)
+
+	# 3) Diminishing Collapse Scrap & Immediate Post-Ascension Power
+	var eff_40: float = BalanceConfigScript.effective_collapse_scrap_voxels(40)
+	var eff_400: float = BalanceConfigScript.effective_collapse_scrap_voxels(400)
+	var eff_1400: float = BalanceConfigScript.effective_collapse_scrap_voxels(1400)
+	var dim_ok: bool = is_equal_approx(eff_40, 40.0) and eff_400 > 100.0 and eff_400 < 160.0 and eff_1400 > 180.0 and eff_1400 < 250.0
+	var econ_m16 := EconomyStateScript.new()
+	econ_m16.highest_stage_cleared = 5
+	econ_m16.lifetime_scrap = 1.5e8
+	econ_m16.run_scrap = 1.5e8
+	var asc1_m16: Dictionary = econ_m16.perform_ascension()
+	var blitz_stg1: float = econ_m16.get_veteran_blitz_mult(1)
+	var blitz_stg8: float = econ_m16.get_veteran_blitz_mult(8)
+	_assert(
+		dim_ok and bool(asc1_m16.get("ok", false))
+		and econ_m16.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) >= 1
+		and econ_m16.scrap >= 200.0
+		and absf(blitz_stg1 - 1.35) < 0.01 and is_equal_approx(blitz_stg8, 1.0)
+		and econ_m16.get_equipped_item("bat") == "eq_bat_rebar_club",
+		"M16 Diminishing Collapse & Post-Asc Power: eff(40/400/1400)=(%.0f/%.1f/%.1f) crew=%d stipend=%.0f blitz=%.2fx/%.2fx bat=%s"
+		% [eff_40, eff_400, eff_1400, econ_m16.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER), econ_m16.scrap, blitz_stg1, blitz_stg8, econ_m16.get_equipped_item("bat")]
+	)
 
 
 # ==============================================================================

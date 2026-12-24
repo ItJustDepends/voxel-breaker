@@ -14,6 +14,7 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const MetaProgressionStateScript := preload("res://scripts/incremental/meta_progression_state.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -162,7 +163,7 @@ var cached_recycle_cd: float = 1.5
 var cached_worker_speed_mult: float = 1.0
 var cached_offline_hours: float = 4.0
 var cached_offline_eff: float = 0.60
-var cached_collapse_scrap_mult: float = 2.0
+var cached_collapse_scrap_mult: float = BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE
 var cached_reaction_scrap_mult: float = 2.5
 var cached_frenzy_duration_mult: float = 1.0
 var cached_crew_dps_share: float = 0.15
@@ -236,24 +237,7 @@ func _set_int_currency(cur_id: String, v: int) -> void:
 
 
 static func base_scrap_for_kind(kind: int, audio_mat: int = VoxelTypes.AudioMaterial.STONE) -> float:
-	match kind:
-		VoxelTypes.BrickKind.STANDARD:
-			if audio_mat == VoxelTypes.AudioMaterial.WOOD or audio_mat == VoxelTypes.AudioMaterial.DIRT:
-				return 0.25
-			return 0.5
-		VoxelTypes.BrickKind.ARMORED:
-			return 1.5
-		VoxelTypes.BrickKind.REINFORCED, VoxelTypes.BrickKind.REGEN, VoxelTypes.BrickKind.VAULT_GATE:
-			return 4.0
-		VoxelTypes.BrickKind.EXPLOSIVE, VoxelTypes.BrickKind.TURRET, VoxelTypes.BrickKind.MAGMA_SLAG, \
-		VoxelTypes.BrickKind.SHIELD_GEN, VoxelTypes.BrickKind.LOCK_NODE:
-			return 8.0
-		VoxelTypes.BrickKind.CORE:
-			return 25.0
-		VoxelTypes.BrickKind.INFUSER, VoxelTypes.BrickKind.PRISM:
-			return 5.0
-		_:
-			return 0.25
+	return BalanceConfigScript.base_scrap_for_kind(kind, audio_mat)
 
 
 static func milestone_info(owned: int) -> Dictionary:
@@ -854,6 +838,12 @@ func record_trial_completion(trial_id: String) -> bool:
 func get_trial_bonuses() -> Dictionary: return meta.get_trial_bonuses()
 
 
+func get_veteran_blitz_mult(current_stage_num: int) -> float:
+	if total_ascensions >= 1 and current_stage_num <= highest_stage_cleared:
+		return 1.0 + 0.35 * float(mini(total_ascensions, 4))
+	return 1.0
+
+
 func calc_pending_permits() -> int:
 	var div_lv: int = get_level("asc_permit_dividends")
 	var div_mult: float = (1.0 + 0.25 * float(div_lv)) * cached_trial_permit_mult
@@ -905,13 +895,31 @@ func perform_ascension() -> Dictionary:
 	team_hype_tier = 0
 	rally_fever = 1.0
 
-	# Grant Veteran Crew Charter starter squad
+	# Grant Veteran Crew Charter + permanent Ascension starting crew (immediate Run 2+ power)
 	var starter_lv: int = get_level("asc_starter_squad")
-	if starter_lv > 0:
-		levels["crew_rookie_batter"] = starter_lv
-		unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER] = starter_lv
-		levels["crew_pitching_cannon"] = mini(2, starter_lv)
-		unit_counts[VoxelTypes.CrewUnitId.PITCHING_CANNON] = mini(2, starter_lv)
+	var total_rookies: int = starter_lv + mini(total_ascensions, 3)
+	var total_cannons: int = mini(2, starter_lv) + (1 if total_ascensions >= 2 else 0)
+	if total_rookies > 0:
+		levels["crew_rookie_batter"] = total_rookies
+		unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER] = total_rookies
+	if total_cannons > 0:
+		levels["crew_pitching_cannon"] = total_cannons
+		unit_counts[VoxelTypes.CrewUnitId.PITCHING_CANNON] = total_cannons
+
+	# Starting Momentum Stipend so Ascended runs buy upgrades immediately
+	var stipend: float = floor(200.0 * pow(float(total_ascensions), 1.45))
+	if stipend > 0.0:
+		ledger.grant_raw("scrap", stipend, "ascension_stipend")
+
+	# First-Ascension Starter Gear: grant & equip first Rare Bat if no gear owned yet
+	var starter_gear_id: String = ""
+	if total_ascensions == 1 and meta.equipment_owned.is_empty():
+		for item: Dictionary in EquipmentSystemScript.get_all_items():
+			if str(item.get("slot", "")) == "bat" and str(item.get("rarity", "")) == "rare":
+				var iid: String = str(item.get("id", ""))
+				if not iid.is_empty() and meta.grant_equipment(iid):
+					starter_gear_id = iid
+				break
 
 	var unlocked_events: Array[Dictionary] = evaluate_currency_unlocks()
 	recompute_stats()
@@ -920,6 +928,8 @@ func perform_ascension() -> Dictionary:
 		"permits_gained": gained,
 		"total_permits": demolition_permits,
 		"ascensions": total_ascensions,
+		"stipend_scrap": stipend,
+		"starter_gear_id": starter_gear_id,
 		"unlocked_events": unlocked_events,
 	}
 

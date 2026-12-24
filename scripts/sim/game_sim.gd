@@ -26,6 +26,7 @@ const MasteryTrialStateScript := preload("res://scripts/sim/mastery_trial_state.
 const DpsDummySimScript := preload("res://scripts/sim/dps_dummy_sim.gd")
 const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
+const DemolitionFinisherSystemScript := preload("res://scripts/sim/demolition_finisher_system.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -59,6 +60,7 @@ var boss: BossControllerScript
 var auto_foreman: AutoForemanScript
 var corridor: CorridorPowerupSystemScript
 var demo_props: DemoPropsSystemScript
+var finisher: DemolitionFinisherSystemScript
 var trials: MasteryTrialStateScript
 var dps_dummy: DpsDummySimScript
 var active_modifier_id: String = ""
@@ -187,6 +189,7 @@ func _init() -> void:
 	auto_foreman.from_dict(economy.foreman_config)
 	corridor = CorridorPowerupSystemScript.new()
 	demo_props = DemoPropsSystemScript.new()
+	finisher = DemolitionFinisherSystemScript.new()
 	trials = MasteryTrialStateScript.new()
 	dps_dummy = DpsDummySimScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
@@ -220,6 +223,7 @@ func _init() -> void:
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
 	demo_props.scan_stage_props(grid, stage_meta.biome_id)
+	finisher.reset()
 
 	player.reset(VoxelTypes.PLAYER_SPAWN_POS)
 	set_tempo_preset(VoxelTypes.TempoPreset.BALANCED)
@@ -550,7 +554,7 @@ func launch_serve() -> void:
 		b.reserved_for_player = false; b.split_gen = 0
 		b.spin_y = 0.0; b.corridor_dmg_mult = 1.0; b.corridor_gate_mask = 0
 		b.crater_bonus = weapon.crater_bonus; b.armor_pen_mult = weapon.armor_pen_mult
-		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.cached_player_swing_mult)
+		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.get_veteran_blitz_mult(stage_number))
 
 	var primary: VoxelTypes.BallState = balls[0]
 	primary.last_hit_source = "player"
@@ -620,7 +624,8 @@ func step(dt: float) -> Array[Dictionary]:
 	var core_positions: Array[Vector3] = grid.get_core_world_positions()
 	var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER)
 	var crew_dps_bonus: float = economy.ema_scrap_per_sec * economy.cached_crew_dps_share * 0.002
-	var player_power_mult: float = economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.cached_frenzy_swing_mult + crew_dps_bonus
+	var veteran_mult: float = economy.get_veteran_blitz_mult(stage_number)
+	var player_power_mult: float = economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.cached_frenzy_swing_mult * veteran_mult + crew_dps_bonus
 	var weapon_evs: Array[Dictionary] = weapon_solver.step_3d(
 		dt, player, balls, hazards, core_positions, meteor_active, golden_pinata,
 		player_power_mult, slugger_f, economy.active_evolutions, corridor.get_super_reach_bonus()
@@ -653,6 +658,8 @@ func step(dt: float) -> Array[Dictionary]:
 	active_ball_count = _count_active_balls()
 
 	if phase == VoxelTypes.GamePhase.PLAYING:
+		finisher.step(dt)
+		finisher.evaluate_arming(grid, phase, events, boss)
 		_observe_tick_contracts(events)
 		contracts.on_tick_end_check_eligibility(grid.get_turret_cells().size() > 0, grid.is_called_shot_target_intact())
 		_intercept.update(self, events)
@@ -737,6 +744,8 @@ func _step_world_destruction_and_hazards(dt: float, events: Array[Dictionary]) -
 			stage_voxels_destroyed += f_cnt
 			fev["scrap_add"] = _award_voxel_scrap(float(f_cnt) * 0.45, 1.0, "crew")
 			events.append(fev)
+			if finisher.armed:
+				finisher.try_execute_on_hit(self, fev.get("pos", finisher.target_pos), events)
 
 	_ingestor.ingest_secondary_events(self, elemental.tick(grid, dt), events, true)
 	var poison_events: Array[Dictionary] = grid.step_poison_corrosion(dt)
@@ -996,6 +1005,7 @@ func _reset_stage_counters() -> void:
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
 	demo_props.scan_stage_props(grid, stage_meta.biome_id)
+	finisher.reset()
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0
@@ -1026,7 +1036,7 @@ func _reset_ball_for_serve() -> void:
 		b.reserved_for_player = false; b.split_gen = 0
 		b.spin_y = 0.0; b.corridor_dmg_mult = 1.0; b.corridor_gate_mask = 0
 		b.crater_bonus = 0.0; b.armor_pen_mult = 1.0
-		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg)
+		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.get_veteran_blitz_mult(stage_number))
 		b.element = VoxelTypes.Element.NONE; b.elem_charges = 0
 		b.overcharged = false; b.forecourt_bounces = 0
 	active_ball_count = 0

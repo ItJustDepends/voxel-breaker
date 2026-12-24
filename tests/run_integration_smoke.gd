@@ -1252,6 +1252,46 @@ func _run_all() -> void:
 		% [str(soft_dust_ok), str(rotor_view_ok), str(rotor_hud_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 16: Demolition Finisher Beacon, Slow-Mo Climax, Finisher Audio &
+	# Upper-Skyline Finisher / Ascension HUD Callouts (0 Duplicate Banners)
+	# ==========================================================================
+	var fin_pos := Vector3(0.0, 7.0, -16.0)
+	vfx14.sync_finisher_beacon(true, fin_pos, 0.05)
+	var beacon_on: bool = vfx14.is_finisher_beacon_visible()
+	vfx14.spawn_finisher_climax(fin_pos)
+	var beacon_off: bool = not vfx14.is_finisher_beacon_visible()
+
+	var cin_ok: bool = main.arena._cinematics != null
+	if cin_ok:
+		var trig_c: bool = main.arena._cinematics.trigger_finisher_climax(false)
+		main.arena._cinematics.reset()
+		cin_ok = trig_c and is_equal_approx(Engine.time_scale, 1.0)
+
+	main.arena.audio.play_finisher_armed(fin_pos)
+	main.arena.audio.play_finisher_climax(fin_pos)
+
+	# HUD callouts: finisher_armed, demolition_finisher_triggered (0 dup world popup), ascension
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	popups.set_density(2)
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "finisher_armed", "pos": fin_pos, "destroyed_pct": 0.82, "remaining_voxels": 320, "remaining_cores": 1}, 1, 0, popups)
+	var armed_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("STRUCTURAL FAILURE")
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "demolition_finisher_triggered", "pos": fin_pos, "collapsed_voxels": 420, "bonus_scrap": 1250.0}, 0, 0, popups)
+	var trig_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("DEMOLITION FINISHER") and popups.get_active_count() == 0
+	notifs._callout_timer = 0.0
+	notifs._callout_active = false
+	notifs.handle_event_callout({"type": "ascension", "permits_gained": 2}, 0, 0, popups)
+	var asc_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("ASCENDED")
+	await process_frame
+	_check(
+		beacon_on and beacon_off and cin_ok and armed_hud_ok and trig_hud_ok and asc_hud_ok,
+		"M16 Live Integration: beacon=%s/%s cinematics=%s finisherHUD=%s/%s ascHUD=%s (0 leaks)"
+		% [str(beacon_on), str(beacon_off), str(cin_ok), str(armed_hud_ok), str(trig_hud_ok), str(asc_hud_ok)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)
