@@ -11,12 +11,18 @@ const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
 const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
+const StageEditorUiScript := preload("res://scripts/ui/stage_editor_ui.gd")
+const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
+const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
+const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 const PersistenceCoordinatorScript := preload("res://scripts/session/persistence_coordinator.gd")
+const ReplaySessionControllerScript := preload("res://scripts/session/replay_session_controller.gd")
 
 const SHOP_DRAWER_SCENE_PATH := "res://scenes/ui/shop_drawer.tscn"
 const SETTINGS_SCENE_PATH := "res://scenes/ui/settings_menu.tscn"
@@ -27,8 +33,16 @@ var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
 var trials_panel: TrialsPanelScript
+var stage_editor_ui: StageEditorUiScript
+var stage_editor_session: StageEditorSessionScript
 var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
+var input_device: int = InputGlyphsScript.Device.KBM
+var stage_editor_open: bool = false
+var trailer_mode: bool = false
+var _ed_orbit_held: bool = false
+var _ed_look: Vector2 = Vector2.ZERO
+var _ed_zoom: float = 0.0
 
 
 func mount_panels(parent: Node) -> void:
@@ -39,6 +53,7 @@ func mount_panels(parent: Node) -> void:
 	prestige_panel = _mount_script_node(parent, "PrestigeTreePanel", PrestigeTreePanelScript) as PrestigeTreePanelScript
 	museum_panel = _mount_script_node(parent, "MuseumPanel", MuseumPanelScript) as MuseumPanelScript
 	trials_panel = _mount_script_node(parent, "TrialsPanel", TrialsPanelScript) as TrialsPanelScript
+	stage_editor_ui = _mount_script_node(parent, "StageEditorUi", StageEditorUiScript) as StageEditorUiScript
 	command_deck = _mount_script_node(parent, "CommandDeckBar", CommandDeckBarScript) as CommandDeckBarScript
 
 
@@ -110,6 +125,7 @@ func connect_all_signals(
 		museum_panel.unequip_slot_requested.connect(Callable(main_node, "_on_unequip_slot_requested"))
 		museum_panel.play_sample_vox_requested.connect(Callable(main_node, "_on_play_sample_vox_requested"))
 		museum_panel.play_custom_vox_path_requested.connect(Callable(main_node, "_on_play_custom_vox_path_requested"))
+		museum_panel.open_stage_editor_requested.connect(Callable(main_node, "_on_open_stage_editor_requested"))
 		museum_panel.character_unlock_requested.connect(Callable(main_node, "_on_character_unlock_requested"))
 		museum_panel.character_select_requested.connect(Callable(main_node, "_on_character_select_requested"))
 		museum_panel.closed.connect(Callable(main_node, "_on_modal_panel_closed"))
@@ -118,6 +134,36 @@ func connect_all_signals(
 		trials_panel.trial_exit_requested.connect(Callable(main_node, "_on_trial_exit_requested"))
 		trials_panel.clubhouse_3d_requested.connect(Callable(main_node, "_on_clubhouse_3d_requested"))
 		trials_panel.closed.connect(Callable(main_node, "_on_modal_panel_closed"))
+	if stage_editor_ui != null:
+		stage_editor_ui.brush_selected.connect(func(b: int) -> void:
+			if stage_editor_session != null: stage_editor_session.set_brush(b); sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.material_selected.connect(func(p: int) -> void:
+			if stage_editor_session != null: stage_editor_session.set_material_palette_index(p); sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.mirror_toggled.connect(func(on: bool) -> void:
+			if stage_editor_session != null: stage_editor_session.set_x_mirror(on); sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.undo_requested.connect(func() -> void:
+			if stage_editor_session != null and stage_editor_session.undo(): sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.redo_requested.connect(func() -> void:
+			if stage_editor_session != null and stage_editor_session.redo(): sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.starter_requested.connect(func() -> void:
+			if stage_editor_session != null: stage_editor_session.seed_starter_structure(); sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.clear_requested.connect(func() -> void:
+			if stage_editor_session != null: stage_editor_session.clear_canvas(); sync_stage_editor(main_node.arena)
+		)
+		stage_editor_ui.test_stage_requested.connect(Callable(main_node, "_on_ed_test"))
+		stage_editor_ui.save_vox_requested.connect(func(sn: String) -> void:
+			_save_editor_vox(sn)
+		)
+		stage_editor_ui.workshop_requested.connect(func() -> void:
+			_publish_editor_workshop(steam_node)
+		)
+		stage_editor_ui.exit_requested.connect(Callable(main_node, "_on_ed_exit"))
 	if command_deck != null:
 		command_deck.panel_selected.connect(Callable(main_node, "_open_panel_by_id"))
 	if settings_menu != null:
@@ -377,6 +423,196 @@ func do_character_select(sim: GameSim, steam: SteamBridgeScript, char_id: String
 	if museum_panel != null: museum_panel.refresh(sim.economy)
 	refresh_shop_drawer(sim)
 	return true
+
+
+func update_input_device(event: InputEvent, hud: HudController, steam: SteamBridgeScript) -> void:
+	var is_deck: bool = steam != null and steam.is_steam_deck
+	var next_dev: int = InputGlyphsScript.detect_from_event(event, input_device, is_deck)
+	if next_dev == input_device:
+		return
+	input_device = next_dev
+	if command_deck != null:
+		command_deck.set_input_device(input_device)
+	if hud != null and hud._onboarding != null:
+		hud._onboarding.set_input_device(input_device)
+
+
+func toggle_trailer_mode(arena: ArenaController, hud: HudController, sim: GameSim, paused: bool) -> bool:
+	if arena == null: return false
+	trailer_mode = not trailer_mode
+	if trailer_mode:
+		close_all_panels_silent(sim, paused)
+		if stage_editor_open: close_stage_editor(arena, hud)
+	arena.set_trailer_mode(trailer_mode)
+	if hud != null:
+		hud.visible = (not trailer_mode) and (not paused)
+		hud.set_photo_mode(trailer_mode, "")
+	if command_deck != null and trailer_mode:
+		command_deck.sync_state("", null)
+	return trailer_mode
+
+
+static func check_demo_cap_banner(sim: GameSim, hud: HudController) -> bool:
+	if sim == null or hud == null or hud._overlays == null or hud._overlays._notifications == null:
+		return false
+	var capped: bool = ReleaseConfigScript.is_stage_demo_capped(sim.stage_number)
+	if capped:
+		hud._overlays._notifications.show_demo_complete_banner(ReleaseConfigScript.get_demo_cta_text())
+	else:
+		hud._overlays._notifications.hide_demo_complete_banner()
+	return capped
+
+
+func open_stage_editor(sim: GameSim, arena: ArenaController, hud: HudController, paused: bool) -> void:
+	if arena == null: return
+	if trailer_mode: toggle_trailer_mode(arena, hud, sim, paused)
+	close_all_panels_silent(sim, paused)
+	if stage_editor_session == null:
+		stage_editor_session = StageEditorSessionScript.new(true)
+	stage_editor_open = true
+	_ed_orbit_held = false; _ed_look = Vector2.ZERO; _ed_zoom = 0.0
+	arena.set_stage_editor_mode(true, stage_editor_session)
+	if hud != null: hud.visible = false
+	if stage_editor_ui != null: stage_editor_ui.open_editor(stage_editor_session.get_stats())
+
+
+func close_stage_editor(arena: ArenaController, hud: HudController) -> void:
+	if not stage_editor_open: return
+	stage_editor_open = false; _ed_orbit_held = false
+	if arena != null: arena.set_stage_editor_mode(false)
+	if stage_editor_ui != null: stage_editor_ui.close_editor()
+	if hud != null: hud.visible = true
+
+
+func sync_stage_editor(arena: ArenaController) -> void:
+	if stage_editor_session == null: return
+	if arena != null:
+		var ev := arena.get_stage_editor_view()
+		if ev != null: ev.sync_from_session(stage_editor_session)
+	if stage_editor_ui != null: stage_editor_ui.sync_stats(stage_editor_session.get_stats())
+
+
+func step_stage_editor(delta: float, arena: ArenaController) -> void:
+	if not stage_editor_open or arena == null: return
+	var py: float = float(Input.is_key_pressed(KEY_E)) - float(Input.is_key_pressed(KEY_Q))
+	arena.step_stage_editor_orbit(delta, _ed_look, _ed_zoom, py)
+	_ed_look = Vector2.ZERO; _ed_zoom = 0.0
+
+
+func handle_stage_editor_input(event: InputEvent, vp: Viewport, arena: ArenaController, hud: HudController) -> bool:
+	if not stage_editor_open or stage_editor_session == null or arena == null: return false
+	var ev := arena.get_stage_editor_view()
+	var cam: Camera3D = vp.get_camera_3d() if vp != null else null
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_ESCAPE: close_stage_editor(arena, hud); return true
+			if ke.keycode == KEY_Z and stage_editor_session.undo(): sync_stage_editor(arena); return true
+			if ke.keycode == KEY_Y and stage_editor_session.redo(): sync_stage_editor(arena); return true
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT: _ed_orbit_held = mb.pressed; return true
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP: _ed_zoom -= 1.0; return true
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN: _ed_zoom += 1.0; return true
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and mb.position.x > 282.0 and mb.position.y > 90.0 and ev != null and cam != null:
+			var c: Vector3i = ev.raycast_cursor_cell(cam, mb.position, stage_editor_session, stage_editor_session.brush != StageEditorSessionScript.Brush.ERASE)
+			stage_editor_session.paint_at(c); sync_stage_editor(arena); return true
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _ed_orbit_held: _ed_look += mm.relative; return true
+		if ev != null and cam != null and mm.position.x > 282.0 and mm.position.y > 90.0:
+			var c: Vector3i = ev.raycast_cursor_cell(cam, mm.position, stage_editor_session, stage_editor_session.brush != StageEditorSessionScript.Brush.ERASE)
+			stage_editor_session.set_cursor(c)
+			ev.set_cursor_visual(c, stage_editor_session.brush, stage_editor_session.x_mirror, stage_editor_session.box_anchor)
+	return false
+
+
+func do_upgrade_bought(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, id: String, mode: int) -> bool:
+	var is_ref: bool = bool(EconomyCatalogScript.get_entry(id).get("is_refinery", false))
+	var res: Dictionary = sim.try_buy_refinery(id) if is_ref else sim.try_buy_upgrade(id, mode)
+	if not bool(res.get("ok", false)): return false
+	if is_ref and int(res.get("total_transmutes", 0)) >= 5 and steam != null: steam.unlock_achievement("ACH_REFINERY_MASTER")
+	if steam != null: steam.trigger_rumble(0.22, 0.35, 0.07, 2)
+	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
+	check_incremental_milestones(sim, steam, true); refresh_shop_drawer(sim)
+	return true
+
+
+func do_ascend(sim: GameSim, arena: ArenaController, persistence: PersistenceCoordinatorScript, steam: SteamBridgeScript, is_headless: bool) -> bool:
+	var res: Dictionary = persistence.ascend_and_persist(sim, steam, is_headless)
+	if not bool(res.get("ok", false)): return false
+	if steam != null: steam.unlock_achievement("ACH_FIRST_ASCENSION"); steam.trigger_blast_rumble(1.0)
+	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
+	refresh_shop_drawer(sim)
+	return true
+
+
+func do_toggle_xray(arena: ArenaController, hud: HudController) -> void:
+	if arena == null: return
+	var next_on: bool = not arena.is_xray_mode()
+	arena.set_xray_mode(next_on)
+	if hud != null: hud.trigger_callout("STRUCTURAL X-RAY ON [F5]" if next_on else "STRUCTURAL X-RAY OFF", Color(0.22, 0.92, 1.0), 4, 1.1)
+
+
+func do_toggle_replay(sim: GameSim, replay_session: ReplaySessionControllerScript, arena: ArenaController, hud: HudController) -> bool:
+	if sim == null or replay_session == null: return false
+	var res: Dictionary = replay_session.toggle_replay(sim)
+	var needs_setup: bool = bool(res.get("needs_arena_setup", false))
+	if needs_setup:
+		if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
+		refresh_shop_drawer(sim)
+	var callout: String = str(res.get("callout", ""))
+	if hud != null and not callout.is_empty():
+		hud.trigger_callout(callout, Color(0.7, 0.85, 1.0) if str(res.get("action", "")) == "stopped" else Color(1.0, 0.82, 0.24), 4, 1.3)
+	return needs_setup
+
+
+func _save_editor_vox(sn: String) -> Dictionary:
+	if stage_editor_session == null: return {"ok": false}
+	var r: Dictionary = stage_editor_session.save_to_custom_stages(sn)
+	if stage_editor_ui != null:
+		stage_editor_ui.set_status(bool(r.get("ok", false)), "Saved %s!" % str(r.get("file_name", "")) if bool(r.get("ok", false)) else str(r.get("error", "Save failed")))
+	return r
+
+
+func _publish_editor_workshop(steam: SteamBridgeScript) -> void:
+	if stage_editor_session == null or stage_editor_ui == null: return
+	var r: Dictionary = _save_editor_vox(stage_editor_session.stage_name)
+	if not bool(r.get("ok", false)): return
+	if steam != null:
+		var pr: Dictionary = steam.publish_workshop_stage(str(r.get("path", "")), stage_editor_session.stage_name, "Created in Voxel Slugger 3D Stage Editor")
+		stage_editor_ui.set_status(bool(pr.get("ok", true)), str(pr.get("message", "Saved to user://custom_stages/ for Steam Workshop!")))
+	else:
+		stage_editor_ui.set_status(true, "Saved %s to user://custom_stages/!" % str(r.get("file_name", "")))
+
+
+static func handle_photo_input(event: InputEvent, look_delta: Vector2) -> Dictionary:
+	if event is InputEventMouseMotion:
+		return {"look": look_delta + (event as InputEventMouseMotion).relative, "action": "none"}
+	if event is InputEventKey:
+		var pke := event as InputEventKey
+		if pke.pressed and not pke.echo:
+			if pke.keycode == KEY_P or pke.keycode == KEY_ESCAPE: return {"look": look_delta, "action": "exit"}
+			if pke.keycode == KEY_F12 or pke.keycode == KEY_SPACE: return {"look": look_delta, "action": "shot"}
+	elif event.is_action_pressed("ui_cancel"):
+		return {"look": look_delta, "action": "exit"}
+	return {"look": look_delta, "action": "none"}
+
+
+static func handle_clubhouse_3d_input(event: InputEvent, look_delta: Vector2) -> Dictionary:
+	if event is InputEventMouseMotion:
+		return {"look": look_delta + (event as InputEventMouseMotion).relative, "action": "none"}
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT: return {"look": look_delta, "action": "swing"}
+	elif event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_ESCAPE: return {"look": look_delta, "action": "exit"}
+			if ke.keycode == KEY_SPACE: return {"look": look_delta, "action": "swing"}
+	elif event.is_action_pressed("ui_cancel"):
+		return {"look": look_delta, "action": "exit"}
+	return {"look": look_delta, "action": "none"}
 
 
 func on_panel_closed(is_shop: bool, sim: GameSim, hud: HudController, arena: ArenaController, paused: bool) -> void:

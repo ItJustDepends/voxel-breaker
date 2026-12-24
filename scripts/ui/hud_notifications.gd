@@ -89,6 +89,11 @@ var _clubhouse_title: Label
 var _clubhouse_stats: Label
 var _clubhouse_active: bool = false
 
+var _demo_wrap: CenterContainer
+var _demo_title: Label
+var _demo_sub: Label
+var _demo_active: bool = false
+
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -96,6 +101,7 @@ func _ready() -> void:
 	_build_banners()
 	_build_callout_and_toast()
 	_build_clubhouse_dps_bar()
+	_build_demo_banner()
 
 
 func step_timers(delta: float) -> void:
@@ -215,6 +221,21 @@ func set_clubhouse_dps_bar(active: bool, snap: Dictionary = {}) -> void:
 		lv,
 		hits,
 	]
+
+
+func show_demo_complete_banner(cta_text: String = "") -> void:
+	if _demo_wrap == null:
+		return
+	_demo_title.text = tr("UI_DEMO_COMPLETE") if tr("UI_DEMO_COMPLETE") != "UI_DEMO_COMPLETE" else "NEXT FEST DEMO COMPLETE!"
+	_demo_sub.text = cta_text if not cta_text.is_empty() else (tr("UI_DEMO_WISHLIST") if tr("UI_DEMO_WISHLIST") != "UI_DEMO_WISHLIST" else "Wishlist Voxel Slugger on Steam for all 50+ stages, 5 Bosses & Mastery Trials!")
+	_demo_wrap.visible = true
+	_demo_active = true
+
+
+func hide_demo_complete_banner() -> void:
+	if _demo_wrap != null:
+		_demo_wrap.visible = false
+	_demo_active = false
 
 
 func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
@@ -721,6 +742,25 @@ func _build_clubhouse_dps_bar() -> void:
 	_clubhouse_stats = _make_label("DPS 1s: 0  ·  DPS 5s: 0  ·  PEAK: 0  ·  LAST HIT: 0 (0 VOX)  ·  HITS: 0", 15, COL_CYAN)
 	_clubhouse_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_clubhouse_stats)
+
+
+func _build_demo_banner() -> void:
+	_demo_wrap = _make_center_band(0.32, 0.50)
+	_demo_wrap.visible = false
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.04, 0.14, 0.96), COL_GOLD, 14, 2, 28, 14, 8))
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_demo_wrap.add_child(panel)
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 5)
+	panel.add_child(v)
+	_demo_title = _make_label("NEXT FEST DEMO COMPLETE!", 24, COL_GOLD)
+	_demo_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_demo_title)
+	_demo_sub = _make_label("Wishlist Voxel Slugger on Steam to unlock the full campaign!", 14, COL_TEXT)
+	_demo_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_demo_sub)
 
 
 func _make_center_band(top_a: float, bot_a: float) -> CenterContainer:

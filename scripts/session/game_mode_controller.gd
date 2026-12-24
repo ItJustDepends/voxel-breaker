@@ -197,6 +197,36 @@ func enter_clubhouse_sandbox(sim: GameSimScript) -> Dictionary:
 	return {"ok": true, "mode": Mode.CLUBHOUSE_SANDBOX}
 
 
+func enter_editor_test(
+	sim: GameSimScript,
+	vox_bytes: PackedByteArray,
+	stage_name: String = "Editor Test"
+) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "null_sim"}
+	var check: Dictionary = CustomStageLoaderScript.validate_vox_bytes(vox_bytes)
+	if not bool(check.get("ok", false)):
+		return check
+
+	_prepare_enter_temporary(sim, Mode.EDITOR_TEST)
+	_install_sandbox_economy(sim)
+	var clean_name: String = stage_name.strip_edges()
+	if clean_name.is_empty():
+		clean_name = "Editor Test"
+	var res: Dictionary = sim.load_custom_vox_stage_bytes(vox_bytes, clean_name)
+	if not bool(res.get("ok", false)):
+		exit_to_career(sim)
+		return res
+	sim.set_temporary_mode(Mode.EDITOR_TEST)
+	_mode_meta = {
+		"name": clean_name,
+		"source": "editor_test",
+		"voxel_count": int(check.get("voxel_count", 0)),
+		"core_count": int(check.get("core_count", 0)),
+	}
+	return res
+
+
 func enter_temporary_mode(sim: GameSimScript, mode_id: int, meta: Dictionary = {}) -> bool:
 	## General entry point for isolated modes (MASTERY_TRIAL, CLUBHOUSE_SANDBOX, EDITOR_TEST).
 	if sim == null or mode_id <= Mode.CAREER or mode_id >= MODE_NAMES.size():

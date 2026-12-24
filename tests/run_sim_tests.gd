@@ -56,6 +56,11 @@ const BiomeAtmosphereScript := preload("res://scripts/view/biome_atmosphere.gd")
 const MasteryTrialStateScript := preload("res://scripts/sim/mastery_trial_state.gd")
 const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
 const Clubhouse3dViewScript := preload("res://scripts/view/clubhouse_3d_view.gd")
+const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
+const VoxExporterScript := preload("res://scripts/levels/vox_exporter.gd")
+const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
+const InputRebindManagerScript := preload("res://scripts/steam/input_rebind_manager.gd")
+const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -95,6 +100,7 @@ func _init() -> void:
 	_test_milestone10_characters_weapons_tactical_bricks_and_corridor()
 	_test_milestone11_demo_props_crushing_collapse_and_atmosphere()
 	_test_milestone12_void_tree_mastery_trials_and_dps_dummy()
+	_test_milestone13_stage_editor_demo_rebind_localization()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -4004,6 +4010,112 @@ func _test_milestone12_void_tree_mastery_trials_and_dps_dummy() -> void:
 		and ch3d_ok,
 		"M12 DpsDummySim & Clubhouse3dView: dmg1=%.1f dmg2=%.1f peakDPS=%.1f regen/recoil=true ch3d=%s (0 leaks)"
 		% [float(h1["damage"]), float(h2["damage"]), float(snap_d["peak_dps"]), str(ch3d_ok)]
+	)
+
+
+# ==============================================================================
+# Milestone 13: Stage Editor + VoxExporter, ReleaseConfig Demo & tr() CSV,
+# InputRebindManager & InputGlyphs
+# ==============================================================================
+func _test_milestone13_stage_editor_demo_rebind_localization() -> void:
+	# 1) VoxExporter + StageEditorSession round-trip (4 brushes, x_mirror, undo/redo -> CustomStageLoader)
+	var sess := StageEditorSessionScript.new(true)
+	var init_cnt: int = int(sess.get_stats()["voxel_count"])
+	sess.set_x_mirror(true)
+	sess.set_material_palette_index(22) # Stone
+	sess.set_brush(StageEditorSessionScript.Brush.SINGLE)
+	sess.paint_at(Vector3i(6, 4, 10))
+	var mirror_ok: bool = sess.get_voxel(Vector3i(6, 4, 10)) == 22 and sess.get_voxel(sess.get_mirror_cell(Vector3i(6, 4, 10))) == 22
+	sess.set_brush(StageEditorSessionScript.Brush.CUBE_3X3)
+	sess.paint_at(Vector3i(10, 6, 12))
+	var after_cube: int = int(sess.get_stats()["voxel_count"])
+	sess.set_brush(StageEditorSessionScript.Brush.BOX_FILL)
+	sess.paint_at(Vector3i(12, 2, 14))
+	sess.paint_at(Vector3i(14, 4, 16))
+	var after_box: int = int(sess.get_stats()["voxel_count"])
+	sess.set_brush(StageEditorSessionScript.Brush.ERASE)
+	sess.paint_at(Vector3i(6, 4, 10))
+	var erased_ok: bool = sess.get_voxel(Vector3i(6, 4, 10)) == 0
+	var undo_ok: bool = sess.undo() and sess.get_voxel(Vector3i(6, 4, 10)) == 22
+	var redo_ok: bool = sess.redo() and sess.get_voxel(Vector3i(6, 4, 10)) == 0
+	var vox_bytes: PackedByteArray = sess.export_vox_bytes()
+	var val_res: Dictionary = CustomStageLoaderScript.validate_vox_bytes(vox_bytes)
+	var pal_ok: bool = VoxExporterScript.build_palette_colors().size() == 256
+	_assert(
+		init_cnt > 0 and mirror_ok and after_cube > init_cnt and after_box > after_cube
+		and erased_ok and undo_ok and redo_ok and pal_ok
+		and bool(val_res.get("ok", false)) and int(sess.get_stats()["core_count"]) >= 1,
+		"M13 StageEditorSession & VoxExporter: 4 brushes, x_mirror, undo/redo & MagicaVoxel v150 round-trip (%d B, ok=%s)"
+		% [vox_bytes.size(), str(val_res.get("ok", false))]
+	)
+
+	# 2) ReleaseConfig Demo Cap & Runtime CSV Localization (en / es / de / ja)
+	var default_retail: bool = (not ReleaseConfigScript.IS_DEMO_BUILD) and (not ReleaseConfigScript.is_demo_build())
+	ReleaseConfigScript.set_demo_override_for_test(1)
+	var demo_cap_ok: bool = (
+		ReleaseConfigScript.is_demo_build()
+		and not ReleaseConfigScript.is_stage_demo_capped(10)
+		and ReleaseConfigScript.is_stage_demo_capped(11)
+		and not ReleaseConfigScript.get_demo_cta_text().is_empty()
+	)
+	ReleaseConfigScript.set_demo_override_for_test(-1)
+	var restored_retail: bool = not ReleaseConfigScript.is_demo_build()
+
+	var loaded_locales: int = ReleaseConfigScript.load_translations_from_csv("res://translations/en.csv", true)
+	var prev_loc: String = TranslationServer.get_locale()
+	var loc_map: Dictionary = {}
+	for loc: String in ["en", "es", "de", "ja"]:
+		TranslationServer.set_locale(loc)
+		loc_map[loc] = tr("UI_SETTINGS")
+	TranslationServer.set_locale("en")
+	var tr_ok: bool = (
+		loaded_locales == 4
+		and str(loc_map.get("en", "")) == "SETTINGS"
+		and str(loc_map.get("es", "")) != "UI_SETTINGS" and str(loc_map.get("es", "")) != "SETTINGS"
+		and str(loc_map.get("de", "")) != "UI_SETTINGS" and str(loc_map.get("de", "")) != "SETTINGS"
+		and str(loc_map.get("ja", "")) != "UI_SETTINGS" and str(loc_map.get("ja", "")) != "SETTINGS"
+	)
+	if not prev_loc.is_empty():
+		TranslationServer.set_locale(prev_loc)
+	_assert(
+		default_retail and demo_cap_ok and restored_retail and tr_ok,
+		"M13 ReleaseConfig Demo & Runtime tr() CSV: retailDefault=%s demoCap10/11=%s 4Locales=(%s/%s/%s/%s)"
+		% [str(default_retail), str(demo_cap_ok), str(loc_map.get("en", "")), str(loc_map.get("es", "")), str(loc_map.get("de", "")), str(loc_map.get("ja", ""))]
+	)
+
+	# 3) InputRebindManager (conflict swap, serialize/deserialize, reset) & InputGlyphs (4 device families)
+	var rm := InputRebindManagerScript.new()
+	var orig_jump_k: int = rm.get_action_key_code("jump")
+	var orig_dash_k: int = rm.get_action_key_code("dash")
+	var orig_jump_j: int = rm.get_action_joy_button("jump")
+	var orig_echo_j: int = rm.get_action_joy_button("deploy_echo_clone")
+	# Swap jump <-> dash on keyboard and jump <-> deploy_echo_clone on joypad (automatic conflict swap)
+	var rk_ok: bool = rm.rebind_key("jump", orig_dash_k) and rm.get_action_key_code("jump") == orig_dash_k and rm.get_action_key_code("dash") == orig_jump_k
+	var rj_ok: bool = (
+		orig_jump_j >= 0 and orig_echo_j >= 0 and orig_jump_j != orig_echo_j
+		and rm.rebind_joypad("jump", orig_echo_j)
+		and rm.get_action_joy_button("jump") == orig_echo_j
+		and rm.get_action_joy_button("deploy_echo_clone") == orig_jump_j
+	)
+	var ser: Dictionary = rm.serialize()
+	rm.reset_all()
+	var reset_ok: bool = rm.get_action_key_code("jump") == orig_jump_k and rm.get_action_joy_button("jump") == orig_jump_j
+	rm.deserialize(ser)
+	var deser_ok: bool = rm.get_action_key_code("jump") == orig_dash_k and rm.get_action_joy_button("jump") == orig_echo_j
+	rm.reset_all()
+
+	var glyphs_ok: bool = (
+		InputGlyphsScript.get_prompt("jump", InputGlyphsScript.Device.KBM) == "Space"
+		and InputGlyphsScript.get_prompt("jump", InputGlyphsScript.Device.XBOX) == "A"
+		and InputGlyphsScript.get_prompt("jump", InputGlyphsScript.Device.PLAYSTATION) == "Cross"
+		and InputGlyphsScript.get_prompt("swing", InputGlyphsScript.Device.STEAM_DECK) == "R2"
+		and InputGlyphsScript.get_deck_cycle_hints(InputGlyphsScript.Device.PLAYSTATION)[0] == "(L1)"
+		and InputGlyphsScript.get_deck_cycle_hints(InputGlyphsScript.Device.XBOX)[0] == "[LB]"
+	)
+	_assert(
+		rk_ok and rj_ok and reset_ok and deser_ok and glyphs_ok,
+		"M13 InputRebindManager & InputGlyphs: keySwap=%s joySwap=%s ser/deser=%s reset=%s 4-family glyphs=%s"
+		% [str(rk_ok), str(rj_ok), str(deser_ok), str(reset_ok), str(glyphs_ok)]
 	)
 
 

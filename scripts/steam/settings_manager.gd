@@ -6,6 +6,9 @@ extends Node
 
 signal settings_changed(cfg: Dictionary)
 
+const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
+const InputRebindManagerScript := preload("res://scripts/steam/input_rebind_manager.gd")
+
 const SETTINGS_PATH := "user://settings.cfg"
 
 const FPS_CAP_OPTIONS: Array[int] = [0, 60, 120, 144]
@@ -19,6 +22,7 @@ const GAMEPLAY_TEMPO_DEFAULT: int = 1         # 0=Fast Arcade, 1=Balanced, 2=Del
 
 var _is_headless: bool = false
 var _confirm_player: AudioStreamPlayer
+var rebind_manager: InputRebindManagerScript
 var _settings: Dictionary = {
 	"reduce_menu_motion": false,
 	"window_mode": 0,                         # 0=Windowed, 1=Borderless, 2=Fullscreen
@@ -35,11 +39,20 @@ var _settings: Dictionary = {
 	"gamepad_look_speed": GAMEPAD_LOOK_SPEED_DEFAULT,
 	"invert_y": false,
 	"gameplay_tempo": GAMEPLAY_TEMPO_DEFAULT, # 0=Fast Arcade, 1=Balanced, 2=Deliberate
+	"language": "en",
+	"input_bindings": {},
 }
+
+
+func _init() -> void:
+	rebind_manager = InputRebindManagerScript.new()
 
 
 func _ready() -> void:
 	_is_headless = (DisplayServer.get_name() == "headless")
+	ReleaseConfigScript.load_translations_from_csv()
+	if rebind_manager == null:
+		rebind_manager = InputRebindManagerScript.new()
 	ensure_sfx_bus()
 	ensure_music_bus()
 	_apply_platform_defaults()
@@ -103,7 +116,32 @@ func apply_all_settings() -> void:
 	_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
 	_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
 	_apply_bus_volume("Music", float(_settings.get("music_vol", 0.65)))
+	TranslationServer.set_locale(str(_settings.get("language", "en")))
+	if rebind_manager != null:
+		var saved_binds: Variant = _settings.get("input_bindings", {})
+		if saved_binds is Dictionary and not (saved_binds as Dictionary).is_empty():
+			rebind_manager.deserialize(saved_binds as Dictionary)
 	settings_changed.emit(get_settings())
+
+
+func set_language(locale: String, save_now: bool = true) -> void:
+	set_setting("language", locale, save_now)
+
+
+func get_language() -> String:
+	return str(_settings.get("language", "en"))
+
+
+func get_supported_locales() -> Array[String]:
+	return ReleaseConfigScript.get_supported_locales()
+
+
+func save_input_bindings() -> void:
+	if rebind_manager == null:
+		return
+	_settings["input_bindings"] = rebind_manager.serialize()
+	settings_changed.emit(get_settings())
+	save_settings()
 
 
 func _apply_setting_key(key: String) -> void:
@@ -122,6 +160,11 @@ func _apply_setting_key(key: String) -> void:
 		"music_vol":
 			ensure_music_bus()
 			_apply_bus_volume("Music", float(_settings.get("music_vol", 0.65)))
+		"language":
+			TranslationServer.set_locale(str(_settings.get("language", "en")))
+		"input_bindings":
+			if rebind_manager != null and _settings["input_bindings"] is Dictionary:
+				rebind_manager.deserialize(_settings["input_bindings"] as Dictionary)
 		"look_sensitivity", "gamepad_look_speed", "invert_y", "rumble_enabled", "gameplay_tempo":
 			# Propagated immediately via settings_changed signal to MainController / SteamBridge
 			pass
@@ -186,9 +229,9 @@ func _section_for_key(key: String) -> String:
 	match key:
 		"master_vol", "sfx_vol", "music_vol":
 			return "audio"
-		"rumble_enabled", "look_sensitivity", "gamepad_look_speed", "invert_y":
+		"rumble_enabled", "look_sensitivity", "gamepad_look_speed", "invert_y", "input_bindings":
 			return "input"
-		"gameplay_tempo":
+		"gameplay_tempo", "language":
 			return "gameplay"
 		_:
 			return "video"
@@ -211,6 +254,10 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 			return clampf(float(value), LOOK_SENSITIVITY_MIN, LOOK_SENSITIVITY_MAX)
 		"gamepad_look_speed":
 			return clampf(float(value), GAMEPAD_LOOK_SPEED_MIN, GAMEPAD_LOOK_SPEED_MAX)
+		"language":
+			return ReleaseConfigScript.sanitize_locale(str(value))
+		"input_bindings":
+			return (value as Dictionary).duplicate(true) if value is Dictionary else {}
 		_:
 			return value
 

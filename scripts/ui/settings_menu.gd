@@ -11,6 +11,8 @@ const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
+const InputRebindScript := preload("res://scripts/steam/input_rebind_manager.gd")
+const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 
 signal resume_requested
@@ -65,6 +67,13 @@ var _sfx_pct: Label
 var _music_slider: HSlider
 var _music_pct: Label
 var _rumble_chk: CheckButton
+var _lang_opt: OptionButton
+var _lang_lbl: Label
+var _quit_btn: Button
+var _reset_binds_btn: Button
+var _rebind_rows: Dictionary = {} # action -> {"kb": Button, "joy": Button}
+var _rebinding_action: String = ""
+var _rebinding_joy: bool = false
 
 var _heading: Label
 var _restart: Button
@@ -90,9 +99,10 @@ func is_open() -> bool:
 
 func open_menu(sim: GameSim = null) -> void:
 	var title := sim == null or sim.phase == VoxelTypes.GamePhase.TITLE
-	_resume_btn.text = "BACK" if title else "RESUME"
+	_resume_btn.text = tr("UI_BACK") if title else tr("UI_RESUME")
 	_heading.text = "CLUBHOUSE" if title else "PAUSED"
 	_restart.visible = not title
+	_rebinding_action = ""
 	if sim != null:
 		var e = sim.economy
 		var values := [str(sim.score), str(sim.high_score), "x%d" % sim.max_combo, str(e.highest_stage_cleared), NumberFormat.fmt(e.run_scrap), NumberFormat.fmt(e.lifetime_scrap), str(e.total_ascensions), str(e.total_permits_earned)]
@@ -105,15 +115,57 @@ func open_menu(sim: GameSim = null) -> void:
 	if _backdrop != null:
 		_backdrop.visible = true
 	_sync_from_manager()
+	_refresh_localized_texts()
 	if _resume_btn != null:
 		_resume_btn.call_deferred("grab_focus")
 
 
 func close_menu() -> void:
+	_rebinding_action = ""
 	_is_open = false
 	visible = false
 	if _backdrop != null:
 		_backdrop.visible = false
+
+
+func _input(event: InputEvent) -> void:
+	if not _is_open or _rebinding_action.is_empty():
+		return
+	var mgr := _get_manager()
+	if mgr == null or mgr.rebind_manager == null:
+		_rebinding_action = ""
+		return
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if not ke.pressed or ke.echo:
+			return
+		if ke.keycode == KEY_ESCAPE:
+			_rebinding_action = ""
+			_refresh_rebind_rows()
+			get_viewport().set_input_as_handled()
+			return
+		if not _rebinding_joy:
+			mgr.rebind_manager.rebind_key(_rebinding_action, ke.keycode)
+			mgr.save_input_bindings()
+			_rebinding_action = ""
+			_refresh_rebind_rows()
+			get_viewport().set_input_as_handled()
+	elif not _rebinding_joy and event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed:
+			mgr.rebind_manager.rebind_mouse(_rebinding_action, mb.button_index)
+			mgr.save_input_bindings()
+			_rebinding_action = ""
+			_refresh_rebind_rows()
+			get_viewport().set_input_as_handled()
+	elif _rebinding_joy and event is InputEventJoypadButton:
+		var jb := event as InputEventJoypadButton
+		if jb.pressed:
+			mgr.rebind_manager.rebind_joypad(_rebinding_action, jb.button_index)
+			mgr.save_input_bindings()
+			_rebinding_action = ""
+			_refresh_rebind_rows()
+			get_viewport().set_input_as_handled()
 
 
 func set_hide_contract_offers(hidden: bool) -> void:
@@ -225,7 +277,43 @@ func _sync_from_manager() -> void:
 	_rumble_chk.button_pressed = bool(cfg.get("rumble_enabled", true))
 
 	_motion.button_pressed = bool(cfg.get("reduce_menu_motion", false))
+	if _lang_opt != null:
+		var cur_lang: String = ReleaseConfigScript.sanitize_locale(str(cfg.get("language", "en")))
+		var l_idx: int = ReleaseConfigScript.SUPPORTED_LOCALES.find(cur_lang)
+		_lang_opt.selected = l_idx if l_idx >= 0 else 0
 	_syncing_ui = false
+	_refresh_rebind_rows()
+	_refresh_localized_texts()
+
+
+func _refresh_localized_texts() -> void:
+	if _tabs.size() >= 2:
+		_tabs[0].text = tr("UI_SETTINGS")
+		_tabs[1].text = tr("UI_CONTROLS")
+	if _lang_lbl != null:
+		_lang_lbl.text = tr("UI_LANGUAGE")
+	if _reset_binds_btn != null:
+		_reset_binds_btn.text = tr("UI_RESET_CONTROLS")
+	if _quit_btn != null:
+		_quit_btn.text = tr("UI_QUIT")
+
+
+func _refresh_rebind_rows() -> void:
+	var mgr := _get_manager()
+	if mgr == null or mgr.rebind_manager == null:
+		return
+	for act: String in _rebind_rows.keys():
+		var ref: Dictionary = _rebind_rows[act]
+		var kb_btn: Button = ref["kb"]
+		var joy_btn: Button = ref["joy"]
+		if _rebinding_action == act and not _rebinding_joy:
+			kb_btn.text = tr("UI_PRESS_KEY")
+		else:
+			kb_btn.text = mgr.rebind_manager.get_action_key_label(act)
+		if _rebinding_action == act and _rebinding_joy:
+			joy_btn.text = tr("UI_PRESS_KEY")
+		else:
+			joy_btn.text = mgr.rebind_manager.get_action_joy_label(act)
 
 
 func _apply_setting(key: String, value: Variant) -> void:
@@ -383,6 +471,23 @@ func _build_display_section(left: VBoxContainer) -> void:
 			cinematics_toggled.emit(on)
 	)
 	gfx_grid.add_child(_cinematics_chk)
+
+	_lang_lbl = _make_row_label(tr("UI_LANGUAGE"))
+	gfx_grid.add_child(_lang_lbl)
+	_lang_opt = OptionButton.new()
+	for i: int in range(ReleaseConfigScript.SUPPORTED_LOCALES.size()):
+		var loc: String = ReleaseConfigScript.SUPPORTED_LOCALES[i]
+		_lang_opt.add_item(ReleaseConfigScript.get_locale_label(loc), i)
+	_lang_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lang_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui:
+			return
+		var mgr := _get_manager()
+		if mgr != null and idx >= 0 and idx < ReleaseConfigScript.SUPPORTED_LOCALES.size():
+			mgr.set_language(ReleaseConfigScript.SUPPORTED_LOCALES[idx], true)
+			_refresh_localized_texts()
+	)
+	gfx_grid.add_child(_lang_opt)
 
 
 func _build_gameplay_section(right: VBoxContainer) -> void:
@@ -553,10 +658,10 @@ func _build_footer(root_v: VBoxContainer) -> void:
 	_restart = Club.button("Restart stage", Vector2(166, 42), 15)
 	_restart.pressed.connect(func() -> void: restart_requested.emit())
 	footer.add_child(_restart)
-	var quit_btn := Club.button("Quit to desktop", Vector2(166, 42), 15)
-	quit_btn.add_theme_color_override("font_color", Color("ffa7a1"))
-	quit_btn.pressed.connect(func() -> void: quit_requested.emit())
-	footer.add_child(quit_btn)
+	_quit_btn = Club.button(tr("UI_QUIT"), Vector2(166, 42), 15)
+	_quit_btn.add_theme_color_override("font_color", Color("ffa7a1"))
+	_quit_btn.pressed.connect(func() -> void: quit_requested.emit())
+	footer.add_child(_quit_btn)
 
 
 func select_page(index: int) -> void:
@@ -595,27 +700,7 @@ func _tile(grid: GridContainer, icon: String) -> HBoxContainer:
 
 
 func _build_guide(parent: Control) -> void:
-	var controls := _page(parent, 1)
-	for fields: Array in [
-		["ACTION", "KEYBOARD / MOUSE", "CONTROLLER"],
-		["Move and aim", "WASD and mouse", "Left and right sticks"],
-		["Serve or swing", "Left click", "X or RT"],
-		["Charge swing", "Hold left click, release to hit", "Hold X or RT, then release"],
-		["Bunt", "Hold right click", "Hold LT"],
-		["Jump / dash", "Space / Shift", "A / B or RB"],
-		["Workshop", "Tab or E", "Y"],
-		["Pause / restart", "Esc / R", "Start / Back"],
-		["Menu select / close", "Enter / Esc", "A / B"],
-		["Gameplay tempo", "F1 / F2 / F3", "Settings > Gameplay tempo"],
-		["Report/X-Ray/Replay/Evo/Tree/Museum/Photo", "F4-F9 / P", "HUD / Menu"],
-		["Echo clone / element", "Q or F / 1-5", "LB"],
-		["Contract pick / skip / cycle", "C / V / X", "D-pad up / down / left or right"]
-	]:
-		var row := _tile(controls, "")
-		for field: String in fields:
-			var label := Club.label(field, 15, Club.GOLD if fields[0] == "ACTION" else Club.PAPER)
-			label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			row.add_child(label)
+	_build_controls_page(parent)
 	var shots := _page(parent, 3)
 	var index := 0
 	for data: Array in [
@@ -710,6 +795,56 @@ func _build_guide(parent: Control) -> void:
 	_save_io_status = Club.label("Backups rotate automatically (.bak1-.bak3) before any import.", 13, Club.MUTED)
 	_save_io_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	save_sec.add_child(_save_io_status)
+
+
+func _build_controls_page(parent: Control) -> void:
+	var controls := _page(parent, 1)
+	controls.add_theme_constant_override("v_separation", 4)
+	var hdr := _tile(controls, "")
+	for txt: String in ["ACTION", "KB + MOUSE (REBIND)", "GAMEPAD (REBIND)"]:
+		var l := Club.label(txt, 12, Club.GOLD)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hdr.add_child(l)
+	_reset_binds_btn = Club.button(tr("UI_RESET_CONTROLS"), Vector2(148, 26), 11)
+	_reset_binds_btn.focus_mode = Control.FOCUS_NONE
+	_reset_binds_btn.pressed.connect(func() -> void:
+		var mgr := _get_manager()
+		if mgr != null and mgr.rebind_manager != null:
+			mgr.rebind_manager.reset_all()
+			mgr.save_input_bindings()
+			_rebinding_action = ""
+			_refresh_rebind_rows()
+	)
+	hdr.add_child(_reset_binds_btn)
+
+	_rebind_rows.clear()
+	for act: String in InputRebindScript.MANAGED_ACTIONS:
+		var row := _tile(controls, "")
+		var nm := Club.label(InputRebindScript.ACTION_LABELS.get(act, act.capitalize()), 12, Club.PAPER)
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(nm)
+		var kb := Club.button("...", Vector2(190, 24), 11)
+		kb.focus_mode = Control.FOCUS_NONE
+		kb.pressed.connect(func() -> void:
+			_rebinding_action = act
+			_rebinding_joy = false
+			_refresh_rebind_rows()
+		)
+		row.add_child(kb)
+		var joy := Club.button("...", Vector2(190, 24), 11)
+		joy.focus_mode = Control.FOCUS_NONE
+		joy.pressed.connect(func() -> void:
+			_rebinding_action = act
+			_rebinding_joy = true
+			_refresh_rebind_rows()
+		)
+		row.add_child(joy)
+		_rebind_rows[act] = {"kb": kb, "joy": joy}
+
+	var tip := _tile(controls, "")
+	var tip_l := Club.label("F1-F3 Tempo · F4 Stats · F5 X-Ray · F6 Replay · F7-F10 Panels · F11 Trailer · P Photo · C/V/X Contracts", 11, Club.MUTED)
+	tip_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tip.add_child(tip_l)
 
 
 func _on_validate_import_pressed() -> void:

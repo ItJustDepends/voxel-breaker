@@ -20,6 +20,7 @@ signal equip_item_requested(item_id: String)
 signal unequip_slot_requested(slot: String)
 signal play_sample_vox_requested
 signal play_custom_vox_path_requested(path: String)
+signal open_stage_editor_requested
 signal character_unlock_requested(char_id: String)
 signal character_select_requested(char_id: String)
 signal closed
@@ -445,11 +446,15 @@ func _build_workshop_page(parent: VBoxContainer) -> Control:
 	var top_bar := HBoxContainer.new()
 	top_bar.add_theme_constant_override("separation", 10)
 	box.add_child(top_bar)
-	var sample_btn := Club.button("PLAY SAMPLE .VOX STAGE", Vector2(240, 38), 14, true)
+	var sample_btn := Club.button("PLAY SAMPLE .VOX STAGE", Vector2(214, 38), 13, true)
 	sample_btn.focus_mode = Control.FOCUS_NONE
 	sample_btn.pressed.connect(func() -> void: play_sample_vox_requested.emit())
 	top_bar.add_child(sample_btn)
-	_ws_status_lbl = Club.label("Drop MagicaVoxel .vox files into user://custom_stages/ (<= 4 MiB, <= 96x64x128)", 12, Club.MUTED)
+	var ed_btn := Club.button("OPEN 3D STAGE EDITOR", Vector2(204, 38), 13)
+	ed_btn.focus_mode = Control.FOCUS_NONE
+	ed_btn.pressed.connect(func() -> void: open_stage_editor_requested.emit())
+	top_bar.add_child(ed_btn)
+	_ws_status_lbl = Club.label("Drop .vox files in user://custom_stages/ or build one in the 3D Editor!", 12, Club.MUTED)
 	_ws_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_bar.add_child(_ws_status_lbl)
 

@@ -7,6 +7,7 @@ extends Control
 ## Zero per-frame allocations; 1280x800 safe (upper-left slot x=14..326, y=114..248).
 
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
 
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
@@ -28,6 +29,7 @@ var _done_flags: Array[bool] = [false, false, false, false]
 var _all_done_timer: float = -1.0
 var _dismissed: bool = false
 var _last_sig: int = -1
+var _input_device: int = InputGlyphsScript.Device.KBM
 
 
 func _ready() -> void:
@@ -47,6 +49,24 @@ func _process(delta: float) -> void:
 
 func is_guide_visible() -> bool:
 	return _wrap != null and _wrap.visible
+
+
+func set_input_device(device: int) -> void:
+	if _input_device == device:
+		return
+	_input_device = device
+	_last_sig = -1
+	if _step_lbls.size() == STEP_LABELS.size():
+		for i: int in range(STEP_LABELS.size()):
+			_step_lbls[i].text = "%s %s" % ["[✓]" if _done_flags[i] else "[ ]", _step_text(i)]
+
+
+func _step_text(idx: int) -> String:
+	if idx == 0:
+		return "Serve the ball [%s]" % InputGlyphsScript.get_prompt("serve", _input_device)
+	if idx == 2:
+		return "Open Shop [%s] & buy 1st Upgrade" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
+	return STEP_LABELS[idx]
 
 
 func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, suppressed: bool, contract_visible: bool = false) -> void:
@@ -89,7 +109,7 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 		_last_sig = mask
 		for i: int in range(STEP_LABELS.size()):
 			var done: bool = _done_flags[i]
-			_step_lbls[i].text = ("%s %s" % ["[✓]" if done else "[ ]", STEP_LABELS[i]])
+			_step_lbls[i].text = ("%s %s" % ["[✓]" if done else "[ ]", _step_text(i)])
 			_step_lbls[i].add_theme_color_override("font_color", COL_GREEN if done else COL_MUTED)
 		if mask == 15 and _all_done_timer < 0.0:
 			_all_done_timer = 2.5

@@ -40,6 +40,8 @@ var _saved_ots_transform: Transform3D = Transform3D.IDENTITY
 var _saved_ots_fov: float = CAM_BASE_FOV
 var _photo_min: Vector3 = Vector3(-28.0, 0.8, -68.0)
 var _photo_max: Vector3 = Vector3(28.0, 34.0, 22.0)
+var _trailer_mode: bool = false
+var _trailer_time: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -80,8 +82,11 @@ func set_photo_mode(enabled: bool, grid: VoxelGrid = null) -> void:
 	if enabled == _photo_mode:
 		return
 	if enabled:
-		_saved_ots_transform = _camera.global_transform
-		_saved_ots_fov = _camera.fov
+		if _trailer_mode:
+			_trailer_mode = false
+		else:
+			_saved_ots_transform = _camera.global_transform
+			_saved_ots_fov = _camera.fov
 		_photo_pos = _camera.global_position
 		var fwd: Vector3 = (-_camera.global_basis.z).normalized()
 		_photo_yaw = atan2(-fwd.x, -fwd.z)
@@ -98,6 +103,68 @@ func set_photo_mode(enabled: bool, grid: VoxelGrid = null) -> void:
 
 func is_photo_mode() -> bool:
 	return _photo_mode
+
+
+func set_trailer_mode(enabled: bool) -> void:
+	if _camera == null:
+		_trailer_mode = enabled
+		return
+	if enabled == _trailer_mode:
+		return
+	if enabled:
+		if _photo_mode:
+			_photo_mode = false
+		else:
+			_saved_ots_transform = _camera.global_transform
+			_saved_ots_fov = _camera.fov
+		_trailer_time = 0.0
+		_trailer_mode = true
+	else:
+		_trailer_mode = false
+		_camera.global_transform = _saved_ots_transform
+		_camera.fov = _saved_ots_fov
+
+
+func is_trailer_mode() -> bool:
+	return _trailer_mode
+
+
+func step_trailer_camera(dt: float, sim: GameSim = null) -> void:
+	if not _trailer_mode or _camera == null:
+		return
+	var step_dt: float = clampf(dt, 0.0, 0.1)
+	_trailer_time += step_dt
+
+	var target := Vector3(0.0, 7.2, -23.0)
+	if sim != null and sim.grid != null:
+		var g: VoxelGrid = sim.grid
+		target.x = (g.court_min.x + g.court_max.x) * 0.5
+		target.z = lerpf(g.court_min.z, g.court_max.z, 0.36)
+		target.y = 6.6 + sin(_trailer_time * 0.41) * 1.35
+	if sim != null and not sim.balls.is_empty():
+		var sum_pos := Vector3.ZERO
+		var active_balls: int = 0
+		for b: VoxelTypes.BallState in sim.balls:
+			if b != null and b.active:
+				sum_pos += b.pos
+				active_balls += 1
+		if active_balls > 0:
+			var centroid: Vector3 = sum_pos / float(active_balls)
+			centroid.x = clampf(centroid.x, -12.0, 12.0)
+			centroid.y = clampf(centroid.y, 3.0, 16.0)
+			centroid.z = clampf(centroid.z, -42.0, 2.0)
+			target = target.lerp(centroid, 0.22)
+
+	var yaw: float = sin(_trailer_time * 0.27) * 0.96 + sin(_trailer_time * 0.11) * 0.20
+	var dist: float = 24.5 + sin(_trailer_time * 0.39) * 6.8
+	var height: float = 11.2 + cos(_trailer_time * 0.31) * 4.2
+	var cam_pos := Vector3(
+		target.x + sin(yaw) * dist,
+		maxf(3.2, target.y + height - 5.5),
+		target.z + cos(yaw) * dist
+	)
+	_camera.look_at_from_position(cam_pos, target, Vector3.UP)
+	_camera.fov = 56.0 + sin(_trailer_time * 0.33) * 3.5
 
 
 func step_photo_camera(dt: float, move_vec: Vector3, look_delta: Vector2, fast: bool) -> void:
@@ -154,7 +221,7 @@ func update(
 ) -> void:
 	if _camera == null or sim == null:
 		return
-	if _photo_mode:
+	if _photo_mode or _trailer_mode:
 		if player_rig != null:
 			player_rig.set_camera_distance_fade(1.0)
 		return

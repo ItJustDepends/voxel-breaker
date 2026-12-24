@@ -21,6 +21,7 @@ const CorridorView := preload("res://scripts/view/corridor_powerup_view.gd")
 const BiomeAtmo := preload("res://scripts/view/biome_atmosphere.gd")
 const DemoProps := preload("res://scripts/view/demo_props_view.gd")
 const Clubhouse3d := preload("res://scripts/view/clubhouse_3d_view.gd")
+const StageEditor := preload("res://scripts/view/stage_editor_view.gd")
 
 const VOID_SWIRL_INTERVAL: float = 0.06
 const VOID_RUBBLE_RADIUS_MULT: float = 1.25
@@ -65,6 +66,7 @@ var _corridor_view: CorridorView
 var _biome_atmo: BiomeAtmo
 var _demo_props_view: DemoProps
 var _clubhouse_3d: Clubhouse3d
+var _stage_editor: StageEditor
 var _last_grid: VoxelGrid
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
@@ -85,29 +87,19 @@ func _ensure_built() -> void:
 
 
 func _resolve_nodes() -> void:
-	_world_env = _cn(_world_env, "WorldEnvironment", WorldEnvironment.new)
-	_key_light = _cn(_key_light, "KeyLight", DirectionalLight3D.new)
-	_camera = _cn(_camera, "MainCamera", Camera3D.new)
-	_court_root = _cn(_court_root, "CourtGeometry", Node3D.new)
-	_debris_vfx = _cn(_debris_vfx, "DebrisVfx", DebrisVfx.new)
-	_audio = _cn(_audio, "AudioManager", AudioManager.new)
-	var legacy: Node = get_node_or_null("VoxelWorld")
-	if legacy is Node3D: (legacy as Node3D).visible = false; legacy.set_process(false); legacy.set_physics_process(false)
-	_chunk_view = _cn(null, "VoxelChunkWorld", ChunkView.new)
-	_rubble_sim = _cn(null, "VoxelRubbleSim", RubbleSim.new)
-	if _rubble_sim != null: _rubble_sim.setup(1536)
-	if _debris_vfx != null and _rubble_sim != null: _debris_vfx.set_rubble_sim(_rubble_sim)
-	_falling_pool = _cn(null, "FallingBodyPool", FallingPool.new)
-	_player_rig = _cn(null, "PlayerRig", PlayerRig.new)
-	_worker_pool = _cn(null, "WorkerRigPool", WorkerPool.new)
-	_xray_view = _cn(null, "StructuralXrayView", XrayView.new)
-	_trophy_shelf = _cn(null, "ClubhouseTrophyShelf", TrophyShelf.new)
-	if _trophy_shelf != null: _trophy_shelf.setup(_current_plot_tier)
-	_boss_rig = _cn(null, "BossRigOverlay", BossRig.new)
-	_corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
-	_biome_atmo = _cn(null, "BiomeAtmosphere", BiomeAtmo.new)
-	_demo_props_view = _cn(null, "DemoPropsView", DemoProps.new)
-	_clubhouse_3d = _cn(null, "Clubhouse3dView", Clubhouse3d.new)
+	_world_env = _cn(_world_env, "WorldEnvironment", WorldEnvironment.new); _key_light = _cn(_key_light, "KeyLight", DirectionalLight3D.new)
+	_camera = _cn(_camera, "MainCamera", Camera3D.new); _court_root = _cn(_court_root, "CourtGeometry", Node3D.new)
+	_debris_vfx = _cn(_debris_vfx, "DebrisVfx", DebrisVfx.new); _audio = _cn(_audio, "AudioManager", AudioManager.new)
+	var leg: Node = get_node_or_null("VoxelWorld")
+	if leg is Node3D: (leg as Node3D).visible = false; leg.set_process(false); leg.set_physics_process(false)
+	_chunk_view = _cn(null, "VoxelChunkWorld", ChunkView.new); _rubble_sim = _cn(null, "VoxelRubbleSim", RubbleSim.new)
+	_rubble_sim.setup(1536); _debris_vfx.set_rubble_sim(_rubble_sim)
+	_falling_pool = _cn(null, "FallingBodyPool", FallingPool.new); _player_rig = _cn(null, "PlayerRig", PlayerRig.new)
+	_worker_pool = _cn(null, "WorkerRigPool", WorkerPool.new); _xray_view = _cn(null, "StructuralXrayView", XrayView.new)
+	_trophy_shelf = _cn(null, "ClubhouseTrophyShelf", TrophyShelf.new); _trophy_shelf.setup(_current_plot_tier)
+	_boss_rig = _cn(null, "BossRigOverlay", BossRig.new); _corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
+	_biome_atmo = _cn(null, "BiomeAtmosphere", BiomeAtmo.new); _demo_props_view = _cn(null, "DemoPropsView", DemoProps.new)
+	_clubhouse_3d = _cn(null, "Clubhouse3dView", Clubhouse3d.new); _stage_editor = _cn(null, "StageEditorView", StageEditor.new)
 
 
 func _cn(existing: Node, node_name: String, factory: Callable) -> Variant:
@@ -147,18 +139,22 @@ func set_biome_lighting(biome_id: int, plot_tier: int = -1) -> void:
 	if _trophy_shelf != null: _trophy_shelf.set_plot_tier(target_tier)
 
 
-func set_shop_open(open: bool) -> void: _ensure_built(); if _cam_ctrl != null: _cam_ctrl.set_shop_open(open)
-func set_camera_shake_scale(scale_val: float) -> void: _ensure_built(); if _cam_ctrl != null: _cam_ctrl.set_camera_shake_scale(scale_val)
-func set_cinematics_enabled(enabled: bool) -> void: _ensure_built(); if _cinematics != null: _cinematics.set_cinematics_enabled(enabled)
-func set_cosmetic_trail(trail_id: String) -> void: _ensure_built(); if _ball_swarm != null: _ball_swarm.set_cosmetic_trail(trail_id)
-func set_colorblind_mode(enabled: bool) -> void: _ensure_built(); if _ball_swarm != null: _ball_swarm.set_colorblind_mode(enabled)
+func set_shop_open(open: bool) -> void: _ensure_built(); _cam_ctrl.set_shop_open(open)
+func set_camera_shake_scale(v: float) -> void: _ensure_built(); _cam_ctrl.set_camera_shake_scale(v)
+func set_cinematics_enabled(en: bool) -> void: _ensure_built(); _cinematics.set_cinematics_enabled(en)
+func set_cosmetic_trail(id: String) -> void: _ensure_built(); _ball_swarm.set_cosmetic_trail(id)
+func set_colorblind_mode(en: bool) -> void: _ensure_built(); _ball_swarm.set_colorblind_mode(en)
 func skip_active_cinematic() -> void:
 	if _cinematics != null: _cinematics.skip_active_cinematic()
-func set_photo_mode(enabled: bool) -> void: _ensure_built(); if _cam_ctrl != null: _cam_ctrl.set_photo_mode(enabled, _last_grid)
+func set_photo_mode(en: bool) -> void: _ensure_built(); _cam_ctrl.set_photo_mode(en, _last_grid)
 func is_photo_mode() -> bool: return _cam_ctrl != null and _cam_ctrl.is_photo_mode()
-func step_photo_camera(dt: float, move_vec: Vector3, look_delta: Vector2, fast: bool) -> void:
-	if _cam_ctrl != null: _cam_ctrl.step_photo_camera(dt, move_vec, look_delta, fast)
-func set_xray_mode(enabled: bool) -> void: _ensure_built(); if _xray_view != null: _xray_view.set_enabled(enabled, _last_grid)
+func step_photo_camera(dt: float, mv: Vector3, ld: Vector2, fast: bool) -> void:
+	if _cam_ctrl != null: _cam_ctrl.step_photo_camera(dt, mv, ld, fast)
+func set_trailer_mode(en: bool) -> void: _ensure_built(); _cam_ctrl.set_trailer_mode(en)
+func is_trailer_mode() -> bool: return _cam_ctrl != null and _cam_ctrl.is_trailer_mode()
+func step_trailer_camera(dt: float, sim: GameSim = null) -> void:
+	if _cam_ctrl != null: _cam_ctrl.step_trailer_camera(dt, sim)
+func set_xray_mode(en: bool) -> void: _ensure_built(); _xray_view.set_enabled(en, _last_grid)
 func is_xray_mode() -> bool: return _xray_view != null and _xray_view.is_enabled()
 func get_trophy_shelf() -> TrophyShelf: _ensure_built(); return _trophy_shelf
 func get_boss_rig_overlay() -> BossRig: _ensure_built(); return _boss_rig
@@ -167,11 +163,22 @@ func get_biome_atmosphere() -> BiomeAtmo: _ensure_built(); return _biome_atmo
 func get_demo_props_view() -> DemoProps: _ensure_built(); return _demo_props_view
 func get_clubhouse_3d_view() -> Clubhouse3d: _ensure_built(); return _clubhouse_3d
 func set_clubhouse_3d_mode(active: bool, sim: GameSim = null) -> void:
-	_ensure_built()
-	if _clubhouse_3d != null: _clubhouse_3d.set_active(active, sim); if active: _clubhouse_3d.apply_camera(_camera)
+	_ensure_built(); if active and _stage_editor.is_active(): _stage_editor.set_active(false)
+	_clubhouse_3d.set_active(active, sim); if active: _clubhouse_3d.apply_camera(_camera)
 func is_clubhouse_3d_mode() -> bool: return _clubhouse_3d != null and _clubhouse_3d.is_active()
-func step_clubhouse_orbit(dt: float, look_delta: Vector2 = Vector2.ZERO, move_x: float = 0.0) -> void:
-	if _clubhouse_3d != null and _clubhouse_3d.is_active(): _clubhouse_3d.step_orbit(dt, look_delta, move_x); _clubhouse_3d.apply_camera(_camera)
+func step_clubhouse_orbit(dt: float, ld: Vector2 = Vector2.ZERO, mx: float = 0.0) -> void:
+	if _clubhouse_3d != null and _clubhouse_3d.is_active(): _clubhouse_3d.step_orbit(dt, ld, mx); _clubhouse_3d.apply_camera(_camera)
+func get_stage_editor_view() -> StageEditor: _ensure_built(); return _stage_editor
+func set_stage_editor_mode(active: bool, session = null) -> void:
+	_ensure_built()
+	if active:
+		if _clubhouse_3d.is_active(): _clubhouse_3d.set_active(false)
+		if _cam_ctrl.is_photo_mode(): _cam_ctrl.set_photo_mode(false)
+		if _cam_ctrl.is_trailer_mode(): _cam_ctrl.set_trailer_mode(false)
+	_stage_editor.set_active(active, session); if active: _stage_editor.apply_camera(_camera)
+func is_stage_editor_mode() -> bool: return _stage_editor != null and _stage_editor.is_active()
+func step_stage_editor_orbit(dt: float, ld: Vector2 = Vector2.ZERO, zd: float = 0.0, py: float = 0.0) -> void:
+	if _stage_editor != null and _stage_editor.is_active(): _stage_editor.step_orbit(dt, ld, zd, py); _stage_editor.apply_camera(_camera)
 
 
 func _apply_shadow_distance_for_tier() -> void:
@@ -224,28 +231,24 @@ func setup_from_sim(sim: GameSim) -> void:
 	if sim == null: return
 	_last_grid = sim.grid
 	set_biome_lighting(sim.stage_meta.biome_id if sim.stage_meta != null else (_current_biome if _current_biome >= 0 else VoxelTypes.BiomeId.GOLDEN_VIADUCT), sim.grid.plot_tier if sim.grid != null else 2)
-	if _chunk_view != null: _chunk_view.rebuild_all(sim.grid)
-	if _xray_view != null and _xray_view.is_enabled(): _xray_view.refresh_from_grid(sim.grid)
-	if _rubble_sim != null: _rubble_sim.clear()
-	if _falling_pool != null: _falling_pool.clear()
-	if _worker_pool != null: _worker_pool.clear_all()
-	_debris_vfx.clear_all(); _cam_ctrl.reset_for_sim(sim); _ball_swarm.reset()
-	if _cinematics != null: _cinematics.reset()
+	_chunk_view.rebuild_all(sim.grid)
+	if _xray_view.is_enabled(): _xray_view.refresh_from_grid(sim.grid)
+	_rubble_sim.clear(); _falling_pool.clear(); _worker_pool.clear_all()
+	_debris_vfx.clear_all(); _cam_ctrl.reset_for_sim(sim); _ball_swarm.reset(); _cinematics.reset()
 	_tier_cache.fill(-1); _sync_tiers(sim, false)
-	if _trophy_shelf != null and sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
-	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, 0.0)
-	if _corridor_view != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot() if sim.corridor != null else {}, 0.0)
-	if _demo_props_view != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot() if sim.demo_props != null else {}, 0.0)
-	if _player_rig != null and sim.player != null and sim.player.state != null:
+	if sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
+	_boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, 0.0)
+	_corridor_view.sync_from_snapshot(sim.corridor.get_snapshot() if sim.corridor != null else {}, 0.0)
+	_demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot() if sim.demo_props != null else {}, 0.0)
+	if sim.player != null and sim.player.state != null:
 		_player_rig.sync_archetype_from_sim(sim); _player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed); _ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
-	_sync_swarm_and_cam(sim, 0.016, false)
-	if _worker_pool != null: _worker_pool.sync_from_sim(sim, 0.016); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), 0.016)
+	_sync_swarm_and_cam(sim, 0.016, false); _worker_pool.sync_from_sim(sim, 0.016); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), 0.016)
 
 
 func _sync_swarm_and_cam(sim: GameSim, dt: float, use_cin: bool) -> void:
-	if _clubhouse_3d != null and _clubhouse_3d.is_active():
-		_clubhouse_3d.apply_camera(_camera); return
+	if _stage_editor.is_active(): _stage_editor.apply_camera(_camera); return
+	if _clubhouse_3d.is_active(): _clubhouse_3d.apply_camera(_camera); return
 	var c: Cinematics = _cinematics if use_cin else null
 	_cam_ctrl.update(sim, _player_rig, _time_elapsed, dt, c.get_camera_pullback() if c != null else 0.0, c.get_camera_yaw_offset() if c != null else 0.0, c.get_camera_pitch_offset() if c != null else 0.0)
 	_ball_swarm.update_balls_and_trails(sim, dt); _ball_swarm.update_orbs_and_hazards(sim, _time_elapsed); _ball_swarm.update_return_telegraphs(sim, _time_elapsed)
@@ -254,36 +257,24 @@ func _sync_swarm_and_cam(sim: GameSim, dt: float, use_cin: bool) -> void:
 func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) -> void:
 	_ensure_built()
 	if sim == null: return
-	_last_grid = sim.grid
-	var dt: float = clampf(render_dt, 0.0, 0.1); _time_elapsed += dt
-	if _cinematics != null: _cinematics.tick(clampf(render_dt / maxf(0.05, Engine.time_scale), 0.0, 0.1))
-	_sync_tiers(sim, true)
+	_last_grid = sim.grid; var dt: float = clampf(render_dt, 0.0, 0.1); _time_elapsed += dt
+	_cinematics.tick(clampf(render_dt / maxf(0.05, Engine.time_scale), 0.0, 0.1)); _sync_tiers(sim, true)
 	if sim.grid_rebuilt:
 		set_biome_lighting(sim.stage_meta.biome_id if sim.stage_meta != null else _current_biome, sim.grid.plot_tier if sim.grid != null else _current_plot_tier)
-		if _chunk_view != null: _chunk_view.rebuild_all(sim.grid)
-		if _xray_view != null: _xray_view.mark_dirty()
-		sim.grid_rebuilt = false
-	elif _chunk_view != null:
-		_chunk_view.sync_dirty_chunks(sim.grid)
-	if _xray_view != null: _xray_view.tick(sim.grid, dt)
+		_chunk_view.rebuild_all(sim.grid); _xray_view.mark_dirty(); sim.grid_rebuilt = false
+	else: _chunk_view.sync_dirty_chunks(sim.grid)
+	_xray_view.tick(sim.grid, dt)
 	if not events.is_empty(): _process_events(sim, events)
-	if _chunk_view != null:
-		_chunk_view.tick_flashes(dt)
-		_chunk_view.tick_emergence(dt)
-		_chunk_view.sync_machinery(sim, _time_elapsed, is_xray_mode())
-	if _falling_pool != null: var fe: Array[Dictionary] = _falling_pool.step(sim.grid, dt); if not fe.is_empty(): _handle_falling_events(sim, fe)
-	if _rubble_sim != null: _apply_void_wells_to_view(sim, dt); var be: Array[Dictionary] = _rubble_sim.step_and_upload(sim.grid, dt); if not be.is_empty(): _handle_rubble_bounces(be)
-	if _player_rig != null: _player_rig.set_charge_ratio(sim.charge_ratio); _player_rig.sync_from_sim(sim, dt, _debris_vfx); _debris_vfx.set_player_guard_pos(_player_rig.global_position + Vector3(0, 1.3, 0))
-	if _worker_pool != null: _worker_pool.sync_from_sim(sim, dt); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), dt)
-	if _trophy_shelf != null:
-		if sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
-		_trophy_shelf.tick(dt)
-	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
-	if _corridor_view != null and sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
-	if _demo_props_view != null and sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt)
-	if _biome_atmo != null: _biome_atmo.tick(dt)
-	_debris_vfx.tick(dt)
-	if _audio != null: _audio.flush_frame_destruction(); _audio.tick(dt)
+	_chunk_view.tick_flashes(dt); _chunk_view.tick_emergence(dt); _chunk_view.sync_machinery(sim, _time_elapsed, is_xray_mode())
+	var fe: Array[Dictionary] = _falling_pool.step(sim.grid, dt); if not fe.is_empty(): _handle_falling_events(sim, fe)
+	_apply_void_wells_to_view(sim, dt); var be: Array[Dictionary] = _rubble_sim.step_and_upload(sim.grid, dt); if not be.is_empty(): _handle_rubble_bounces(be)
+	_player_rig.set_charge_ratio(sim.charge_ratio); _player_rig.sync_from_sim(sim, dt, _debris_vfx); _debris_vfx.set_player_guard_pos(_player_rig.global_position + Vector3(0, 1.3, 0))
+	_worker_pool.sync_from_sim(sim, dt); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), dt)
+	if sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
+	_trophy_shelf.tick(dt); _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
+	if sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
+	if sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt)
+	_biome_atmo.tick(dt); _debris_vfx.tick(dt); _audio.flush_frame_destruction(); _audio.tick(dt)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
 	_ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
 	_sync_swarm_and_cam(sim, dt, true)
@@ -291,23 +282,17 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 
 func compute_crosshair_world_point(sim: GameSim) -> Vector3: _ensure_built(); return _cam_ctrl.compute_crosshair_world_point(sim)
 func screen_to_strike_plane(screen_pos: Vector2) -> Vector2: _ensure_built(); return _cam_ctrl.screen_to_strike_plane(get_viewport(), screen_pos)
-func warm_up_shaders() -> void:
-	_ensure_built()
-	if _chunk_view != null: _chunk_view.warm_up()
-	if _player_rig != null: _player_rig.warm_up()
-	if _debris_vfx != null: _debris_vfx.warm_up()
+func warm_up_shaders() -> void: _ensure_built(); _chunk_view.warm_up(); _player_rig.warm_up(); _debris_vfx.warm_up()
 
 
 func apply_graphics_settings(cfg: Dictionary) -> void:
 	_ensure_built()
-	if _env != null: _env.glow_enabled = bool(cfg.get("bloom_enabled", true)); _env.ssao_enabled = bool(cfg.get("ssao_enabled", true))
+	_env.glow_enabled = bool(cfg.get("bloom_enabled", true)); _env.ssao_enabled = bool(cfg.get("ssao_enabled", true))
 	var sq: int = int(cfg.get("shadow_quality", 1)); _shadow_quality_cached = sq
-	if _key_light != null:
-		_key_light.shadow_enabled = true
-		_key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if sq == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if sq == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
-		_key_light.shadow_blur = 0.35 if sq == 0 else (0.55 if sq == 1 else 0.70); _apply_shadow_distance_for_tier()
-	if _debris_vfx != null: _debris_vfx.set_quality_tier(sq)
-	if _rubble_sim != null: _rubble_sim.set_quality_cap(768 if sq == 0 else (1536 if sq == 1 else 2560))
+	_key_light.shadow_enabled = true
+	_key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if sq == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if sq == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
+	_key_light.shadow_blur = 0.35 if sq == 0 else (0.55 if sq == 1 else 0.70); _apply_shadow_distance_for_tier()
+	_debris_vfx.set_quality_tier(sq); _rubble_sim.set_quality_cap(768 if sq == 0 else (1536 if sq == 1 else 2560))
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
 	if cfg.has("cosmetic_trail_id"): set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))

@@ -19,6 +19,7 @@ const WorkerRigPoolScript := preload("res://scripts/view/worker_rig_pool.gd")
 const ShopDrawerScript := preload("res://scripts/ui/shop_drawer.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
 const ProjectileModelsScript := preload("res://scripts/view/projectile_models.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -1024,6 +1025,86 @@ func _run_all() -> void:
 		evo_void_ok and tr_panel_ok and tr_started_ok and tr_exited_ok and ch_active_ok and ch_hit_ok and ch_exit_ok,
 		"M12 Live Integration: 6-tab EvoPanel(Void)=%s TrialsPanel=%s TrialStart/Exit=%s/%s 3DClubhouse/Dummy/Exit=%s/%s/%s"
 		% [str(evo_void_ok), str(tr_panel_ok), str(tr_started_ok), str(tr_exited_ok), str(ch_active_ok), str(ch_hit_ok), str(ch_exit_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 13: Settings Language/Remapper (1280x800), StageEditorUi +
+	# StageEditorView + Test Mode, F11 Trailer Mode & Next Fest Demo Banner
+	# ==========================================================================
+	var prev_vp_m13: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	await process_frame
+
+	# 1) SettingsMenu Language switch (en -> es -> en) + Page 1 Controls Remapper
+	settings_mgr.call("set_language", "es", false)
+	main.settings_menu.open_menu(main.sim)
+	main.settings_menu.select_page(1)
+	await process_frame
+	var lang_es_ok: bool = tr("UI_SETTINGS") != "UI_SETTINGS" and tr("UI_SETTINGS") != "SETTINGS"
+	var sm_panel_ok: bool = main.settings_menu.is_open()
+	settings_mgr.call("set_language", "en", false)
+	main.settings_menu.close_menu()
+	var lang_en_ok: bool = tr("UI_SETTINGS") == "SETTINGS"
+
+	# 2) StageEditorUi + StageEditorView mount/sync (1280x800), paint, test stage & clean exit
+	var pre_ed_stage: int = main.sim.stage_number
+	main.call("_on_open_stage_editor_requested")
+	await process_frame
+	var ed_open_ok: bool = (
+		main.stage_editor_ui != null
+		and main.stage_editor_ui.is_open()
+		and main.arena.is_stage_editor_mode()
+		and main.arena.get_stage_editor_view() != null
+		and main.panel_deck.stage_editor_session != null
+	)
+	var ed_bounds_ok: bool = ed_open_ok
+	if ed_open_ok:
+		var tr_ed: Rect2 = main.stage_editor_ui._top_panel.get_global_rect()
+		var lr_ed: Rect2 = main.stage_editor_ui._left_panel.get_global_rect()
+		ed_bounds_ok = (
+			tr_ed.position.x >= -1.0 and tr_ed.end.x <= 1281.0
+			and lr_ed.position.y >= -1.0 and lr_ed.end.y <= 801.0
+		)
+		main.panel_deck.stage_editor_session.paint_at(Vector3i(8, 5, 12))
+		main.arena.get_stage_editor_view().sync_from_session(main.panel_deck.stage_editor_session)
+		main.call("_on_ed_test")
+		await process_frame
+	var ed_test_ok: bool = main.mode_ctrl.get_mode() == main.mode_ctrl.Mode.EDITOR_TEST
+	main.exit_temporary_mode()
+	main.call("_on_ed_exit")
+	await process_frame
+	var ed_exit_ok: bool = (
+		not main.arena.is_stage_editor_mode()
+		and main.mode_ctrl.is_career_mode()
+		and main.sim.stage_number == pre_ed_stage
+	)
+
+	# 3) F11 Trailer Capture Mode (HUD hidden, camera sweep, clean OTS restore)
+	main.panel_deck.toggle_trailer_mode(main.arena, main.hud, main.sim, false)
+	await process_frame
+	var trl_on_ok: bool = main.arena.is_trailer_mode()
+	main.arena.step_trailer_camera(0.05, main.sim)
+	main.panel_deck.toggle_trailer_mode(main.arena, main.hud, main.sim, false)
+	await process_frame
+	var trl_off_ok: bool = not main.arena.is_trailer_mode()
+
+	# 4) Next Fest Demo Banner trigger & hide via ReleaseConfig override
+	ReleaseConfigScript.set_demo_override_for_test(1)
+	var demo_trig: bool = ReleaseConfigScript.is_stage_demo_capped(11)
+	main.hud._overlays._notifications.show_demo_complete_banner(ReleaseConfigScript.get_demo_cta_text())
+	await process_frame
+	var demo_vis_ok: bool = main.hud._overlays._notifications._demo_active
+	main.hud._overlays._notifications.hide_demo_complete_banner()
+	ReleaseConfigScript.set_demo_override_for_test(-1)
+	var demo_hide_ok: bool = (not main.hud._overlays._notifications._demo_active) and (not ReleaseConfigScript.is_demo_build())
+
+	root.size = prev_vp_m13
+	_check(
+		lang_es_ok and sm_panel_ok and lang_en_ok
+		and ed_open_ok and ed_bounds_ok and ed_test_ok and ed_exit_ok
+		and trl_on_ok and trl_off_ok and demo_trig and demo_vis_ok and demo_hide_ok,
+		"M13 Live Integration: Lang(es/en)=%s/%s Editor(1280/test/exit)=%s/%s/%s TrailerF11=%s/%s DemoBanner=%s/%s"
+		% [str(lang_es_ok), str(lang_en_ok), str(ed_bounds_ok), str(ed_test_ok), str(ed_exit_ok), str(trl_on_ok), str(trl_off_ok), str(demo_vis_ok), str(demo_hide_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

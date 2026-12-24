@@ -7,6 +7,7 @@ extends CanvasLayer
 ## with gentle progressive disclosure hints. Crisp at 1280x800; every fn <= 150 lines.
 
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
 
 signal panel_selected(panel_id: String)
@@ -22,8 +23,11 @@ const PANEL_LABELS: Dictionary = {
 }
 
 var _active_panel: String = ""
+var _input_device: int = InputGlyphsScript.Device.KBM
 var _root: Control
 var _panel: PanelContainer
+var _lb_lbl: Label
+var _rb_lbl: Label
 var _btns: Dictionary = {} # panel_id -> Button
 var _sb_on: StyleBoxFlat
 var _sb_off: StyleBoxFlat
@@ -45,6 +49,18 @@ func is_visible_deck() -> bool:
 
 func get_active_panel() -> String:
 	return _active_panel
+
+
+func set_input_device(device: int) -> void:
+	if _input_device == device:
+		return
+	_input_device = device
+	if _lb_lbl != null and _rb_lbl != null:
+		var hints: PackedStringArray = InputGlyphsScript.get_deck_cycle_hints(_input_device)
+		_lb_lbl.text = hints[0]
+		_rb_lbl.text = hints[1]
+	if _btns.has("shop"):
+		(_btns["shop"] as Button).text = "SHOP [%s]" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
 
 
 func cycle_panel(dir: int) -> String:
@@ -143,9 +159,9 @@ func _build_ui() -> void:
 	row.add_theme_constant_override("separation", 6)
 	_panel.add_child(row)
 
-	var lb_lbl := Club.label("[LB]", 11, Club.MUTED)
-	lb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(lb_lbl)
+	_lb_lbl = Club.label("[LB]", 11, Club.MUTED)
+	_lb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_lb_lbl)
 
 	_btns.clear()
 	for pid: String in PANEL_ORDER:
@@ -161,6 +177,6 @@ func _build_ui() -> void:
 		row.add_child(b)
 		_btns[pid] = b
 
-	var rb_lbl := Club.label("[RB]", 11, Club.MUTED)
-	rb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(rb_lbl)
+	_rb_lbl = Club.label("[RB]", 11, Club.MUTED)
+	_rb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_rb_lbl)

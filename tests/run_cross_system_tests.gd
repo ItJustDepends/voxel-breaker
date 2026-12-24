@@ -15,6 +15,7 @@ extends SceneTree
 ## 8. Milestone 10 Character Mode Isolation & Live AutoForeman Swap Safety
 ## 9. Milestone 12 Mastery Trial Isolation & Victory Perk Commit
 ## 10. Milestone 12 3D Clubhouse Sandbox Isolation
+## 11. Milestone 13 In-Game Stage Editor Test Isolation
 
 const GameSimScript := preload("res://scripts/sim/game_sim.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
@@ -23,6 +24,7 @@ const GameModeControllerScript := preload("res://scripts/session/game_mode_contr
 const PersistenceCoordinatorScript := preload("res://scripts/session/persistence_coordinator.gd")
 const ReplaySessionControllerScript := preload("res://scripts/session/replay_session_controller.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
 
 const DT: float = 1.0 / 120.0
 const CROSS_SAVE_PATH := "user://qa_cross_system_isolated.json"
@@ -63,6 +65,7 @@ func _run_all() -> void:
 	_test_8_character_mode_isolation_and_auto_foreman(bridge)
 	_test_9_mastery_trial_isolation_and_perk_commit(bridge)
 	_test_10_clubhouse_3d_sandbox_isolation(bridge)
+	_test_11_stage_editor_test_isolation(bridge)
 
 	bridge.clear_test_cloud_store()
 	bridge.queue_free()
@@ -708,4 +711,58 @@ func _test_10_clubhouse_3d_sandbox_isolation(bridge: SteamBridgeScript) -> void:
 		and is_equal_approx(sim_disk.economy.scrap, career_scrap),
 		"Scenario 10 (M12 3D Clubhouse Sandbox Isolation): dummy hits=%d, autosave blocked, Career save/stage 100%% untouched"
 		% hits_recorded
+	)
+
+
+# ==============================================================================
+# 11. Milestone 13 In-Game Stage Editor Test Isolation
+# ==============================================================================
+func _test_11_stage_editor_test_isolation(bridge: SteamBridgeScript) -> void:
+	_reset_isolated_storage(bridge)
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new(mode_ctrl)
+	var sim := GameSimScript.new()
+	_seed_rich_career(sim, 3, 1)
+	sim.economy.record_stage_clear(1, 0)
+	sim.economy.record_stage_personal_best(1, 14.2)
+	var career_stage: int = sim.stage_number
+	var career_scrap: float = sim.economy.scrap
+	var career_rec_count: int = sim.economy.stage_records.size()
+	persist.save_career(sim, bridge, true, false)
+
+	var sess := StageEditorSessionScript.new(true)
+	sess.set_x_mirror(true)
+	sess.paint_at(Vector3i(8, 4, 12))
+	var vox_bytes: PackedByteArray = sess.export_vox_bytes()
+	var enter_res: Dictionary = mode_ctrl.enter_editor_test(sim, vox_bytes, "QA Editor Test")
+	var entered_ok: bool = (
+		bool(enter_res.get("ok", false))
+		and mode_ctrl.get_mode() == GameModeControllerScript.Mode.EDITOR_TEST
+		and not mode_ctrl.can_persist_career()
+		and not mode_ctrl.can_modify_career_loadout()
+	)
+	sim.launch_serve()
+	_break_all_cores(sim)
+	sim.step(DT)
+	sim.economy.scrap = 7.0
+	var autosave_blocked: bool = not persist.tick_autosave(sim, bridge, 25.0, false, false)
+	var direct_save_blocked: bool = not SaveManagerScript.save_game(sim, bridge)
+	persist.on_app_close(sim, bridge, false)
+	var exited_ok: bool = mode_ctrl.exit_to_career(sim)
+
+	var sim_disk := GameSimScript.new()
+	SaveManagerScript.load_game(sim_disk, null, false)
+	var sim_cloud := GameSimScript.new()
+	SaveManagerScript.load_game(sim_cloud, bridge, false)
+	_assert(
+		entered_ok and autosave_blocked and direct_save_blocked and exited_ok
+		and mode_ctrl.is_career_mode()
+		and sim.stage_number == career_stage
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim.economy.stage_records.size() == career_rec_count
+		and sim_disk.stage_number == career_stage
+		and is_equal_approx(sim_disk.economy.scrap, career_scrap)
+		and sim_cloud.stage_number == career_stage
+		and is_equal_approx(sim_cloud.economy.scrap, career_scrap),
+		"Scenario 11 (M13 Stage Editor Test Isolation): editor .vox demolished, autosave/direct/close blocked; Career disk & cloud 100%% untouched"
 	)

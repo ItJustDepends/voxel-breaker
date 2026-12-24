@@ -15,9 +15,9 @@ const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
 const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
+const StageEditorUiScript := preload("res://scripts/ui/stage_editor_ui.gd")
 const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
-const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 
@@ -43,6 +43,7 @@ var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
 var trials_panel: TrialsPanelScript
+var stage_editor_ui: StageEditorUiScript
 var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 
@@ -106,6 +107,7 @@ func _ready() -> void:
 	prestige_panel = panel_deck.prestige_panel
 	museum_panel = panel_deck.museum_panel
 	trials_panel = panel_deck.trials_panel
+	stage_editor_ui = panel_deck.stage_editor_ui
 	command_deck = panel_deck.command_deck
 
 	panel_deck.connect_all_signals(self, hud, sim, _get_settings_manager(), _get_steam_bridge())
@@ -153,6 +155,11 @@ func _exit_tree() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if panel_deck != null:
+		panel_deck.update_input_device(event, hud, _get_steam_bridge())
+		if panel_deck.stage_editor_open:
+			if panel_deck.handle_stage_editor_input(event, get_viewport(), arena, hud): get_viewport().set_input_as_handled()
+			return
 	if _clubhouse_3d_mode:
 		_handle_clubhouse_3d_input(event)
 		return
@@ -183,33 +190,17 @@ func _input(event: InputEvent) -> void:
 
 
 func _handle_photo_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion:
-		_photo_look_delta += (event as InputEventMouseMotion).relative
-	elif event is InputEventKey:
-		var pke := event as InputEventKey
-		if pke.pressed and not pke.echo:
-			if pke.keycode == KEY_P or pke.keycode == KEY_ESCAPE:
-				_set_photo_mode(false); get_viewport().set_input_as_handled()
-			elif pke.keycode == KEY_F12 or pke.keycode == KEY_SPACE:
-				_save_photo_screenshot(); get_viewport().set_input_as_handled()
-	elif event.is_action_pressed("ui_cancel"):
-		_set_photo_mode(false); get_viewport().set_input_as_handled()
+	var r: Dictionary = PanelDeckCoordinatorScript.handle_photo_input(event, _photo_look_delta)
+	_photo_look_delta = r["look"]
+	if r["action"] == "exit": _set_photo_mode(false); get_viewport().set_input_as_handled()
+	elif r["action"] == "shot": _save_photo_screenshot(); get_viewport().set_input_as_handled()
 
 
 func _handle_clubhouse_3d_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion:
-		_clubhouse_look_delta += (event as InputEventMouseMotion).relative
-	elif event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-			PanelDeckCoordinatorScript.swing_clubhouse_dummy(sim, arena, hud, _get_steam_bridge()); get_viewport().set_input_as_handled()
-	elif event is InputEventKey:
-		var ke := event as InputEventKey
-		if ke.pressed and not ke.echo:
-			if ke.keycode == KEY_ESCAPE: _set_clubhouse_3d_mode(false); get_viewport().set_input_as_handled()
-			elif ke.keycode == KEY_SPACE: PanelDeckCoordinatorScript.swing_clubhouse_dummy(sim, arena, hud, _get_steam_bridge()); get_viewport().set_input_as_handled()
-	elif event.is_action_pressed("ui_cancel"):
-		_set_clubhouse_3d_mode(false); get_viewport().set_input_as_handled()
+	var r: Dictionary = PanelDeckCoordinatorScript.handle_clubhouse_3d_input(event, _clubhouse_look_delta)
+	_clubhouse_look_delta = r["look"]
+	if r["action"] == "exit": _set_clubhouse_3d_mode(false); get_viewport().set_input_as_handled()
+	elif r["action"] == "swing": PanelDeckCoordinatorScript.swing_clubhouse_dummy(sim, arena, hud, _get_steam_bridge()); get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -261,6 +252,7 @@ func _handle_hotkeys(ke: InputEventKey) -> bool:
 		KEY_F8: _toggle_prestige_panel(); return true
 		KEY_F9: _toggle_museum_panel(); return true
 		KEY_F10: _toggle_trials_panel(); return true
+		KEY_F11: panel_deck.toggle_trailer_mode(arena, hud, sim, _paused); _update_mouse_capture(); return true
 	if not _is_live_play_phase(sim.phase) or panel_deck.is_any_panel_open(): return false
 	if ke.keycode == KEY_P: _set_photo_mode(not _photo_mode); return true
 	if _apply_contract_input(false, ke.keycode): return true
@@ -280,7 +272,7 @@ func _apply_contract_input(is_joypad: bool, code: int) -> bool:
 
 func _physics_process(delta: float) -> void:
 	if _input_lock_timer > 0.0: _input_lock_timer = maxf(0.0, _input_lock_timer - delta)
-	if _paused or _photo_mode or _clubhouse_3d_mode or sim == null: return
+	if _paused or _photo_mode or _clubhouse_3d_mode or panel_deck.stage_editor_open or sim == null: return
 	if not sim.is_replay_playing(): _poll_movement_look_and_bunt(delta)
 	var events: Array[Dictionary] = step_simulation(minf(delta, 1.0 / 30.0))
 	if not events.is_empty(): _pending_events.append_array(events)
@@ -292,6 +284,8 @@ func _process(delta: float) -> void:
 	if sim == null: return
 	if sim.grid_rebuilt and arena != null:
 		arena.setup_from_sim(sim); sim.grid_rebuilt = false
+	if panel_deck.stage_editor_open and arena != null:
+		panel_deck.step_stage_editor(delta, arena); return
 	if _clubhouse_3d_mode and arena != null:
 		PanelDeckCoordinatorScript.step_clubhouse_3d(delta, sim, arena, hud, _clubhouse_look_delta)
 		_clubhouse_look_delta = Vector2.ZERO
@@ -308,6 +302,7 @@ func _process(delta: float) -> void:
 	persistence.tick_autosave(sim, _get_steam_bridge(), delta, _paused, _is_headless)
 	if arena != null:
 		arena.sync_from_sim(sim, _pending_events, render_dt)
+		if panel_deck.trailer_mode: arena.step_trailer_camera(render_dt, sim)
 		if arena.audio != null:
 			arena.audio.sync_music_state(sim.phase, sim.combo, sim.economy != null and not sim.economy.active_frenzies.is_empty(), sim.boss != null and sim.boss.is_active(), render_dt)
 	if hud != null:
@@ -397,6 +392,7 @@ func _reset_view_from_sim(lock_input: bool) -> void:
 	_update_mouse_capture()
 	if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	if hud != null: hud.update_from_sim(sim, [])
+	PanelDeckCoordinatorScript.check_demo_cap_banner(sim, hud)
 	panel_deck.refresh_shop_drawer(sim)
 
 
@@ -445,7 +441,7 @@ func _push_aim_to_sim() -> void:
 
 func _update_mouse_capture() -> void:
 	if _is_headless or sim == null: return
-	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and (_photo_mode or _clubhouse_3d_mode or _is_live_play_phase(sim.phase)))
+	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and not panel_deck.stage_editor_open and not panel_deck.trailer_mode and (_photo_mode or _clubhouse_3d_mode or _is_live_play_phase(sim.phase)))
 	if should_capture != _mouse_captured:
 		_mouse_captured = should_capture
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if should_capture else Input.MOUSE_MODE_VISIBLE)
@@ -491,27 +487,10 @@ func _open_panel_by_id(panel_id: String) -> void:
 
 
 func _on_upgrade_bought(id: String, mode: int) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout(): return
-	var is_ref: bool = bool(EconomyCatalogScript.get_entry(id).get("is_refinery", false))
-	var res: Dictionary = sim.try_buy_refinery(id) if is_ref else sim.try_buy_upgrade(id, mode)
-	if not bool(res.get("ok", false)): return
-	if is_ref and int(res.get("total_transmutes", 0)) >= 5: _steam_unlock("ACH_REFINERY_MASTER")
-	_steam_rumble(0.22, 0.35, 0.07, 2)
-	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
-	_check_incremental_milestones(); panel_deck.refresh_shop_drawer(sim); _save_incremental_state()
-
-
+	if _career_ok() and panel_deck.do_upgrade_bought(sim, arena, _get_steam_bridge(), id, mode): _save_incremental_state()
 func _on_ascend_requested() -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout(): return
-	var res: Dictionary = persistence.ascend_and_persist(sim, _get_steam_bridge(), _is_headless)
-	if not bool(res.get("ok", false)): return
-	_steam_unlock("ACH_FIRST_ASCENSION"); _steam_blast_rumble(1.0)
-	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
-	panel_deck.refresh_shop_drawer(sim)
-
-
-func _on_farm_tier_toggled(_farm: bool) -> void:
-	_save_incremental_state()
+	if _career_ok(): panel_deck.do_ascend(sim, arena, persistence, _get_steam_bridge(), _is_headless)
+func _on_farm_tier_toggled(_farm: bool) -> void: _save_incremental_state()
 
 
 func _check_incremental_milestones() -> void:
@@ -636,6 +615,15 @@ func _on_trial_exit_requested() -> void:
 
 
 func _on_clubhouse_3d_requested() -> void: _set_clubhouse_3d_mode(true)
+func _on_open_stage_editor_requested() -> void:
+	_cancel_charge_input(); panel_deck.open_stage_editor(sim, arena, hud, _paused); _update_mouse_capture()
+func _on_ed_test() -> void:
+	if sim == null or panel_deck.stage_editor_session == null: return
+	var r: Dictionary = mode_ctrl.enter_editor_test(sim, panel_deck.stage_editor_session.export_vox_bytes(), panel_deck.stage_editor_session.stage_name)
+	if not bool(r.get("ok", false)): stage_editor_ui.set_status(false, str(r.get("error", "Add >=1 Core (#250)"))); return
+	panel_deck.close_stage_editor(arena, hud); _reset_view_from_sim(false)
+func _on_ed_exit() -> void:
+	panel_deck.close_stage_editor(arena, hud); _update_mouse_capture()
 
 
 func _set_clubhouse_3d_mode(enabled: bool) -> void:
@@ -653,22 +641,9 @@ func _set_clubhouse_3d_mode(enabled: bool) -> void:
 	_update_mouse_capture()
 
 
-func _toggle_xray_mode() -> void:
-	if arena == null: return
-	var next_on: bool = not arena.is_xray_mode()
-	arena.set_xray_mode(next_on)
-	if hud != null: hud.trigger_callout("STRUCTURAL X-RAY ON [F5]" if next_on else "STRUCTURAL X-RAY OFF", Color(0.22, 0.92, 1.0), 4, 1.1)
-
-
+func _toggle_xray_mode() -> void: panel_deck.do_toggle_xray(arena, hud)
 func _toggle_collapse_replay() -> void:
-	if sim == null or replay_session == null: return
-	var res: Dictionary = replay_session.toggle_replay(sim)
-	if bool(res.get("needs_arena_setup", false)):
-		if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
-		panel_deck.refresh_shop_drawer(sim); _update_mouse_capture()
-	var callout: String = str(res.get("callout", ""))
-	if hud != null and not callout.is_empty():
-		hud.trigger_callout(callout, Color(0.7, 0.85, 1.0) if str(res.get("action", "")) == "stopped" else Color(1.0, 0.82, 0.24), 4, 1.3)
+	if panel_deck.do_toggle_replay(sim, replay_session, arena, hud): _update_mouse_capture()
 
 
 func _set_photo_mode(enabled: bool) -> void:
