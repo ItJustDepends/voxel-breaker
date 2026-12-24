@@ -255,6 +255,7 @@ static func _build_iron_cathedral(
 		grid.fill_box(px - 2, 4, pz + 2, px - 2, col_top, pz + 2, P.MAT_STEEL_REBAR)
 		grid.fill_box(px + 2, 4, pz + 2, px + 2, col_top, pz + 2, P.MAT_STEEL_REBAR)
 		_Kit.place_fuel_barrel(grid, px - 4 if px < cx else px + 3, 4, pz + 2)
+		grid.mark_load_bearing_box(px - 2, 4, pz - 2, px + 2, col_top, pz + 2)
 		comp_defs.append({
 			"name": String(spec["name"]),
 			"type": "column",
@@ -344,6 +345,7 @@ static func _build_walking_foundry(
 		_Kit.build_steel_truss(grid, lx - 2, 6, lz - 2, lx + 2, hull_y - 1, lz + 2)
 		grid.fill_box(mini(lx, lx - sx * 5), hull_y - 2, lz - 1, maxi(lx, lx - sx * 5), hull_y, lz + 1, P.MAT_STEEL_REBAR)
 		_Kit.place_fuel_barrel(grid, lx - sx * 3, 4, lz + 2)
+		grid.mark_load_bearing_box(lx - 2, 4, lz - 2, lx + 2, hull_y - 1, lz + 2)
 		comp_defs.append({
 			"name": String(spec["name"]),
 			"type": "leg",
@@ -588,6 +590,8 @@ static func _build_worldbreaker(
 
 	# Outer Bastion Curtain + Twin Towers + Shield Group 1 Bridge
 	_Kit.build_extruded_arch(grid, cx, 4, z_front - 3, z_front + 2, 12, 10, 3, 4, P.MAT_STONE_MASONRY, P.MAT_REINFORCED, seed_val + 11)
+	grid.mark_load_bearing_box(cx - 9, 4, z_front - 3, cx - 6, 14, z_front + 2)
+	grid.mark_load_bearing_box(cx + 6, 4, z_front - 3, cx + 9, 14, z_front + 2)
 	_Kit.place_shield_gen(grid, cx - 10, 19, z_front, 1, P.MAT_SHIELD_GEN_A)
 	_Kit.place_shield_gen(grid, cx + 9, 19, z_front, 1, P.MAT_SHIELD_GEN_A)
 	_place_core_checked(grid, cores, cx - 6, 15, z_front - 1, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true, 1, true)
@@ -692,6 +696,11 @@ static func _place_boss_m11_demo_toys(grid: VoxelGrid, crust_max_z: int) -> void
 	_safe_paint_tactical(grid, rx, 4, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
 	_safe_paint_tactical(grid, rx - 4, mast_top, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
 	_safe_paint_tactical(grid, rx - 4, mast_top - 7, z_crane, rx - 4, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
+	# M15 Flanking Recessed Industrial Exhaust Rotors aimed across boss flanks
+	var z_rot: int = clampi(z_bulwark - 2, 12, crust_max_z - 9)
+	for rx_hub: int in [13, w - 14]:
+		_safe_paint_tactical(grid, rx_hub - 1, 8, z_rot - 1, rx_hub + 1, 10, z_rot, P.MAT_STEEL_REBAR, crust_max_z)
+		_safe_paint_tactical(grid, rx_hub, 9, z_rot, rx_hub, 9, z_rot, P.MAT_MACHINERY_ROTOR, crust_max_z)
 
 
 static func _safe_paint_tactical(

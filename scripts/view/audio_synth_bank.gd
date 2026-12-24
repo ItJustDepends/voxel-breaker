@@ -142,6 +142,10 @@ static func build_all_streams() -> Dictionary:
 	# Milestone 14: Leaning Structure Creak & Heavy Settling Rubble
 	streams[&"structure_creak"] = _synth_structure_creak()
 	streams[&"rubble_settle"] = _synth_rubble_settle()
+
+	# Milestone 15: Interactive Spinning Fan / Rotor Shear & Crash
+	streams[&"rotor_detach"] = _synth_rotor_detach()
+	streams[&"rotor_crash"] = _synth_rotor_crash()
 	return streams
 
 
@@ -3741,4 +3745,87 @@ static func _synth_rubble_settle() -> AudioStreamWAV:
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 		p_peb += tau_inv * peb_hz
 		e_peb *= d_peb
+	return _make_wav_from_pcm(bytes)
+
+
+# ==============================================================================
+# MILESTONE 15: INTERACTIVE SPINNING FAN / ROTOR SHEAR & CRASH
+# ==============================================================================
+
+# Shearing steel bolt snap + high-RPM spinning buzzsaw blade whine
+static func _synth_rotor_detach() -> AudioStreamWAV:
+	var n: int = int(0.56 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_bolt: float = 0.0
+	var p_saw: float = 0.0
+	var p_chop: float = 0.0
+	var e_bolt: float = 1.0
+	var d_bolt: float = exp(-54.0 * inv_sr)
+	var lp_air: float = 0.0
+	var s_seed: int = 711409
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_air += (w - lp_air) * 0.28
+		var atk: float = minf(1.0, float(i) / (0.022 * float(SAMPLE_RATE)))
+		var tail: float = pow(maxf(0.0, 1.0 - u), 0.72)
+		var chop: float = 0.58 + 0.42 * sin(p_chop)
+		var bolt: float = ((w - lp_air) * 0.82 + sin(p_bolt) * 0.56 + sin(p_bolt * 2.68) * 0.34) * e_bolt * 0.86
+		var buzz: float = (sin(p_saw) * 0.42 + sin(p_saw * 2.0) * 0.28 + sin(p_saw * 3.0) * 0.18 + sin(p_saw * 4.52) * 0.12) * chop * atk * tail * 0.64
+		var air: float = (w - lp_air) * chop * atk * tail * 0.36
+		var s: float = tanh((bolt + buzz + air) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_bolt += tau_inv * lerpf(1680.0, 520.0, minf(1.0, u * 16.0))
+		p_saw += tau_inv * lerpf(420.0, 890.0, pow(u, 0.78))
+		p_chop += tau_inv * lerpf(32.0, 54.0, u)
+		e_bolt *= d_bolt
+	return _make_wav_from_pcm(bytes)
+
+
+# Heavy metallic rotor blade crunch + deformed steel jam + hot spark crackle
+static func _synth_rotor_crash() -> AudioStreamWAV:
+	var n: int = int(0.52 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_sub: float = 0.0
+	var p_m1: float = 0.0
+	var p_m2: float = 0.0
+	var p_m3: float = 0.0
+	var e_sub: float = 1.0
+	var d_sub: float = exp(-7.2 * inv_sr)
+	var e_met: float = 0.94
+	var d_met: float = exp(-11.5 * inv_sr)
+	var e_spk: float = 0.85
+	var d_spk: float = exp(-8.0 * inv_sr)
+	var lp_lo: float = 0.0
+	var lp_hi: float = 0.0
+	var s_seed: int = 725917
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_lo += (w - lp_lo) * 0.08
+		lp_hi += (w - lp_hi) * 0.42
+		var jam: float = 1.0 - 0.34 * u
+		var sub: float = sin(p_sub) * e_sub * 0.64
+		var clang: float = (sin(p_m1) * 0.42 + sin(p_m2) * 0.32 + sin(p_m3) * 0.22) * e_met * 0.58
+		var crunch: float = (lp_lo * 1.25 + (lp_hi - lp_lo) * 0.92) * e_met * 0.48
+		var spark: float = (w - lp_hi) * (2.1 if absf(w) > 0.86 else 0.32) * e_spk * 0.58
+		var s: float = tanh((sub + clang + crunch + spark) * 1.25)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_sub += tau_inv * (38.0 + 76.0 * exp(-u * 13.0))
+		p_m1 += tau_inv * 338.0 * jam
+		p_m2 += tau_inv * 746.0 * jam
+		p_m3 += tau_inv * 1315.0 * jam
+		e_sub *= d_sub
+		e_met *= d_met
+		e_spk *= d_spk
 	return _make_wav_from_pcm(bytes)

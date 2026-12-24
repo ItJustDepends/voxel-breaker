@@ -543,6 +543,16 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var mult: int = int(ev.get("mult", 2))
 			if popups != null and ev.has("pos"):
 				popups.spawn_tagged(ev["pos"], "SPLIT x%d!" % mult, Color(1.0, 0.26, 0.72, 1.0) if mult >= 5 else COL_CYAN, 20, 0.95, 3)
+		"rotor_detach":
+			var r_col: Color = Color(0.96, 0.78, 0.28, 1.0) if bool(ev.get("is_brass", false)) else Color(0.74, 0.88, 0.98, 1.0)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "ROTOR LOOSE!", r_col, 22, 1.05, 3)
+			return r_col
+		"rotor_crash":
+			var shred_cnt: int = int(ev.get("destroyed_count", 0))
+			if popups != null and ev.has("pos") and shred_cnt > 0:
+				popups.spawn_tagged(ev["pos"], "SHREDDED x%d!" % shred_cnt, Color(1.0, 0.56, 0.18, 1.0), 24, 1.15, 3)
+			return Color(1.0, 0.56, 0.18, 1.0) if shred_cnt > 0 else Color(0.0, 0.0, 0.0, 0.0)
 		"stage_expand":
 			var spec := VoxelTypes.PlotTierSpec.for_tier(int(ev.get("plot_tier", plot_tier)))
 			trigger_callout("PLOT EXPANDED: %s!" % spec.name.to_upper(), COL_GOLD, 6, 1.8)

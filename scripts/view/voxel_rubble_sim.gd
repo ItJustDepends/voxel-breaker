@@ -150,11 +150,12 @@ func spawn_burst(
 			_rng.randf_range(-radius, radius)
 		)
 		var dir := Vector3(
-			_rng.randf_range(-1.0, 1.0),
-			_rng.randf_range(0.25, 1.35),
-			_rng.randf_range(-0.85, 1.15)
+			_rng.randf_range(-0.85, 0.85),
+			_rng.randf_range(0.22, 1.15),
+			_rng.randf_range(-0.75, 0.90)
 		).normalized()
-		var spd: float = _rng.randf_range(power * 0.45, power * 1.15)
+		var spd_mult: float = _rng.randf_range(0.45, 1.12) if is_ember else _rng.randf_range(0.34, 0.84)
+		var spd: float = power * spd_mult
 		var shade: float = _rng.randf_range(0.84, 1.10)
 		var c := Color(
 			clampf(color.r * shade, 0.0, 1.0),
@@ -171,7 +172,7 @@ func spawn_from_voxel_list(
 	positions: PackedVector3Array,
 	colors: PackedColorArray,
 	blast_origin: Vector3,
-	power: float = 12.5
+	power: float = 8.2
 ) -> void:
 	_ensure_initialized()
 	var count: int = positions.size()
@@ -183,11 +184,11 @@ func spawn_from_voxel_list(
 		var col: Color = colors[k] if k < colors.size() else Color.GRAY
 		var away: Vector3 = p - blast_origin
 		var dist: float = maxf(0.25, away.length())
-		var dir: Vector3 = (away / dist + Vector3(_rng.randf_range(-0.45, 0.45), _rng.randf_range(0.35, 1.15), _rng.randf_range(-0.45, 0.45))).normalized()
-		var falloff: float = clampf(1.25 - dist * 0.14, 0.35, 1.2)
-		var spd: float = power * falloff * _rng.randf_range(0.65, 1.25)
+		var dir: Vector3 = (away / dist * 0.65 + Vector3(_rng.randf_range(-0.28, 0.28), _rng.randf_range(0.22, 0.78), _rng.randf_range(-0.28, 0.28))).normalized()
+		var falloff: float = clampf(0.95 - dist * 0.10, 0.28, 0.88)
+		var spd: float = power * falloff * _rng.randf_range(0.48, 0.88)
 		var slot: int = _alloc_slot()
-		_init_slot(slot, p, dir * spd, col, _rng.randf_range(0.82, 1.08))
+		_init_slot(slot, p, dir * spd, col, _rng.randf_range(0.84, 1.08))
 
 
 func wake_rubble_in_sphere(center: Vector3, radius: float, power: float = 14.0) -> int:

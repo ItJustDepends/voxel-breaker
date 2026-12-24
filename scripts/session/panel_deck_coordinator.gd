@@ -911,6 +911,10 @@ static func dispatch_sim_events(
 				if steam != null: steam.trigger_blast_rumble(0.76)
 			"collapse_crush":
 				if steam != null: steam.trigger_blast_rumble(0.92)
+			"rotor_detach":
+				if steam != null: steam.trigger_rumble(0.45, 0.72, 0.14, 3)
+			"rotor_crash":
+				if steam != null: steam.trigger_blast_rumble(0.75)
 			"void_devourer_echo":
 				if steam != null: steam.trigger_blast_rumble(0.84)
 			"mastery_trial_complete":

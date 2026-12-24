@@ -219,7 +219,7 @@ func _init() -> void:
 	initial_structure_voxels = maxi(1, grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid.remaining_structure_voxels)
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
-	demo_props.scan_stage_props(grid)
+	demo_props.scan_stage_props(grid, stage_meta.biome_id)
 
 	player.reset(VoxelTypes.PLAYER_SPAWN_POS)
 	set_tempo_preset(VoxelTypes.TempoPreset.BALANCED)
@@ -271,7 +271,7 @@ func load_incremental_stage(
 
 	_apply_plot_tier_to_grid(plot_tier)
 	_ingestor.setup_stage_boss_and_modifier(self, s_idx, plot_tier, material_tier)
-	demo_props.scan_stage_props(grid)
+	demo_props.scan_stage_props(grid, stage_meta.biome_id)
 	stage_name = stage_meta.name
 	_reset_stage_counters()
 
@@ -995,7 +995,7 @@ func _reset_stage_counters() -> void:
 	initial_structure_voxels = maxi(1, grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid.remaining_structure_voxels)
 	grid.consume_dirty_cells()
 	grid_rebuilt = true
-	demo_props.scan_stage_props(grid)
+	demo_props.scan_stage_props(grid, stage_meta.biome_id)
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0

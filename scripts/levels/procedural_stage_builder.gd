@@ -764,6 +764,14 @@ static func _place_m11_demo_toys(grid: VoxelGrid, tier: int, crust_max_z: int) -
 		_safe_paint_tactical(grid, rx, 4, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
 		_safe_paint_tactical(grid, rx - 4, mast_top, z_crane, rx, mast_top, z_crane, P.MAT_STEEL_REBAR, crust_max_z)
 		_safe_paint_tactical(grid, rx - 4, mast_top - 6, z_crane, rx - 4, mast_top - 1, z_crane, P.MAT_CRANE_CABLE, crust_max_z)
+	# M15 Load-Bearing Mid-Field Pier Zones & Twin Recessed Spinning Industrial Rotors
+	var z_pier0: int = clampi(int(crust_max_z * 0.42), 8, crust_max_z - 12)
+	var z_pier1: int = clampi(int(crust_max_z * 0.58), z_pier0 + 2, crust_max_z - 6)
+	grid.mark_load_bearing_box(6, 4, z_pier0, w - 7, 12, z_pier1)
+	var z_rot: int = clampi(z_tact - 3, 10, crust_max_z - 9)
+	for rx_hub: int in [12, w - 13]:
+		_safe_paint_tactical(grid, rx_hub - 1, 7, z_rot - 1, rx_hub + 1, 9, z_rot, P.MAT_STEEL_REBAR, crust_max_z)
+		_safe_paint_tactical(grid, rx_hub, 8, z_rot, rx_hub, 8, z_rot, P.MAT_MACHINERY_ROTOR, crust_max_z)
 
 
 static func _safe_paint_tactical(

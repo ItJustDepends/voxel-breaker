@@ -25,7 +25,8 @@ enum {
 	CD_VOID, CD_EVO_IMPACT, CD_EVO_UNLOCK, CD_BOSS_INTRO, CD_BOSS_PHASE, CD_BOSS_DEFEAT,
 	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
 	CD_SPEED_DEFLECT, CD_RESONANCE, CD_ROCKET_HISS, CD_CRANE_SNAP, CD_CRANE_SMASH,
-	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_CREAK, CD_SETTLE, CD_COUNT
+	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_CREAK, CD_SETTLE,
+	CD_ROTOR_DETACH, CD_ROTOR_CRASH, CD_COUNT
 }
 
 const DEFAULT_WORLD_POS := Vector3(0.0, 5.0, -18.0)
@@ -755,6 +756,14 @@ func play_structure_creak(pos: Vector3 = Vector3.ZERO) -> void:
 
 func play_rubble_settle(pos: Vector3 = Vector3.ZERO) -> void:
 	_play_world_cd(CD_SETTLE, 220, &"rubble_settle", pos, -3.4, _rr(0.92, 1.10))
+
+
+func play_rotor_detach(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_ROTOR_DETACH, 80, &"rotor_detach", pos, -2.0, -1.4, 0.94, 1.08)
+
+
+func play_rotor_crash(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_ROTOR_CRASH, 85, &"rotor_crash", pos, -1.6, -1.0, 0.92, 1.06)
 
 
 func play_dash() -> void:

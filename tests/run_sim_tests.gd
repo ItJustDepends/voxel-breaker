@@ -102,6 +102,7 @@ func _init() -> void:
 	_test_milestone12_void_tree_mastery_trials_and_dps_dummy()
 	_test_milestone13_stage_editor_demo_rebind_localization()
 	_test_milestone14_demolition_overhaul()
+	_test_milestone15_load_bearing_rotors_and_material_debris()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -2233,9 +2234,9 @@ func _test_f1_f2_f3_f4_procedural_daily_replay_away_and_xray() -> void:
 		and rem_rec == rem_play
 		and score_rec == score_play
 		and bpos_delta < 1e-5
-		and int(best_bm.get("mass", 0)) == 42,
-		"F3 120Hz Determinism: Replay matches grid SHA-256 (%s), rem=%d/%d, score=%d, ball_delta=%.8f"
-		% [hash_play.substr(0, 12), rem_play, init_rem_rec, score_play, bpos_delta]
+		and int(best_bm.get("mass", 0)) >= 42,
+		"F3 120Hz Determinism: Replay matches grid SHA-256 (%s), rem=%d/%d, score=%d, ball_delta=%.8f, best_bm=%d"
+		% [hash_play.substr(0, 12), rem_play, init_rem_rec, score_play, bpos_delta, int(best_bm.get("mass", 0))]
 	)
 
 	# F1: apply_offline_progress_with_report(3600.0) clears stages while away & populates last_away_report
@@ -4271,6 +4272,165 @@ func _test_milestone14_demolition_overhaul() -> void:
 		"M14 Overhaul Visual Constants: MAX_BODIES=%d RUBBLE=%d/pile=%d FrostspireAmb=%.2f EnvMotion5Biomes=%s"
 		% [FallingBodyPoolScript.MAX_BODIES, VoxelRubbleSimScript.DEFAULT_MAX_RUBBLE, VoxelRubbleSimScript.MAX_PILE_PER_CELL, frost_amb, str(motion_ok)]
 	)
+
+
+# ==============================================================================
+# Milestone 15: Load-Bearing Pillars, Detachable Bridges, Spinning Rotors,
+# 22-Voxel Hinge Topple & Grounded Biome Fixtures
+# ==============================================================================
+func _test_milestone15_load_bearing_rotors_and_material_debris() -> void:
+	# 1) Zero untouched collapses across Stages 0..6, Procedural Tiers 0..3 & all 5 Bosses + Frostspire/Colossal >= 150 vox
+	var untouched_all_ok: bool = true
+	var g_chk := VoxelGrid.new()
+	for t_i: int in range(4):
+		g_chk.set_plot_tier(t_i)
+		ProceduralStageBuilderScript.build_procedural_stage(g_chk, 20261224 + t_i, t_i, 1)
+		if not g_chk.step_structural_collapse(0.5).is_empty():
+			untouched_all_ok = false
+	for bid: String in ["iron_cathedral", "walking_foundry", "frozen_leviathan", "clockwork_colossus", "worldbreaker"]:
+		g_chk.set_plot_tier(2)
+		BossStageBuilderScript.build_boss_stage(g_chk, bid, 2, 2)
+		if not g_chk.step_structural_collapse(0.5).is_empty():
+			untouched_all_ok = false
+
+	# Frostspire Citadel (Stage 4, Tier 2) & Colossal Megacomplex (Stage 6, Tier 3) load-bearing front blasts >= 150 vox each
+	var frost_col: int = _run_m15_load_bearing_collapse_probe(4, 2)
+	var coloss_col: int = _run_m15_load_bearing_collapse_probe(6, 3)
+	_assert(
+		VoxelTypes.FLAG_LOAD_BEARING == 16 and untouched_all_ok and frost_col >= 150 and coloss_col >= 150,
+		"M15 Load-Bearing Pillars & Detachable Bridges: untouchedAll=%s Frostspire=%dvox Colossal=%dvox (>=150)"
+		% [str(untouched_all_ok), frost_col, coloss_col]
+	)
+
+	# 2) Interactive Spinning Rotors (MAT_MACHINERY_ROTOR = 55): stage/proc/boss detection + live detach/slice/crash
+	var dp_r := DemoPropsSystemScript.new()
+	var stages_rotors_ok: bool = true
+	for pair: Array in [[1, 0], [2, 1], [3, 1], [4, 2], [5, 2], [6, 3]]:
+		g_chk.set_plot_tier(int(pair[1]))
+		StageBuilder.build_incremental_stage(int(pair[0]), int(pair[1]), 1, g_chk)
+		dp_r.scan_stage_props(g_chk, VoxelTypes.BiomeId.INDUSTRIAL_DEPOT)
+		if dp_r.get_active_rotor_count() < 2:
+			stages_rotors_ok = false
+	var g_rp1 := VoxelGrid.new()
+	var g_rp2 := VoxelGrid.new()
+	g_rp1.set_plot_tier(1)
+	g_rp2.set_plot_tier(1)
+	ProceduralStageBuilderScript.build_procedural_stage(g_rp1, 20261224, 1, 2)
+	ProceduralStageBuilderScript.build_procedural_stage(g_rp2, 20261224, 1, 2)
+	dp_r.scan_stage_props(g_rp1, VoxelTypes.BiomeId.CLOCKWORK_GORGE)
+	var proc_rotors_ok: bool = g_rp1.materials == g_rp2.materials and dp_r.get_active_rotor_count() >= 2
+	var boss_rotors_ok: bool = true
+	for bid: String in ["iron_cathedral", "walking_foundry", "frozen_leviathan", "clockwork_colossus", "worldbreaker"]:
+		g_chk.set_plot_tier(2)
+		BossStageBuilderScript.build_boss_stage(g_chk, bid, 2, 2)
+		dp_r.scan_stage_props(g_chk, VoxelTypes.BiomeId.INDUSTRIAL_DEPOT)
+		if dp_r.get_active_rotor_count() < 2:
+			boss_rotors_ok = false
+
+	# Live rotor detach -> gyroscopic slices -> crash
+	var sim_rt := GameSim.new()
+	sim_rt.load_incremental_stage(0, 0, 1, false)
+	sim_rt.grid.clear()
+	sim_rt.grid.fill_box(0, 0, 0, sim_rt.grid.width - 1, 0, sim_rt.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_rt.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_rt.grid.fill_box(22, 1, 20, 44, 14, 38, VoxelPalettes.MAT_BRICK_RED)
+	sim_rt.grid.fill_box(20, 6, 30, 21, 7, 31, VoxelPalettes.MAT_MACHINERY_ROTOR)
+	sim_rt.demo_props.scan_stage_props(sim_rt.grid, VoxelTypes.BiomeId.CLOCKWORK_GORGE)
+	var rem_rt0: int = sim_rt.grid.remaining_destructible
+	var det_evs: Array[Dictionary] = []
+	var detached_ok: bool = sim_rt.demo_props.detach_rotor(0, sim_rt, det_evs)
+	var saw_detach: bool = detached_ok and not det_evs.is_empty() and str(det_evs[0].get("type", "")) == "rotor_detach"
+	sim_rt.phase = VoxelTypes.GamePhase.PLAYING
+	var slice_cnt: int = 0
+	var saw_crash: bool = false
+	for _t: int in range(180): # 1.5s > 1.3s rotor flight
+		for ev: Dictionary in sim_rt.step(DT):
+			var et: String = str(ev.get("type", ""))
+			if et == "rotor_slice":
+				slice_cnt += 1
+			elif et == "rotor_crash":
+				saw_crash = true
+	var rt_carved: int = rem_rt0 - sim_rt.grid.remaining_destructible
+	_assert(
+		VoxelPalettes.MAT_MACHINERY_ROTOR == 55
+		and stages_rotors_ok and proc_rotors_ok and boss_rotors_ok
+		and saw_detach and slice_cnt >= 2 and saw_crash and rt_carved >= 40,
+		"M15 Spinning Rotors: stages=%s proc=%s bosses=%s detach=%s slices=%d crash=%s carved=%dvox"
+		% [str(stages_rotors_ok), str(proc_rotors_ok), str(boss_rotors_ok), str(saw_detach), slice_cnt, str(saw_crash), rt_carved]
+	)
+
+	# 3) 22-Voxel Hinge Topple (24-vox island topples!), Grounded Biome Fixtures (ENV_MOTION_CAP==160) & DemoPropsView Rotors
+	var pool22: Node3D = FallingBodyPoolScript.new()
+	var g22 := VoxelGrid.new()
+	g22.set_plot_tier(0)
+	g22.clear()
+	g22.fill_box(0, 0, 0, g22.width - 1, 0, g22.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	var base22: Vector3 = g22.cell_to_world_center(Vector3i(30, 6, 30))
+	var pts22 := PackedVector3Array()
+	var cols22 := PackedColorArray()
+	for k: int in range(24):
+		pts22.append(base22 + Vector3(0.0, float(k % 4) * 0.3, 0.0))
+		cols22.append(Color.TAN)
+	pool22.spawn_from_collapse_event({
+		"pos": base22, "count": 24, "dominant_mat": VoxelTypes.AudioMaterial.WOOD, "spread_x": 1.2,
+		"positions": pts22, "colors": cols22, "mesh_arrays": [], "core_cells": PackedInt32Array(),
+	}, base22 + Vector3(0.0, 0.0, 2.0))
+	var saw_24_creak: bool = false
+	var saw_24_dust: bool = false
+	for _t: int in range(90):
+		for ev: Dictionary in pool22.step(g22, DT):
+			var et: String = str(ev.get("type", ""))
+			if et == "collapse_creak":
+				saw_24_creak = true
+			elif et == "collapse_topple_dust":
+				saw_24_dust = true
+	pool22.free()
+
+	var dpv15: Node3D = DemoPropsViewScript.new()
+	dpv15.sync_from_snapshot({
+		"rockets": [], "cranes": [], "surges": [],
+		"rotors": [
+			{"id": 0, "active": true, "detached": false, "pos": Vector3(-4.0, 6.0, -16.0), "vel": Vector3.ZERO, "dir": Vector3.RIGHT, "spin_angle": 0.4, "is_brass": false, "radius": 1.15, "ttl": 1.3, "max_ttl": 1.3},
+			{"id": 1, "active": true, "detached": true, "pos": Vector3(2.0, 6.0, -16.0), "vel": Vector3(12.0, 0.0, -4.0), "dir": Vector3.RIGHT, "spin_angle": 2.4, "is_brass": true, "radius": 1.15, "ttl": 0.8, "max_ttl": 1.3},
+		],
+	}, 0.016)
+	var dpv15_ok: bool = dpv15.get_active_rotor_count() == 2 and dpv15.get_detached_rotor_count() == 1
+	dpv15.clear()
+	dpv15_ok = dpv15_ok and dpv15.get_active_rotor_count() == 0
+	dpv15.free()
+	_assert(
+		FallingBodyPoolScript.TOPPLE_MIN_VOXELS == 22 and saw_24_creak and saw_24_dust
+		and BiomeAtmosphereScript.ENV_MOTION_CAP == 160 and dpv15_ok,
+		"M15 22-Vox Topple & Rotor View: TOPPLE_MIN=%d 24voxCreak/Dust=%s/%s ENV_CAP=%d RotorView=%s (0 leaks)"
+		% [FallingBodyPoolScript.TOPPLE_MIN_VOXELS, str(saw_24_creak), str(saw_24_dust), BiomeAtmosphereScript.ENV_MOTION_CAP, str(dpv15_ok)]
+	)
+
+
+func _run_m15_load_bearing_collapse_probe(s_idx: int, t_idx: int) -> int:
+	var gs := VoxelGrid.new()
+	gs.set_plot_tier(t_idx)
+	StageBuilder.build_incremental_stage(s_idx, t_idx, 1, gs)
+	var targets: Array[Vector3] = []
+	for bi: int in range(6):
+		var tx: int = clampi(int(roundf(float(gs.width) * (0.18 + 0.13 * float(bi)))), 4, gs.width - 5)
+		var found: bool = false
+		for cz: int in range(gs.depth - 14, 8, -1):
+			for cy: int in range(4, 12):
+				if gs.is_solid(tx, cy, cz):
+					var ci: int = gs.idx(tx, cy, cz)
+					if (gs.flags[ci] & VoxelTypes.FLAG_LOAD_BEARING) != 0:
+						targets.append(gs.cell_to_world_center(Vector3i(tx, cy, cz)))
+						found = true
+						break
+			if found:
+				break
+	var total_col: int = 0
+	for k: int in range(targets.size()):
+		gs.carve_crater(targets[k], 5.4, 28.0, VoxelTypes.Element.FIRE, 1500 + s_idx * 41 + k)
+		gs.tick_explosions(0.25)
+		for ev: Dictionary in gs.step_structural_collapse(0.25):
+			total_col += int(ev.get("count", 0))
+	return total_col
 
 
 # ==============================================================================

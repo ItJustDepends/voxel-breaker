@@ -39,11 +39,14 @@ var _rubble_sim: VoxelRubbleSimScript = null
 var _max_lights_allowed: int = MAX_BLAST_LIGHTS
 var _quality_scale: float = 1.0
 
-# 4 GPU particle systems (zero runtime node allocs, cast_shadow OFF)
+# 7 GPU particle systems (zero runtime node allocs, cast_shadow OFF)
 var _smoke_gpu: GPUParticles3D
 var _shard_gpu: GPUParticles3D
 var _ember_gpu: GPUParticles3D
 var _fire_gpu: GPUParticles3D
+var _wood_gpu: GPUParticles3D
+var _glass_gpu: GPUParticles3D
+var _spark_gpu: GPUParticles3D
 
 # Pooled shadow-off transient blast OmniLight3D bank
 var _blast_lights: Array[OmniLight3D] = []
@@ -140,7 +143,7 @@ func set_quality_tier(tier: int) -> void:
 func _setup_gpu_particles() -> void:
 	var arena_aabb := AABB(Vector3(-28.0, -4.0, -60.0), Vector3(56.0, 38.0, 82.0))
 
-	# 1. Opaque Billowing Voxel Cube Smoke & Long-Lasting Masonry Dust Plumes (ZERO alpha overdraw!)
+	# 1. Soft Low-Poly Rounded Dust & Smoke Puffs (distinct from solid voxel rubble, gently expand then shrink to 0!)
 	_smoke_gpu = GPUParticles3D.new()
 	_smoke_gpu.name = "VoxelSmokePlumes"
 	_smoke_gpu.amount = 768
@@ -151,19 +154,20 @@ func _setup_gpu_particles() -> void:
 	_smoke_gpu.visibility_aabb = arena_aabb
 
 	var smoke_proc := ParticleProcessMaterial.new()
-	# Gentle buoyant upward drift so masonry dust clouds linger dramatically across craters
-	smoke_proc.gravity = Vector3(0.0, 1.35, -0.55)
-	smoke_proc.damping_min = 2.6
-	smoke_proc.damping_max = 4.2
-	smoke_proc.angular_velocity_min = -85.0
-	smoke_proc.angular_velocity_max = 85.0
-	smoke_proc.scale_min = 0.72
-	smoke_proc.scale_max = 1.35
+	# Gentle buoyant upward drift so masonry dust clouds linger softly and shrink away
+	smoke_proc.gravity = Vector3(0.0, 1.15, -0.45)
+	smoke_proc.damping_min = 2.8
+	smoke_proc.damping_max = 4.4
+	smoke_proc.angular_velocity_min = -65.0
+	smoke_proc.angular_velocity_max = 65.0
+	smoke_proc.scale_min = 0.68
+	smoke_proc.scale_max = 1.22
 
 	var smoke_scale_curve := Curve.new()
-	smoke_scale_curve.add_point(Vector2(0.0, 0.45))
-	smoke_scale_curve.add_point(Vector2(0.12, 2.15))
-	smoke_scale_curve.add_point(Vector2(0.72, 2.45))
+	smoke_scale_curve.add_point(Vector2(0.0, 0.52))
+	smoke_scale_curve.add_point(Vector2(0.18, 1.38))
+	smoke_scale_curve.add_point(Vector2(0.46, 1.18))
+	smoke_scale_curve.add_point(Vector2(0.76, 0.58))
 	smoke_scale_curve.add_point(Vector2(1.0, 0.0))
 	var smoke_curve_tex := CurveTexture.new()
 	smoke_curve_tex.curve = smoke_scale_curve
@@ -183,11 +187,14 @@ func _setup_gpu_particles() -> void:
 	smoke_proc.color_ramp = smoke_grad_tex
 	_smoke_gpu.process_material = smoke_proc
 
-	var smoke_mesh := BoxMesh.new()
-	smoke_mesh.size = Vector3(0.48, 0.48, 0.48)
+	var smoke_mesh := SphereMesh.new()
+	smoke_mesh.radius = 0.22
+	smoke_mesh.height = 0.44
+	smoke_mesh.radial_segments = 6
+	smoke_mesh.rings = 3
 	var smoke_mat := StandardMaterial3D.new()
 	smoke_mat.vertex_color_use_as_albedo = true
-	smoke_mat.roughness = 0.95
+	smoke_mat.roughness = 0.96
 	smoke_mat.metallic = 0.0
 	smoke_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	smoke_mesh.material = smoke_mat
@@ -232,6 +239,78 @@ func _setup_gpu_particles() -> void:
 	add_child(_shard_gpu)
 
 	_setup_ember_and_fire_particles(arena_aabb)
+	_setup_material_debris_particles(arena_aabb)
+
+
+func _setup_material_debris_particles(arena_aabb: AABB) -> void:
+	# 5. Splintering Timber (thin elongated tumbling wood planks)
+	_wood_gpu = GPUParticles3D.new()
+	_wood_gpu.name = "VoxelTimberSplinters"
+	_wood_gpu.amount = 256
+	_wood_gpu.lifetime = 0.95
+	_wood_gpu.emitting = false
+	_wood_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_wood_gpu.visibility_aabb = arena_aabb
+	var wp := ParticleProcessMaterial.new()
+	wp.gravity = Vector3(0.0, -22.0, 0.0)
+	wp.damping_min = 0.5; wp.damping_max = 1.4
+	wp.angular_velocity_min = -540.0; wp.angular_velocity_max = 540.0
+	wp.scale_min = 0.72; wp.scale_max = 1.25
+	var wc := Curve.new()
+	wc.add_point(Vector2(0.0, 1.0)); wc.add_point(Vector2(0.75, 0.90)); wc.add_point(Vector2(1.0, 0.0))
+	var wct := CurveTexture.new(); wct.curve = wc; wp.scale_curve = wct
+	_wood_gpu.process_material = wp
+	var wm := BoxMesh.new(); wm.size = Vector3(0.68, 0.13, 0.09)
+	var wmat := StandardMaterial3D.new(); wmat.vertex_color_use_as_albedo = true; wmat.roughness = 0.85
+	wm.material = wmat; _wood_gpu.draw_pass_1 = wm
+	add_child(_wood_gpu)
+
+	# 6. Shattering Glass (thin glinting translucent panes)
+	_glass_gpu = GPUParticles3D.new()
+	_glass_gpu.name = "VoxelGlassPanes"
+	_glass_gpu.amount = 256
+	_glass_gpu.lifetime = 0.88
+	_glass_gpu.emitting = false
+	_glass_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_glass_gpu.visibility_aabb = arena_aabb
+	var gp := ParticleProcessMaterial.new()
+	gp.gravity = Vector3(0.0, -20.0, 0.0)
+	gp.damping_min = 0.4; gp.damping_max = 1.1
+	gp.angular_velocity_min = -620.0; gp.angular_velocity_max = 620.0
+	gp.scale_min = 0.65; gp.scale_max = 1.20
+	gp.scale_curve = wct
+	_glass_gpu.process_material = gp
+	var gm := BoxMesh.new(); gm.size = Vector3(0.38, 0.34, 0.05)
+	var gmat := StandardMaterial3D.new()
+	gmat.vertex_color_use_as_albedo = true; gmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gmat.roughness = 0.08; gmat.metallic = 0.18; gmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	gm.material = gmat; _glass_gpu.draw_pass_1 = gm
+	add_child(_glass_gpu)
+
+	# 7. Hot Fast Machinery / Steel Sparks (shooting off steel armor & spinning rotors)
+	_spark_gpu = GPUParticles3D.new()
+	_spark_gpu.name = "VoxelMetalSparks"
+	_spark_gpu.amount = 384
+	_spark_gpu.lifetime = 0.58
+	_spark_gpu.emitting = false
+	_spark_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_spark_gpu.visibility_aabb = arena_aabb
+	var sp := ParticleProcessMaterial.new()
+	sp.gravity = Vector3(0.0, -15.0, 0.0)
+	sp.damping_min = 0.9; sp.damping_max = 2.2
+	sp.angular_velocity_min = -320.0; sp.angular_velocity_max = 320.0
+	sp.scale_min = 0.70; sp.scale_max = 1.35
+	var sg := Gradient.new()
+	sg.offsets = PackedFloat32Array([0.0, 0.35, 1.0])
+	sg.colors = PackedColorArray([Color(1.0, 0.98, 0.86, 1.0), Color(1.0, 0.64, 0.18, 1.0), Color(0.92, 0.24, 0.04, 1.0)])
+	var sgt := GradientTexture1D.new(); sgt.gradient = sg; sp.color_ramp = sgt
+	_spark_gpu.process_material = sp
+	var sm := BoxMesh.new(); sm.size = Vector3(0.055, 0.055, 0.30)
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.vertex_color_use_as_albedo = true; smat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	sm.material = smat; _spark_gpu.draw_pass_1 = sm
+	add_child(_spark_gpu)
 
 
 func _setup_ember_and_fire_particles(arena_aabb: AABB) -> void:
@@ -476,6 +555,9 @@ func warm_up() -> void:
 	_shard_gpu.emit_particle(offscreen, Vector3.UP, Color.WHITE, Color.BLACK, EMIT_FLAGS)
 	_ember_gpu.emit_particle(offscreen, Vector3.UP, Color(1.0, 0.7, 0.2), Color.BLACK, EMIT_FLAGS)
 	_fire_gpu.emit_particle(offscreen, Vector3.UP, Color(1.0, 0.6, 0.1), Color.BLACK, EMIT_FLAGS)
+	_wood_gpu.emit_particle(offscreen, Vector3.UP, Color(0.65, 0.44, 0.22), Color.BLACK, EMIT_FLAGS)
+	_glass_gpu.emit_particle(offscreen, Vector3.UP, Color(0.75, 0.95, 1.0, 0.72), Color.BLACK, EMIT_FLAGS)
+	_spark_gpu.emit_particle(offscreen, Vector3.UP, Color(1.0, 0.92, 0.65), Color.BLACK, EMIT_FLAGS)
 
 
 func clear_all() -> void:
@@ -505,7 +587,7 @@ func clear_all() -> void:
 		_active_beam_count = 0
 
 
-func spawn_brick_hit(pos: Vector3, color: Color) -> void:
+func spawn_brick_hit(pos: Vector3, color: Color, audio_mat: int = -1) -> void:
 	_ensure_initialized()
 	var bright := Color(
 		minf(color.r * 1.4 + 0.35, 1.0),
@@ -513,29 +595,35 @@ func spawn_brick_hit(pos: Vector3, color: Color) -> void:
 		minf(color.b * 1.4 + 0.35, 1.0),
 		1.0
 	)
-	_emit_embers(pos, bright, _scaled_count(7), 5.5, 13.0)
-	_emit_shards(pos, color, _scaled_count(5), 4.0, 10.5)
-	_spawn_rubble_delegated(pos, color, 2, 7.0, 0.35, false)
+	_emit_embers(pos, bright, _scaled_count(5), 5.5, 13.0)
+	if audio_mat >= 0:
+		spawn_material_debris(pos, color, audio_mat, 0.65)
+	else:
+		_emit_shards(pos, color, _scaled_count(5), 4.0, 10.5)
+	_spawn_rubble_delegated(pos, color, 2, 6.2, 0.35, false)
 
 
-func spawn_brick_break(pos: Vector3, color: Color, kind: int) -> void:
+func spawn_brick_break(pos: Vector3, color: Color, kind: int, audio_mat: int = -1) -> void:
 	_ensure_initialized()
 	var is_core: bool = (kind == VoxelTypes.BrickKind.CORE)
 	var is_explosive: bool = (kind == VoxelTypes.BrickKind.EXPLOSIVE)
 
 	var shard_count: int = _scaled_count(22 if is_core else 8)
 	var ember_count: int = _scaled_count(28 if is_core else 6)
-	_emit_shards(pos, color, shard_count, 7.0 if is_core else 5.5, 17.0 if is_core else 13.5)
+	if audio_mat >= 0 and not is_core:
+		spawn_material_debris(pos, color, audio_mat, 1.0)
+	else:
+		_emit_shards(pos, color, shard_count, 7.0 if is_core else 5.5, 17.0 if is_core else 13.5)
 
 	var ember_col: Color = Color(1.0, 0.45, 1.0, 1.0) if is_core else color.lightened(0.45)
 	if is_explosive:
 		ember_col = Color(1.0, 0.72, 0.22, 1.0)
 	_emit_embers(pos, ember_col, ember_count, 7.5 if is_core else 6.0, 18.5 if is_core else 14.5)
-	_spawn_rubble_delegated(pos, color, 8 if is_core else 3, 12.0 if is_core else 8.5, 0.45, is_explosive)
+	_spawn_rubble_delegated(pos, color, 8 if is_core else 3, 10.5 if is_core else 7.2, 0.45, is_explosive)
 
-	# Small crisp dust cube on standard masonry/wood breaks
+	# Soft rounded dust puff on standard masonry/wood breaks
 	if not is_core and _can_spawn_smoke(pos):
-		_emit_smoke_cubes(pos, color.lerp(Color(0.55, 0.52, 0.48), 0.65), 1, 1.2, 3.2, 0.62)
+		_emit_smoke_cubes(pos, color.lerp(Color(0.55, 0.52, 0.48), 0.65), 1, 1.0, 2.6, 0.62)
 
 	if is_core:
 		# Unmistakable Core shatter burst + bright magenta/cyan transient light + octagonal shockwave
@@ -543,6 +631,34 @@ func spawn_brick_break(pos: Vector3, color: Color, kind: int) -> void:
 		_spawn_flash_core(pos, 2.8, 0.14, Color(1.0, 0.75, 1.0))
 		_spawn_shockwave(pos, Vector3.BACK, 5.8, 0.44, Color(1.0, 0.32, 0.94, 1.0))
 		_spawn_shockwave(pos, Vector3.UP, 4.8, 0.38, Color(0.35, 0.98, 1.0, 0.92))
+
+
+func spawn_material_debris(pos: Vector3, color: Color, audio_mat: int, intensity: float = 1.0) -> void:
+	_ensure_initialized()
+	var inten: float = clampf(intensity, 0.35, 2.2)
+	match audio_mat:
+		VoxelTypes.AudioMaterial.WOOD:
+			_emit_wood_splinters(pos, color, _scaled_count(int(roundf(6.0 * inten))), 4.5, 12.5)
+			if _can_spawn_smoke(pos):
+				_emit_smoke_cubes(pos, Color(0.68, 0.56, 0.38), _scaled_count(int(roundf(2.0 * inten))), 0.9, 2.4, 0.55)
+		VoxelTypes.AudioMaterial.GLASS:
+			var g_col := Color(lerpf(color.r, 0.78, 0.45), lerpf(color.g, 0.95, 0.45), lerpf(color.b, 1.0, 0.45), 0.72)
+			_emit_glass_panes(pos, g_col, _scaled_count(int(roundf(8.0 * inten))), 5.2, 13.5)
+			_emit_metal_sparks(pos, Vector3.UP, Color(0.84, 0.98, 1.0), _scaled_count(int(roundf(4.0 * inten))), 6.0, 14.0)
+		VoxelTypes.AudioMaterial.METAL:
+			_emit_metal_sparks(pos, Vector3.UP, Color(1.0, 0.82, 0.38), _scaled_count(int(roundf(10.0 * inten))), 8.0, 19.5)
+			_emit_shards(pos, color.darkened(0.25), _scaled_count(int(roundf(3.0 * inten))), 4.0, 10.0)
+		_:
+			_emit_shards(pos, color, _scaled_count(int(roundf(7.0 * inten))), 4.2, 11.2)
+			if _can_spawn_smoke(pos):
+				_emit_smoke_cubes(pos, color.lerp(Color(0.56, 0.52, 0.48), 0.6), _scaled_count(int(roundf(2.0 * inten))), 0.8, 2.2, 0.62)
+
+
+func spawn_rotor_sparks(pos: Vector3, dir: Vector3 = Vector3.UP, count: int = 12, is_brass: bool = false) -> void:
+	_ensure_initialized()
+	var col: Color = Color(1.0, 0.86, 0.28) if is_brass else Color(1.0, 0.76, 0.32)
+	_emit_metal_sparks(pos, dir, col, _scaled_count(count), 8.5, 22.0)
+	_emit_embers(pos, col, _scaled_count(maxi(3, count / 3)), 6.0, 15.0)
 
 
 func spawn_explosion(pos: Vector3, radius: float, element: int = VoxelTypes.Element.NONE) -> void:
@@ -1578,6 +1694,32 @@ func _emit_embers(pos: Vector3, color: Color, count: int, min_spd: float, max_sp
 		).normalized()
 		var vel: Vector3 = dir * _rng.randf_range(min_spd, max_spd)
 		_ember_gpu.emit_particle(xform, vel, color, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_wood_splinters(pos: Vector3, color: Color, count: int, min_spd: float, max_spd: float) -> void:
+	for _i: int in range(count):
+		var dir := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(0.15, 1.25), _rng.randf_range(-0.85, 1.0)).normalized()
+		var rot := Basis(Vector3.UP, _rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, _rng.randf_range(-1.0, 1.0))
+		var sc: float = _rng.randf_range(0.70, 1.25)
+		_wood_gpu.emit_particle(Transform3D(rot * sc, pos), dir * _rng.randf_range(min_spd, max_spd), color, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_glass_panes(pos: Vector3, color: Color, count: int, min_spd: float, max_spd: float) -> void:
+	for _i: int in range(count):
+		var dir := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(0.10, 1.20), _rng.randf_range(-0.85, 1.0)).normalized()
+		var rot := Basis(Vector3.UP, _rng.randf_range(0.0, TAU)) * Basis(Vector3.FORWARD, _rng.randf_range(-1.2, 1.2))
+		var sc: float = _rng.randf_range(0.65, 1.22)
+		_glass_gpu.emit_particle(Transform3D(rot * sc, pos), dir * _rng.randf_range(min_spd, max_spd), color, Color.BLACK, EMIT_FLAGS)
+
+
+func _emit_metal_sparks(pos: Vector3, bias_dir: Vector3, color: Color, count: int, min_spd: float, max_spd: float) -> void:
+	var b_dir: Vector3 = bias_dir.normalized() if bias_dir.length_squared() > 0.01 else Vector3.UP
+	for _i: int in range(count):
+		var rand_v := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(-0.15, 1.15), _rng.randf_range(-1.0, 1.0)).normalized()
+		var dir: Vector3 = (rand_v * 0.72 + b_dir * 0.45).normalized()
+		var up_r: Vector3 = Vector3.UP if absf(dir.y) < 0.94 else Vector3.RIGHT
+		var xform := Transform3D(Basis.looking_at(dir, up_r), pos)
+		_spark_gpu.emit_particle(xform, dir * _rng.randf_range(min_spd, max_spd), color, Color.BLACK, EMIT_FLAGS)
 
 
 func _spawn_rubble_delegated(pos: Vector3, color: Color, count: int, power: float, radius: float, is_ember: bool) -> void:

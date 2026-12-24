@@ -145,6 +145,7 @@ impl VoxelKernel {
         self.grid_dims = Vector3i::new(cw, ch, cd);
         self.active_min_cell = Vector3i::new(0, 0, 0);
         self.active_max_cell = Vector3i::new(cw - 1, ch - 1, cd - 1);
+        self.collapse_ws.reserve_grid((cw * ch * cd) as usize);
         self.flyby_cooldowns.fill(0.0);
         self.ball_spins.clear();
     }

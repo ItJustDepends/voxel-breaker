@@ -11,6 +11,7 @@ extends RefCounted
 const MAX_ROCKETS: int = 4
 const MAX_CRANES: int = 4
 const MAX_SURGES: int = 8
+const MAX_ROTORS: int = 4
 const MAX_CONDUIT_BFS_CELLS: int = 96
 
 const ROCKET_DURATION: float = 1.2
@@ -24,6 +25,13 @@ const CRANE_SMASH_INTERVAL: float = 0.22
 const CRANE_SMASH_RADIUS: float = 3.4
 const CRANE_MIN_CABLE_CELLS: int = 3
 
+const ROTOR_DURATION: float = 1.3
+const ROTOR_SPEED: float = 19.5
+const ROTOR_SLICE_INTERVAL: float = 0.08
+const ROTOR_SLICE_RADIUS: float = 2.2
+const ROTOR_CRASH_RADIUS: float = 3.2
+const ROTOR_VISUAL_RADIUS: float = 1.15
+
 const SURGE_DURATION: float = 0.65
 const SURGE_COOLDOWN_SEC: float = 0.45
 
@@ -36,6 +44,7 @@ const _DIRS_6: Array[Vector3i] = [
 var _rockets: Array[Dictionary] = []
 var _cranes: Array[Dictionary] = []
 var _surges: Array[Dictionary] = []
+var _rotors: Array[Dictionary] = []
 var _surge_cooldowns: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
 
@@ -60,6 +69,13 @@ func _init() -> void:
 			"id": i, "active": false, "pos": Vector3.ZERO, "from_pos": Vector3.ZERO,
 			"progress": 0.0, "ttl": 0.0, "max_ttl": SURGE_DURATION, "path": PackedVector3Array(),
 		})
+	for i: int in range(MAX_ROTORS):
+		_rotors.append({
+			"id": i, "active": false, "detached": false, "pos": Vector3.ZERO,
+			"vel": Vector3.ZERO, "dir": Vector3.RIGHT, "spin_angle": 0.0,
+			"is_brass": false, "radius": ROTOR_VISUAL_RADIUS,
+			"ttl": 0.0, "max_ttl": ROTOR_DURATION, "slice_cd": 0.0, "hub_cells": [],
+		})
 
 
 func clear() -> void:
@@ -71,6 +87,17 @@ func clear() -> void:
 		c["ttl"] = 0.0; c["smash_cd"] = 0.0; c["cable_cells"] = []
 	for s: Dictionary in _surges:
 		s["active"] = false; s["ttl"] = 0.0; s["progress"] = 0.0; s["path"] = PackedVector3Array()
+	for rt: Dictionary in _rotors:
+		rt["active"] = false; rt["detached"] = false; rt["ttl"] = 0.0
+		rt["slice_cd"] = 0.0; rt["hub_cells"] = []
+
+
+func get_active_rotor_count() -> int:
+	var n: int = 0
+	for rt: Dictionary in _rotors:
+		if bool(rt["active"]):
+			n += 1
+	return n
 
 
 func get_active_rocket_count() -> int:
@@ -121,11 +148,19 @@ func get_snapshot() -> Dictionary:
 			"pos": s["pos"], "from_pos": s["from_pos"],
 			"progress": float(s["progress"]), "ttl": float(s["ttl"]),
 		})
-	return {"rockets": r_out, "cranes": c_out, "surges": s_out}
+	var rt_out: Array[Dictionary] = []
+	for rt: Dictionary in _rotors:
+		rt_out.append({
+			"id": int(rt["id"]), "active": bool(rt["active"]), "detached": bool(rt["detached"]),
+			"pos": rt["pos"], "vel": rt["vel"], "dir": rt["dir"],
+			"spin_angle": float(rt["spin_angle"]), "is_brass": bool(rt["is_brass"]),
+			"radius": float(rt["radius"]), "ttl": float(rt["ttl"]), "max_ttl": float(rt["max_ttl"]),
+		})
+	return {"rockets": r_out, "cranes": c_out, "surges": s_out, "rotors": rt_out}
 
 
-## Scans a loaded VoxelGrid for vertical MAT_CRANE_CABLE columns and registers suspended cranes.
-func scan_stage_props(grid: VoxelGrid) -> int:
+## Scans a loaded VoxelGrid for vertical MAT_CRANE_CABLE columns and MAT_MACHINERY_ROTOR hubs.
+func scan_stage_props(grid: VoxelGrid, biome_id: int = -1) -> int:
 	clear()
 	if grid == null:
 		return 0
@@ -165,7 +200,113 @@ func scan_stage_props(grid: VoxelGrid) -> int:
 					run_start = -1
 					if found >= MAX_CRANES:
 						break
+	_scan_stage_rotors(grid, biome_id)
 	return found
+
+
+func _scan_stage_rotors(grid: VoxelGrid, biome_id: int) -> int:
+	var mats: PackedByteArray = grid.materials
+	var w: int = grid.width
+	var h: int = grid.height
+	var d: int = grid.depth
+	var slice: int = w * h
+	var center_x: float = float(w) * 0.5
+	var is_brass: bool = (biome_id == VoxelTypes.BiomeId.CLOCKWORK_GORGE or biome_id == VoxelTypes.BiomeId.GOLDEN_VIADUCT)
+	var visited: Dictionary = {}
+	var found: int = 0
+
+	for cz: int in range(d):
+		if found >= MAX_ROTORS:
+			break
+		var z_off: int = cz * slice
+		for cy: int in range(h):
+			var row_off: int = z_off + cy * w
+			for cx: int in range(w):
+				var idx: int = row_off + cx
+				if mats[idx] != VoxelPalettes.MAT_MACHINERY_ROTOR or visited.has(idx):
+					continue
+				var hub_cells: Array[Vector3i] = []
+				var q: Array[Vector3i] = [Vector3i(cx, cy, cz)]
+				visited[idx] = true
+				var sum_w := Vector3.ZERO
+				var qh: int = 0
+				while qh < q.size() and hub_cells.size() < 27:
+					var cur: Vector3i = q[qh]
+					qh += 1
+					hub_cells.append(cur)
+					sum_w += grid.cell_to_world_center(cur)
+					for step_d: Vector3i in _DIRS_6:
+						var nx: int = cur.x + step_d.x; var ny: int = cur.y + step_d.y; var nz: int = cur.z + step_d.z
+						if grid.in_bounds(nx, ny, nz):
+							var nidx: int = grid.idx(nx, ny, nz)
+							if not visited.has(nidx) and mats[nidx] == VoxelPalettes.MAT_MACHINERY_ROTOR:
+								visited[nidx] = true
+								q.append(Vector3i(nx, ny, nz))
+				var hub_pos: Vector3 = sum_w / float(maxi(1, hub_cells.size()))
+				var aim_x: float = 1.0 if float(cx) < center_x else -1.0
+				var ldir: Vector3 = Vector3(aim_x * 0.85, 0.04, -0.52).normalized()
+				if register_rotor(hub_pos, ldir, is_brass, hub_cells) >= 0:
+					found += 1
+					if found >= MAX_ROTORS:
+						return found
+	return found
+
+
+func register_rotor(
+	pos: Vector3,
+	launch_dir: Vector3 = Vector3.RIGHT,
+	is_brass: bool = false,
+	hub_cells: Array[Vector3i] = []
+) -> int:
+	var slot: int = -1
+	for i: int in range(MAX_ROTORS):
+		if not bool(_rotors[i]["active"]):
+			slot = i
+			break
+	if slot < 0:
+		return -1
+	var dir: Vector3 = launch_dir if launch_dir.length_squared() > 1e-4 else Vector3(0.85, 0.04, -0.52)
+	dir = dir.normalized()
+	var rt: Dictionary = _rotors[slot]
+	rt["active"] = true
+	rt["detached"] = false
+	rt["pos"] = pos
+	rt["vel"] = Vector3.ZERO
+	rt["dir"] = dir
+	rt["spin_angle"] = float(slot) * 1.1
+	rt["is_brass"] = is_brass
+	rt["radius"] = ROTOR_VISUAL_RADIUS
+	rt["ttl"] = ROTOR_DURATION
+	rt["max_ttl"] = ROTOR_DURATION
+	rt["slice_cd"] = 0.0
+	rt["hub_cells"] = hub_cells.duplicate()
+	return slot
+
+
+func detach_rotor(rotor_id: int, sim: Variant, out_events: Array[Dictionary]) -> bool:
+	if rotor_id < 0 or rotor_id >= MAX_ROTORS:
+		return false
+	var rt: Dictionary = _rotors[rotor_id]
+	if not bool(rt["active"]) or bool(rt["detached"]):
+		return false
+	rt["detached"] = true
+	rt["ttl"] = ROTOR_DURATION
+	rt["slice_cd"] = ROTOR_SLICE_INTERVAL * 0.5
+	var dir: Vector3 = (rt["dir"] as Vector3).normalized()
+	rt["vel"] = dir * ROTOR_SPEED
+	if sim != null and sim.grid != null:
+		for cell_v: Variant in (rt["hub_cells"] as Array):
+			var cc: Vector3i = Vector3i(cell_v)
+			if sim.grid.in_bounds(cc.x, cc.y, cc.z) and sim.grid.get_mat(cc.x, cc.y, cc.z) == VoxelPalettes.MAT_MACHINERY_ROTOR:
+				sim.grid.set_voxel(cc.x, cc.y, cc.z, 0)
+	out_events.append({
+		"type": "rotor_detach",
+		"rotor_id": rotor_id,
+		"pos": rt["pos"],
+		"dir": dir,
+		"is_brass": bool(rt["is_brass"]),
+	})
+	return true
 
 
 func register_crane(
@@ -378,10 +519,16 @@ func observe_events(sim: Variant, events: Array[Dictionary]) -> void:
 			elif mat_id == VoxelPalettes.MAT_COPPER_CONDUIT and int(ev.get("element", 0)) == VoxelTypes.Element.LIGHTNING:
 				if ev.has("cell"):
 					trigger_conduit_surge(sim, Vector3i(ev["cell"]), triggered_events)
+			elif mat_id == VoxelPalettes.MAT_MACHINERY_ROTOR:
+				_handle_rotor_hit_cell(sim, Vector3i(ev.get("cell", Vector3i(-1, -1, -1))), ev.get("pos", Vector3.ZERO), triggered_events)
 		elif etype == "rocket_tank_hit":
 			launch_rocket_tank(ev.get("pos", Vector3.ZERO), Vector3.ZERO, triggered_events)
+		elif etype == "rotor_hit":
+			_handle_rotor_hit_cell(sim, Vector3i(-1, -1, -1), ev.get("pos", Vector3.ZERO), triggered_events)
 		elif etype == "lightning_flyby" and mat_id == VoxelPalettes.MAT_COPPER_CONDUIT and ev.has("cell"):
 			trigger_conduit_surge(sim, Vector3i(ev["cell"]), triggered_events)
+		elif etype == "lightning_flyby" and mat_id == VoxelPalettes.MAT_MACHINERY_ROTOR:
+			_handle_rotor_hit_cell(sim, Vector3i(ev.get("cell", Vector3i(-1, -1, -1))), ev.get("to", Vector3.ZERO), triggered_events)
 	if not triggered_events.is_empty():
 		events.append_array(triggered_events)
 
@@ -392,6 +539,7 @@ func step(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
 	_tick_surge_cooldowns(dt)
 	_step_rockets(sim, dt, out_events)
 	_step_cranes(sim, dt, out_events)
+	_step_rotors(sim, dt, out_events)
 	_step_surges(dt)
 
 
@@ -569,6 +717,96 @@ func _handle_cable_break_cell(
 	var cid: int = register_crane(world_pos + Vector3(0.0, 4.5, 0.0), 4.5, Vector3(1.0, 0.0, -0.35), [cell])
 	if cid >= 0:
 		snap_crane(cid, sim, out_events)
+
+
+func _handle_rotor_hit_cell(
+	sim: Variant,
+	cell: Vector3i,
+	world_pos: Vector3,
+	out_events: Array[Dictionary]
+) -> void:
+	for rt: Dictionary in _rotors:
+		if not bool(rt["active"]) or bool(rt["detached"]):
+			continue
+		if (cell.x >= 0 and (rt["hub_cells"] as Array).has(cell)) or (rt["pos"] as Vector3).distance_squared_to(world_pos) <= 4.0:
+			detach_rotor(int(rt["id"]), sim, out_events)
+			return
+	var aim_x: float = 1.0 if world_pos.x < 0.0 else -1.0
+	var is_brass: bool = (sim != null and sim.stage_meta != null and (sim.stage_meta.biome_id == VoxelTypes.BiomeId.CLOCKWORK_GORGE or sim.stage_meta.biome_id == VoxelTypes.BiomeId.GOLDEN_VIADUCT))
+	var hub_c: Array[Vector3i] = [cell] if cell.x >= 0 else []
+	var rid: int = register_rotor(world_pos, Vector3(aim_x * 0.85, 0.04, -0.52), is_brass, hub_c)
+	if rid >= 0:
+		detach_rotor(rid, sim, out_events)
+
+
+func _step_rotors(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
+	var grid: VoxelGrid = sim.grid
+	var cmin: Vector3 = grid.court_min + Vector3(0.9, VoxelTypes.APRON_GROUND_Y + 0.8, 0.9)
+	var cmax: Vector3 = grid.court_max - Vector3(0.9, 1.0, 0.9)
+	for rt: Dictionary in _rotors:
+		if not bool(rt["active"]):
+			continue
+		if not bool(rt["detached"]):
+			rt["spin_angle"] = fmod(float(rt["spin_angle"]) + 8.5 * dt, TAU)
+			for cell_v: Variant in (rt["hub_cells"] as Array):
+				var cc: Vector3i = Vector3i(cell_v)
+				if grid.in_bounds(cc.x, cc.y, cc.z) and grid.get_mat(cc.x, cc.y, cc.z) != VoxelPalettes.MAT_MACHINERY_ROTOR:
+					detach_rotor(int(rt["id"]), sim, out_events)
+					break
+			continue
+
+		rt["spin_angle"] = fmod(float(rt["spin_angle"]) + 28.0 * dt, TAU)
+		var ttl: float = float(rt["ttl"]) - dt
+		var pos: Vector3 = rt["pos"]
+		var dir: Vector3 = (rt["dir"] as Vector3).normalized()
+		# Gyroscopic buzzsaw curve slightly arcing inward while keeping crisp masonry-tearing plane
+		var yaw_wobble: float = sin((ROTOR_DURATION - maxf(0.0, ttl)) * 7.5) * 0.65 * dt
+		dir = dir.rotated(Vector3.UP, yaw_wobble).normalized()
+		pos += dir * (ROTOR_SPEED * dt)
+		if pos.x < cmin.x or pos.x > cmax.x:
+			dir.x = -dir.x; pos.x = clampf(pos.x, cmin.x, cmax.x)
+		if pos.y < cmin.y or pos.y > cmax.y:
+			dir.y = -dir.y; pos.y = clampf(pos.y, cmin.y, cmax.y)
+		if pos.z < cmin.z or pos.z > cmax.z:
+			dir.z = -dir.z; pos.z = clampf(pos.z, cmin.z, cmax.z)
+		dir = dir.normalized()
+		rt["pos"] = pos; rt["dir"] = dir; rt["vel"] = dir * ROTOR_SPEED
+
+		var slice_cd: float = float(rt["slice_cd"]) - dt
+		if slice_cd <= 0.0 and ttl > 0.0:
+			slice_cd = ROTOR_SLICE_INTERVAL
+			var s_seed: int = _safe_seed(pos, int(rt["id"]) + 53, sim.sim_tick)
+			var sc: Dictionary = grid.carve_crater(pos, ROTOR_SLICE_RADIUS, 40.0, VoxelTypes.Element.NONE, s_seed, -dir, dir * ROTOR_SPEED, 0.0)
+			var d_cnt: int = _credit_crater(sim, sc, pos, out_events)
+			if d_cnt > 0:
+				out_events.append({
+					"type": "rotor_slice",
+					"rotor_id": int(rt["id"]),
+					"pos": pos,
+					"destroyed_count": d_cnt,
+					"audio_mat": int(sc.get("dominant_audio_mat", VoxelTypes.AudioMaterial.METAL)),
+					"rubble_positions": sc.get("rubble_positions", PackedVector3Array()),
+					"rubble_colors": sc.get("rubble_colors", PackedColorArray()),
+				})
+		rt["slice_cd"] = slice_cd
+
+		if ttl <= 0.0:
+			rt["active"] = false; rt["ttl"] = 0.0
+			var c_seed: int = _safe_seed(pos, int(rt["id"]) + 97, sim.sim_tick)
+			var cc_res: Dictionary = grid.carve_crater(pos, ROTOR_CRASH_RADIUS, 56.0, VoxelTypes.Element.FIRE, c_seed, Vector3.UP, Vector3.ZERO, 0.0)
+			var cd_cnt: int = _credit_crater(sim, cc_res, pos, out_events)
+			out_events.append({
+				"type": "rotor_crash",
+				"rotor_id": int(rt["id"]),
+				"pos": pos,
+				"radius": ROTOR_CRASH_RADIUS,
+				"destroyed_count": cd_cnt,
+				"audio_mat": VoxelTypes.AudioMaterial.METAL,
+				"rubble_positions": cc_res.get("rubble_positions", PackedVector3Array()),
+				"rubble_colors": cc_res.get("rubble_colors", PackedColorArray()),
+			})
+		else:
+			rt["ttl"] = ttl
 
 
 func _credit_crater(sim: Variant, crater: Dictionary, pos: Vector3, out_events: Array[Dictionary]) -> int:

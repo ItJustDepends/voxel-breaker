@@ -53,6 +53,7 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.fill_noisy_box(grid, 7, 4, 14, 25, 9, 31, P.MAT_BRICK_RED, P.MAT_STONE_MASONRY, 25, seed_val + 20)
 	_Kit.fill_noisy_box(grid, 8, 10, 15, 24, 19, 30, P.MAT_TIMBER_OAK, P.MAT_TIMBER_DARK, 24, seed_val + 21)
 	grid.fill_box(10, 5, 17, 22, 18, 28, 0)
+	grid.fill_box(12, 4, 30, 20, 8, 31, 0) # Open colonnade bay so corner piers carry the timber loft
 	grid.fill_box(10, 11, 17, 22, 12, 28, P.MAT_TIMBER_DARK) # Mezzanine loft floor
 	grid.fill_box(12, 14, 30, 20, 17, 30, P.MAT_GLASS)
 	for post: int in [8, 11, 16, 21, 24]:
@@ -91,6 +92,14 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_core_cluster(grid, 15, 15, 22, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Sawmill Upper Loft
 	_Kit.place_core_cluster(grid, 43, 9, 22, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)   # Brick Silo Heart
 	_Kit.place_core_cluster(grid, 31, 10, 10, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Rear Granary Keep
+
+	# M15 Load-Bearing Viaduct Piers & Sawmill Corner Columns (barrel blasts trigger cascades!)
+	grid.mark_load_bearing_box(9, 4, 38, 12, 12, 46)
+	grid.mark_load_bearing_box(22, 4, 38, 25, 12, 46)
+	grid.mark_load_bearing_box(38, 4, 38, 41, 12, 46)
+	grid.mark_load_bearing_box(51, 4, 38, 54, 12, 46)
+	grid.mark_load_bearing_box(7, 4, 29, 11, 10, 31)
+	grid.mark_load_bearing_box(21, 4, 29, 25, 10, 31)
 
 	# Called Shot contract target: protruding front Left Viaduct Arch Keystone
 	grid.set_called_shot_target(Vector3i(17, 13, 47), "Left Viaduct Arch Keystone")
@@ -178,6 +187,16 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 	_Kit.place_core_cluster(grid, 49, 9, 20, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Smokestack
 	_Kit.place_core_cluster(grid, 31, 9, 13, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Rear Smelter Lower
 	_Kit.place_core_cluster(grid, 31, 18, 13, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)    # Rear Smelter Crown
+
+	# M15 Load-Bearing Columns & Recessed Industrial Exhaust Rotors (Casting Hall + Smokestacks)
+	grid.mark_load_bearing_box(20, 4, 42, 23, 12, 45)
+	grid.mark_load_bearing_box(40, 4, 42, 43, 12, 45)
+	grid.mark_load_bearing_box(8, 4, 24, 11, 12, 26)
+	grid.mark_load_bearing_box(16, 4, 24, 18, 12, 26)
+	grid.mark_load_bearing_box(45, 4, 24, 47, 12, 26)
+	grid.mark_load_bearing_box(52, 4, 24, 55, 12, 26)
+	grid.set_voxel(21, 12, 42, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(42, 12, 42, P.MAT_MACHINERY_ROTOR)
 
 	# Called Shot contract target: exposed front Casting Hall Roof Lintel
 	grid.set_called_shot_target(Vector3i(31, 18, 45), "Casting Hall Roof Lintel")
@@ -279,6 +298,16 @@ static func build_t1_industrial_refinery_complex(grid: VoxelGrid, seed_val: int)
 	_Kit.place_core_cluster(grid, 45, 10, 22, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true, 1, true)  # Cracking Vault Right
 	_Kit.place_core_cluster(grid, 39, 24, 21, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true, 1, true)     # Citadel Crown
 
+	# M15 Load-Bearing Refinery Viaduct Piers & Recessed Exhaust Rotors
+	grid.mark_load_bearing_box(9, 4, 50, 13, 13, 59)
+	grid.mark_load_bearing_box(25, 4, 50, 29, 13, 59)
+	grid.mark_load_bearing_box(50, 4, 50, 54, 13, 59)
+	grid.mark_load_bearing_box(66, 4, 50, 70, 13, 59)
+	grid.mark_load_bearing_box(28, 4, 48, 31, 12, 50)
+	grid.mark_load_bearing_box(48, 4, 48, 51, 12, 50)
+	grid.set_voxel(28, 10, 48, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(51, 10, 48, P.MAT_MACHINERY_ROTOR)
+
 	# Called Shot contract target: exposed front Refinery Gantry Keystone
 	grid.set_called_shot_target(Vector3i(39, 22, 59), "Refinery Gantry Keystone")
 
@@ -373,6 +402,14 @@ static func build_t1_alpine_viaduct_quarry(grid: VoxelGrid, seed_val: int) -> vo
 	_Kit.place_core_cluster(grid, 65, 22, 28, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Crane Loft
 	_Kit.place_core_cluster(grid, 39, 10, 18, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Stronghold Lower
 	_Kit.place_core_cluster(grid, 39, 24, 18, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Stronghold Crown
+
+	# M15 Load-Bearing Alpine Viaduct Piers & Recessed Quarry Ventilation Rotors
+	grid.mark_load_bearing_box(6, 4, 46, 10, 16, 56)
+	grid.mark_load_bearing_box(22, 4, 46, 28, 16, 56)
+	grid.mark_load_bearing_box(45, 4, 46, 51, 16, 56)
+	grid.mark_load_bearing_box(68, 4, 46, 73, 16, 56)
+	grid.set_voxel(21, 12, 40, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(58, 12, 40, P.MAT_MACHINERY_ROTOR)
 
 	# Called Shot contract target: protruding front Center Viaduct Arch Keystone
 	grid.set_called_shot_target(Vector3i(39, 17, 57), "Center Viaduct Arch Keystone")

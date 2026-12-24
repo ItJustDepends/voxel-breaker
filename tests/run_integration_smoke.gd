@@ -1212,6 +1212,46 @@ func _run_all() -> void:
 		% [str(smoke_ok), str(ghosts_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 15: Soft Sphere Dust, Material-Specific Debris Shapes,
+	# Spinning Rotor View + Audio + World-Only HUD Popups (0 Dup Banners)
+	# ==========================================================================
+	var soft_dust_ok: bool = vfx14 != null and vfx14._smoke_gpu != null and (vfx14._smoke_gpu.draw_pass_1 is SphereMesh)
+	if vfx14 != null:
+		for amat: int in [VoxelTypes.AudioMaterial.WOOD, VoxelTypes.AudioMaterial.GLASS, VoxelTypes.AudioMaterial.METAL, VoxelTypes.AudioMaterial.STONE]:
+			vfx14.spawn_material_debris(Vector3(0.0, 5.0, -14.0), Color(0.85, 0.75, 0.65), amat, 1.0)
+		vfx14.spawn_rotor_sparks(Vector3(0.0, 6.0, -14.0), Vector3.RIGHT, 12, true)
+	var dpv15_live: Node3D = main.arena.get_demo_props_view()
+	var rotor_view_ok: bool = dpv15_live != null
+	if rotor_view_ok:
+		dpv15_live.sync_from_snapshot({
+			"rockets": [], "cranes": [], "surges": [],
+			"rotors": [
+				{"id": 0, "active": true, "detached": false, "pos": Vector3(-3.0, 6.0, -16.0), "vel": Vector3.ZERO, "dir": Vector3.RIGHT, "spin_angle": 0.5, "is_brass": false, "radius": 1.15, "ttl": 1.3, "max_ttl": 1.3},
+				{"id": 1, "active": true, "detached": true, "pos": Vector3(3.0, 6.0, -16.0), "vel": Vector3(10.0, 0.0, -4.0), "dir": Vector3.RIGHT, "spin_angle": 2.0, "is_brass": true, "radius": 1.15, "ttl": 0.9, "max_ttl": 1.3},
+			],
+		}, 0.016, vfx14)
+		rotor_view_ok = dpv15_live.get_active_rotor_count() == 2 and dpv15_live.get_detached_rotor_count() == 1
+		dpv15_live.clear()
+	main.arena.audio.play_rotor_detach(Vector3.ZERO)
+	main.arena.audio.play_rotor_crash(Vector3.ZERO)
+
+	# Rotor HUD popups: world-space only, ZERO duplicate upper-skyline callout banner
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	popups.set_density(2)
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "rotor_detach", "pos": Vector3(-2.0, 5.0, -14.0), "is_brass": true}, 4, 0, popups)
+	notifs.handle_event_callout({"type": "rotor_crash", "pos": Vector3(3.0, 5.0, -14.0), "destroyed_count": 64}, 4, 0, popups)
+	var rotor_hud_ok: bool = (popups.get_active_count() >= 2 and not notifs._callout_active)
+	popups.clear_all()
+	await process_frame
+	_check(
+		soft_dust_ok and rotor_view_ok and rotor_hud_ok,
+		"M15 Live Integration: softSphereDust=%s 4-mat debris + sparks, rotorView=%s, rotorSFX & world-only HUD=%s"
+		% [str(soft_dust_ok), str(rotor_view_ok), str(rotor_hud_ok)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

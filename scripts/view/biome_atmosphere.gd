@@ -43,7 +43,7 @@ const WEATHER_PRESETS: Dictionary = {
 	VoxelTypes.BiomeId.SUNSET_FORTRESS: [Vector3(0.65, 1.05, -0.35), Color(1.0, 0.38, 0.22, 0.90), true, 0.11, 5.0, 0.3],
 }
 
-const ENV_MOTION_CAP: int = 80
+const ENV_MOTION_CAP: int = 160
 
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
@@ -282,14 +282,29 @@ func _emit_swaying_banners(idx: int, t: float, cloth: Color, trim: Color) -> int
 
 func _emit_refinery_fans(idx: int, t: float) -> int:
 	const Z_SLOTS: Array[float] = [-16.0, -34.0]
+	var duct_steel := Color(0.22, 0.25, 0.30)
+	var footing := Color(0.32, 0.34, 0.38)
+	var flange := Color(0.42, 0.46, 0.52)
 	for side: float in [-1.0, 1.0]:
 		for k: int in range(Z_SLOTS.size()):
-			var hub := Vector3(side * 19.8, 6.2 + float(k) * 1.8, Z_SLOTS[k])
+			var hub_y: float = 6.2 + float(k) * 1.8
+			var bx: float = side * 19.8
+			var bz: float = Z_SLOTS[k]
+			var hub := Vector3(bx, hub_y, bz)
 			var spin: float = t * (3.6 if side > 0.0 else -3.1) + float(k) * 1.1
-			idx = _put_part(idx, hub, Basis.IDENTITY, Vector3(0.9, 1.2, 1.2), Color(0.26, 0.29, 0.34))
+			# Grounded concrete footing & vertical steel exhaust duct tower anchored at y=0
+			idx = _put_part(idx, Vector3(bx + side * 0.9, 0.7, bz), Basis.IDENTITY, Vector3(2.8, 1.4, 3.6), footing)
+			var shaft_h: float = hub_y + 1.6
+			idx = _put_part(idx, Vector3(bx + side * 0.9, shaft_h * 0.5, bz), Basis.IDENTITY, Vector3(1.9, shaft_h, 3.2), duct_steel)
+			# Recessed steel fan cowling frame bolted onto the inward face of the duct tower
+			idx = _put_part(idx, Vector3(bx, hub_y + 2.15, bz), Basis.IDENTITY, Vector3(0.75, 0.45, 4.4), flange)
+			idx = _put_part(idx, Vector3(bx, hub_y - 2.15, bz), Basis.IDENTITY, Vector3(0.75, 0.45, 4.4), flange)
+			idx = _put_part(idx, Vector3(bx, hub_y, bz - 2.15), Basis.IDENTITY, Vector3(0.75, 4.0, 0.45), flange)
+			idx = _put_part(idx, Vector3(bx, hub_y, bz + 2.15), Basis.IDENTITY, Vector3(0.75, 4.0, 0.45), flange)
+			idx = _put_part(idx, hub, Basis.IDENTITY, Vector3(0.95, 1.15, 1.15), Color(0.28, 0.31, 0.36))
 			for b_i: int in range(4):
 				var b := Basis(Vector3.RIGHT, spin + float(b_i) * (PI * 0.5))
-				idx = _put_part(idx, hub + b.y * 1.45, b, Vector3(0.24, 2.5, 0.62), Color(0.68, 0.72, 0.78))
+				idx = _put_part(idx, hub + b.y * 1.15, b, Vector3(0.24, 1.85, 0.58), Color(0.72, 0.76, 0.82))
 	return idx
 
 
@@ -300,6 +315,8 @@ func _emit_clockwork_cogs(idx: int, t: float) -> int:
 		[Vector3(-22.5, 12.5, -38.0), -0.8],
 		[Vector3(22.5, 12.5, -38.0), 0.8],
 	]
+	var stone_pier := Color(0.46, 0.40, 0.34)
+	var iron_frame := Color(0.22, 0.24, 0.29)
 	# Crisp escapement tick step (ticks 2x/sec like a giant clocktower!)
 	var step_n: float = floor(t * 2.0)
 	var frac: float = smoothstep(0.0, 0.26, fposmod(t * 2.0, 1.0))
@@ -307,11 +324,19 @@ func _emit_clockwork_cogs(idx: int, t: float) -> int:
 	for entry: Array in POSITIONS:
 		var hub: Vector3 = entry[0]
 		var dir_s: float = float(entry[1])
+		var side_x: float = signf(hub.x)
 		var ang: float = tick_ang * dir_s
+		# Grounded stone canyon pier + heavy iron axle pylon anchored down to y=0
+		var pier_h: float = hub.y * 0.60
+		idx = _put_part(idx, Vector3(hub.x + side_x * 1.1, pier_h * 0.5, hub.z), Basis.IDENTITY, Vector3(2.8, pier_h, 3.8), stone_pier)
+		var frame_h: float = hub.y * 0.45 + 1.4
+		idx = _put_part(idx, Vector3(hub.x + side_x * 1.0, pier_h + frame_h * 0.5, hub.z - 1.2), Basis.IDENTITY, Vector3(1.2, frame_h, 0.9), iron_frame)
+		idx = _put_part(idx, Vector3(hub.x + side_x * 1.0, pier_h + frame_h * 0.5, hub.z + 1.2), Basis.IDENTITY, Vector3(1.2, frame_h, 0.9), iron_frame)
+		idx = _put_part(idx, Vector3(hub.x + side_x * 0.55, hub.y, hub.z), Basis.IDENTITY, Vector3(2.2, 0.85, 0.85), iron_frame)
 		idx = _put_part(idx, hub, Basis(Vector3.RIGHT, ang), Vector3(0.65, 1.8, 1.8), Color(0.86, 0.66, 0.24))
 		for tooth: int in range(6):
 			var b := Basis(Vector3.RIGHT, ang + float(tooth) * (TAU / 6.0))
-			idx = _put_part(idx, hub + b.y * 2.2, b, Vector3(0.55, 2.8, 0.75), Color(0.76, 0.56, 0.20))
+			idx = _put_part(idx, hub + b.y * 2.0, b, Vector3(0.55, 2.6, 0.75), Color(0.76, 0.56, 0.20))
 	return idx
 
 
@@ -322,6 +347,8 @@ func _emit_brazier_flames(idx: int, t: float) -> int:
 			var p := Vector3(side * 18.8, 3.2, Z_SLOTS[k])
 			var flick: float = 0.82 + 0.34 * sin(t * 11.5 + float(k) * 2.3 + side)
 			var rot := Basis(Vector3.UP, t * 2.6 + float(k))
+			# Grounded fortress stone pedestal column from y=0 up to brazier bowl
+			idx = _put_part(idx, Vector3(p.x, 1.4, p.z), Basis.IDENTITY, Vector3(1.3, 2.8, 1.3), Color(0.28, 0.22, 0.24))
 			idx = _put_part(idx, p, Basis.IDENTITY, Vector3(1.1, 0.9, 1.1), Color(0.20, 0.16, 0.18))
 			idx = _put_part(idx, p + Vector3(0.0, 0.85 * flick, 0.0), rot, Vector3(0.75, 1.35 * flick, 0.75), Color(1.0, 0.52, 0.12))
 	return idx

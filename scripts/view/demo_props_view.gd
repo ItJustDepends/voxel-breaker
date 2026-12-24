@@ -13,6 +13,7 @@ const RubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const MAX_ROCKETS: int = 4
 const MAX_CRANES: int = 4
 const MAX_SURGES: int = 48
+const MAX_ROTORS: int = 4
 
 var _built: bool = false
 var _time: float = 0.0
@@ -27,6 +28,15 @@ var _crane_bobs: Array[Node3D] = []
 var _surge_mm: MultiMesh
 var _surge_inst: MultiMeshInstance3D
 
+var _rotor_roots: Array[Node3D] = []
+var _rotor_housings: Array[Node3D] = []
+var _rotor_hubs: Array[Node3D] = []
+var _rotor_rings: Array[MeshInstance3D] = []
+var _rotor_blades: Array[Array] = []
+var _rotor_steel_mat: StandardMaterial3D
+var _rotor_brass_mat: StandardMaterial3D
+var _rotor_spark_accum: float = 0.0
+
 
 func _ready() -> void:
 	_ensure_built()
@@ -38,8 +48,26 @@ func clear() -> void:
 		r.visible = false
 	for c: Node3D in _crane_roots:
 		c.visible = false
+	for rt: Node3D in _rotor_roots:
+		rt.visible = false
 	if _surge_mm != null:
 		_surge_mm.visible_instance_count = 0
+
+
+func get_active_rotor_count() -> int:
+	var n: int = 0
+	for rt: Node3D in _rotor_roots:
+		if rt.visible:
+			n += 1
+	return n
+
+
+func get_detached_rotor_count() -> int:
+	var n: int = 0
+	for i: int in range(_rotor_roots.size()):
+		if _rotor_roots[i].visible and not _rotor_housings[i].visible:
+			n += 1
+	return n
 
 
 func get_active_rocket_count() -> int:
@@ -62,18 +90,21 @@ func get_active_surge_count() -> int:
 	return _surge_mm.visible_instance_count if _surge_mm != null else 0
 
 
-func sync_from_snapshot(snap: Dictionary, dt: float) -> void:
+func sync_from_snapshot(snap: Dictionary, dt: float, vfx: DebrisVfx = null) -> void:
 	_ensure_built()
-	_time += clampf(dt, 0.0, 0.1)
+	var step_dt: float = clampf(dt, 0.0, 0.1)
+	_time += step_dt
 	if snap.is_empty():
 		clear()
 		return
 	var rockets_v: Variant = snap.get("rockets", [])
 	var cranes_v: Variant = snap.get("cranes", [])
 	var surges_v: Variant = snap.get("surges", [])
+	var rotors_v: Variant = snap.get("rotors", [])
 	_sync_rockets(rockets_v as Array if rockets_v is Array else [])
 	_sync_cranes(cranes_v as Array if cranes_v is Array else [])
 	_sync_surges(surges_v as Array if surges_v is Array else [])
+	_sync_rotors(rotors_v as Array if rotors_v is Array else [], step_dt, vfx)
 
 
 func handle_m11_event(
@@ -122,10 +153,35 @@ func handle_m11_event(
 			var rad: float = float(ev.get("radius", 4.0))
 			vfx.spawn_shockwave_ripple(pos, clampf(rad * 1.6, 4.5, 10.5))
 			vfx.spawn_collapse_dust_vents(pos, 6.5, mass)
-			_forward_rubble(rubble, ev, pos, 13.5)
+			_forward_rubble(rubble, ev, pos, 9.2)
 			aud.play_collapse_crush(mass, pos)
 			cam.add_trauma(0.36)
 			cam.add_fov_punch(1.35)
+		"rotor_detach":
+			var rdir: Vector3 = ev.get("dir", Vector3.RIGHT)
+			var is_brass: bool = bool(ev.get("is_brass", false))
+			vfx.spawn_rotor_sparks(pos, rdir, 22, is_brass)
+			vfx.spawn_wall_bounce(pos, rdir)
+			aud.play_rotor_detach(pos)
+			cam.add_trauma(0.24)
+		"rotor_slice":
+			var amat: int = int(ev.get("audio_mat", VoxelTypes.AudioMaterial.STONE))
+			var dcnt: int = int(ev.get("destroyed_count", 8))
+			vfx.spawn_rotor_sparks(pos, Vector3.UP, 14, bool(ev.get("is_brass", false)))
+			vfx.spawn_material_debris(pos, Color(0.68, 0.64, 0.58), amat, 1.15)
+			vfx.spawn_collapse_dust(pos, maxi(6, dcnt), 2.4)
+			_forward_rubble(rubble, ev, pos, 8.2)
+			cam.add_trauma(0.14)
+		"rotor_crash":
+			var rad: float = float(ev.get("radius", 3.2))
+			var amat: int = int(ev.get("audio_mat", VoxelTypes.AudioMaterial.STONE))
+			vfx.spawn_explosion(pos, rad, VoxelTypes.Element.FIRE)
+			vfx.spawn_rotor_sparks(pos, Vector3.UP, 28, bool(ev.get("is_brass", false)))
+			vfx.spawn_material_debris(pos, Color(0.62, 0.58, 0.52), amat, 1.35)
+			_forward_rubble(rubble, ev, pos, 9.4)
+			aud.play_rotor_crash(pos)
+			cam.add_trauma(0.36)
+			cam.add_fov_punch(1.40)
 		_:
 			return false
 	return true
@@ -210,6 +266,54 @@ func _sync_surges(surges: Array) -> void:
 	_surge_mm.visible_instance_count = write_n
 
 
+func _sync_rotors(rotors: Array, dt: float, vfx: DebrisVfx) -> void:
+	_rotor_spark_accum += dt
+	var emit_sparks: bool = _rotor_spark_accum >= 0.045
+	if emit_sparks:
+		_rotor_spark_accum = 0.0
+	for i: int in range(MAX_ROTORS):
+		var root: Node3D = _rotor_roots[i]
+		if i >= rotors.size() or not (rotors[i] is Dictionary):
+			root.visible = false
+			continue
+		var d: Dictionary = rotors[i] as Dictionary
+		if not bool(d.get("active", false)):
+			root.visible = false
+			continue
+		root.visible = true
+		var pos: Vector3 = d.get("pos", Vector3.ZERO)
+		var vel: Vector3 = d.get("vel", Vector3.ZERO)
+		var dir: Vector3 = d.get("dir", Vector3.BACK)
+		var detached: bool = bool(d.get("detached", false))
+		var is_brass: bool = bool(d.get("is_brass", false))
+		var spin_ang: float = float(d.get("spin_angle", _time * 8.0))
+		var rad: float = clampf(float(d.get("radius", 1.15)), 0.65, 2.2)
+
+		root.position = pos
+		var orient_v: Vector3 = vel if (detached and vel.length_squared() > 0.04) else dir
+		if orient_v.length_squared() > 0.01:
+			var n_dir: Vector3 = orient_v.normalized()
+			var up_ref: Vector3 = Vector3.UP if absf(n_dir.y) < 0.94 else Vector3.RIGHT
+			root.basis = Basis.looking_at(n_dir, up_ref)
+		root.scale = Vector3.ONE * (rad / 1.15)
+
+		_rotor_housings[i].visible = not detached
+		_rotor_rings[i].visible = detached
+		var hub: Node3D = _rotor_hubs[i]
+		if detached:
+			# Detached buzzsaw spins flat horizontally like a lethal sawblade
+			hub.rotation = Vector3(PI * 0.5, 0.0, spin_ang * 2.2)
+			if emit_sparks and vfx != null:
+				vfx.spawn_rotor_sparks(pos, -orient_v, 5, is_brass)
+		else:
+			hub.rotation = Vector3(0.0, 0.0, spin_ang)
+
+		var target_mat: StandardMaterial3D = _rotor_brass_mat if is_brass else _rotor_steel_mat
+		for bm: MeshInstance3D in _rotor_blades[i]:
+			if bm.material_override != target_mat:
+				bm.material_override = target_mat
+
+
 func _ensure_built() -> void:
 	if _built:
 		return
@@ -217,6 +321,7 @@ func _ensure_built() -> void:
 	_build_rocket_pool()
 	_build_crane_pool()
 	_build_surge_pool()
+	_build_rotor_pool()
 
 
 func _build_rocket_pool() -> void:
@@ -331,6 +436,75 @@ func _build_surge_pool() -> void:
 	_surge_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_surge_inst.custom_aabb = AABB(Vector3(-28.0, -2.0, -68.0), Vector3(56.0, 38.0, 86.0))
 	add_child(_surge_inst)
+
+
+func _build_rotor_pool() -> void:
+	_rotor_steel_mat = StandardMaterial3D.new()
+	_rotor_steel_mat.albedo_color = Color(0.76, 0.80, 0.86)
+	_rotor_steel_mat.metallic = 0.85
+	_rotor_steel_mat.roughness = 0.28
+
+	_rotor_brass_mat = StandardMaterial3D.new()
+	_rotor_brass_mat.albedo_color = Color(0.94, 0.72, 0.24)
+	_rotor_brass_mat.metallic = 0.82
+	_rotor_brass_mat.roughness = 0.26
+
+	var house_mat := StandardMaterial3D.new()
+	house_mat.albedo_color = Color(0.20, 0.23, 0.28)
+	house_mat.metallic = 0.65
+	house_mat.roughness = 0.48
+
+	var hub_mat := StandardMaterial3D.new()
+	hub_mat.albedo_color = Color(0.30, 0.34, 0.40)
+	hub_mat.metallic = 0.78
+	hub_mat.roughness = 0.34
+
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	ring_mat.albedo_color = Color(1.0, 0.74, 0.22, 0.68)
+
+	var flange_h := BoxMesh.new(); flange_h.size = Vector3(2.45, 0.28, 0.56)
+	var flange_v := BoxMesh.new(); flange_v.size = Vector3(0.28, 2.15, 0.56)
+	var hub_cyl := CylinderMesh.new(); hub_cyl.top_radius = 0.32; hub_cyl.bottom_radius = 0.34; hub_cyl.height = 0.44; hub_cyl.radial_segments = 8
+	var blade_box := BoxMesh.new(); blade_box.size = Vector3(0.96, 0.30, 0.08)
+	var blur_ring := TorusMesh.new(); blur_ring.inner_radius = 0.92; blur_ring.outer_radius = 1.24; blur_ring.rings = 10; blur_ring.ring_segments = 4
+
+	for i: int in range(MAX_ROTORS):
+		var root := Node3D.new()
+		root.name = "SpinningRotor_%d" % i
+		root.visible = false
+		add_child(root)
+		_rotor_roots.append(root)
+
+		var housing := Node3D.new()
+		housing.name = "RotorHousing"
+		root.add_child(housing)
+		_add_mi(housing, flange_h, house_mat, "TopFlange").position = Vector3(0.0, 1.12, 0.0)
+		_add_mi(housing, flange_h, house_mat, "BotFlange").position = Vector3(0.0, -1.12, 0.0)
+		_add_mi(housing, flange_v, house_mat, "LeftFlange").position = Vector3(-1.12, 0.0, 0.0)
+		_add_mi(housing, flange_v, house_mat, "RightFlange").position = Vector3(1.12, 0.0, 0.0)
+		_rotor_housings.append(housing)
+
+		var hub := Node3D.new()
+		hub.name = "RotorHub"
+		root.add_child(hub)
+		var core_m: MeshInstance3D = _add_mi(hub, hub_cyl, hub_mat, "HubCore")
+		core_m.rotation.x = PI * 0.5
+		var blades: Array = []
+		for b_i: int in range(4):
+			var ang: float = float(b_i) * (PI * 0.5)
+			var bm: MeshInstance3D = _add_mi(hub, blade_box, _rotor_steel_mat, "Blade_%d" % b_i)
+			bm.position = Vector3(cos(ang) * 0.62, sin(ang) * 0.62, 0.0)
+			bm.rotation = Vector3(0.24, 0.0, ang)
+			blades.append(bm)
+		_rotor_hubs.append(hub)
+		_rotor_blades.append(blades)
+
+		var ring_m: MeshInstance3D = _add_mi(root, blur_ring, ring_mat, "BuzzsawBlurRing")
+		ring_m.visible = false
+		_rotor_rings.append(ring_m)
 
 
 static func _add_mi(parent: Node3D, mesh: Mesh, mat: Material, node_name: String) -> MeshInstance3D:

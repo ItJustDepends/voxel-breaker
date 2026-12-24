@@ -268,7 +268,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 	if sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
 	_trophy_shelf.tick(dt); _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
 	if sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
-	if sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt)
+	if sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt, _debris_vfx)
 	_biome_atmo.tick(dt); _debris_vfx.tick(dt); _audio.flush_frame_destruction(); _audio.tick(dt)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
 	_ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
@@ -328,15 +328,15 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 	var pos: Vector3 = ev.get("pos", Vector3.ZERO); var vfx := _debris_vfx; var aud := _audio; var cam := _cam_ctrl
 	match ev_type:
 		"brick_hit":
-			var mid: int = int(ev.get("mat_id", 1)); var md: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mid)
-			_chunk_view.add_hit_flash(pos, 1.0); vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE)
-			aud.play_brick_hit(md.kind if md != null else VoxelTypes.BrickKind.STANDARD, pos, VoxelPalettes.get_audio_mat(mid)); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
+			var mid: int = int(ev.get("mat_id", 1)); var md: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mid); var am: int = int(ev.get("audio_mat", VoxelPalettes.get_audio_mat(mid)))
+			_chunk_view.add_hit_flash(pos, 1.0); vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE, am)
+			aud.play_brick_hit(md.kind if md != null else VoxelTypes.BrickKind.STANDARD, pos, am); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
 		"brick_break":
-			var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)); var mid: int = int(ev.get("mat_id", 1))
-			vfx.spawn_brick_break(pos, ev.get("color", Color.WHITE), kind); aud.queue_voxel_break(pos, VoxelPalettes.get_audio_mat(mid), str(ev.get("source", "ball")), int(ev.get("combo", sim.combo)))
+			var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)); var mid: int = int(ev.get("mat_id", 1)); var am: int = int(ev.get("audio_mat", VoxelPalettes.get_audio_mat(mid)))
+			vfx.spawn_brick_break(pos, ev.get("color", Color.WHITE), kind, am); aud.queue_voxel_break(pos, am, str(ev.get("source", "ball")), int(ev.get("combo", sim.combo)))
 			_ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.55)
 			if kind == VoxelTypes.BrickKind.CORE: cam.add_trauma(0.30); cam.add_fov_punch(1.35); cam.apply_lateral_kick(pos, 0.12)
-			_forward_rubble_list(ev, pos, 11.5); _xray_view.mark_dirty()
+			_forward_rubble_list(ev, pos, 8.4); _xray_view.mark_dirty()
 		"explosion":
 			var rad: float = float(ev.get("radius", 2.2))
 			vfx.spawn_explosion(pos, rad, int(ev.get("element", 0))); _forward_rubble_list(ev, pos, 14.5 + rad * 1.4)
@@ -497,8 +497,8 @@ func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 			var sp: float = float(d.get("spread_x", 3.2))
 			_debris_vfx.spawn_collapse_dust(pos, cnt, sp); _debris_vfx.emit_collapse_dust_cloud(pos, sp * 1.35, Color(0.62, 0.58, 0.52), mini(28, maxi(10, cnt / 8)))
 			var rp: Variant = d.get("rubble_positions", d.get("positions", null))
-			if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 11.5)
-			else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(cnt, 48), 11.5, 1.8, false)
+			if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 8.2)
+			else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(cnt, 48), 8.2, 1.8, false)
 			if bool(d.get("crushes_structure", false)) and sim != null: sim.apply_collapse_crush_impact(pos, cnt); _xray_view.mark_dirty()
 			_audio.play_collapse(pos, cnt, VoxelTypes.AudioMaterial.STONE, sp); _audio.play_rubble_settle(pos); _cam_ctrl.add_trauma(0.28)
 		elif ev_t == "collapse_creak": _audio.play_structure_creak(pos)

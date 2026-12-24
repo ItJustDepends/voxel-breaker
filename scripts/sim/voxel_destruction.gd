@@ -333,6 +333,7 @@ func apply_ball_impact(
 		primary["score"] = int(primary.get("score", 0)) + int(crater_res.get("score_add", 0))
 		primary["rubble_positions"] = crater_res.get("rubble_positions", PackedVector3Array())
 		primary["rubble_colors"] = crater_res.get("rubble_colors", PackedColorArray())
+		primary["dominant_audio_mat"] = int(crater_res.get("dominant_audio_mat", primary.get("audio_mat", VoxelTypes.AudioMaterial.STONE)))
 		var merged_unlocks: Array = []
 		var existing_unlocks: Variant = primary.get("group_unlocks", [])
 		if existing_unlocks is Array:
@@ -508,6 +509,7 @@ func carve_crater(
 	var d_count: int = destroyed_indices.size()
 	var score_add: int = 0
 	var core_breaks: Array[Dictionary] = []
+	var rotor_positions: Array[Vector3] = []
 	var group_unlocks: Array[Dictionary] = []
 	var rubble_positions := PackedVector3Array()
 	var rubble_colors := PackedColorArray()
@@ -564,6 +566,8 @@ func carve_crater(
 				"core_cluster_destroyed": true,
 				"remaining_cores": grid.remaining_cores,
 			})
+		elif mat_id == VoxelPalettes.MAT_MACHINERY_ROTOR and rotor_positions.size() < 4:
+			rotor_positions.append(wpos)
 		elif kind == VoxelTypes.BrickKind.SHIELD_GEN and gid > 0:
 			if int(grid._group_shield_gens.get(gid, 0)) <= 0:
 				var unlocked: PackedInt32Array = grid.unlock_group_shields(gid)
@@ -630,6 +634,7 @@ func carve_crater(
 		"dominant_audio_mat": dom_audio,
 		"core_breaks": core_breaks,
 		"rocket_tank_positions": rocket_tank_positions,
+		"rotor_positions": rotor_positions,
 		"group_unlocks": group_unlocks,
 		"rubble_positions": rubble_positions,
 		"rubble_colors": rubble_colors,

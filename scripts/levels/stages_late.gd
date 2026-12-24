@@ -26,21 +26,26 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 		"flank_height": 14,
 	})
 
-	# 3-Arch Reinforced Ice-Armor Bridge Rampart (z = 58..70)
+	# 3-Arch Reinforced Ice-Armor Bridge Rampart (z = 58..70) with slender detachable spans
 	_Kit.build_extruded_arch(grid, 20, 4, 58, 70, 14, 12, 4, 5, P.MAT_ICE_ARMOR, P.MAT_STONE_MASONRY, seed_val + 10)
 	_Kit.build_extruded_arch(grid, 47, 4, 58, 70, 14, 12, 4, 5, P.MAT_ICE_ARMOR, P.MAT_STONE_MASONRY, seed_val + 11)
 	_Kit.build_extruded_arch(grid, 74, 4, 58, 70, 14, 12, 4, 5, P.MAT_ICE_ARMOR, P.MAT_STONE_MASONRY, seed_val + 12)
 	_Kit.build_crenellated_wall(grid, 8, 87, 22, 23, 68, 70, P.MAT_ICE_ARMOR, P.MAT_REINFORCED, P.MAT_SNOWPACK, 3, 2, seed_val + 13)
-	# Superheated Magma Slag Heat-Vents embedded in the glacial bridge!
-	_Kit.place_magma_bunker(grid, 30, 4, 66, 39, 14, 71, 0)
-	_Kit.place_magma_bunker(grid, 56, 4, 66, 65, 14, 71, 0)
+	# Carve arched pier relief passages so breaching a pier cleanly detaches elevated bridge spans
+	grid.fill_box(31, 4, 58, 35, 11, 66, 0)
+	grid.fill_box(58, 4, 58, 62, 11, 66, 0)
+	# Superheated Magma Slag Heat-Vents kept low so bridge spans stay cantilevered above
+	_Kit.place_magma_bunker(grid, 30, 4, 67, 38, 10, 71, 0)
+	_Kit.place_magma_bunker(grid, 57, 4, 67, 65, 10, 71, 0)
 
 	# 4 Regenerating Crystal Obelisk Towers (Front & Rear Flanks)
 	for ox: int in [8, 74]:
-		# Front Regen Obelisk (z = 38..52)
+		# Front Regen Obelisk (z = 38..52) on 4 open ground-floor load-bearing corner piers
 		_Kit.fill_noisy_box(grid, ox, 4, 38, ox + 13, 28, 52, P.MAT_ICE_ARMOR, P.MAT_STONE_MASONRY, 26, seed_val + ox)
 		grid.fill_box(ox + 3, 5, 41, ox + 10, 25, 49, 0)
-		grid.fill_box(ox + 2, 8, 51, ox + 11, 25, 52, P.MAT_REGEN_CRYSTAL)
+		grid.fill_box(ox + 3, 4, 38, ox + 10, 11, 52, 0) # Front/back colonnade archway
+		grid.fill_box(ox, 4, 41, ox + 13, 11, 49, 0)     # Side colonnade archway
+		grid.fill_box(ox + 2, 12, 51, ox + 11, 25, 52, P.MAT_REGEN_CRYSTAL)
 		# Snow-capped ice needles outside the active crystal panel.
 		for x: int in [ox, ox + 13]:
 			grid.fill_box(x, 5, 53, x, 35, 53, P.MAT_ICE_ARMOR)
@@ -96,6 +101,9 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 	_Kit.place_core_cluster(grid, 56, 10, 22, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)     # Keep Lower Right
 	_Kit.place_core_cluster(grid, 40, 26, 22, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Frostspire Sanctum Left
 	_Kit.place_core_cluster(grid, 54, 26, 22, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Frostspire Sanctum Right
+
+	# M15 Load-Bearing Glacial Bridge Piers, Obelisk Corner Pillars & Spinning Exhaust Rotors
+	_mark_frostspire_load_bearing_and_rotors(grid)
 
 	# Called Shot contract target: protruding front Glacial Bridge Keystone
 	grid.set_called_shot_target(Vector3i(47, 17, 71), "Glacial Bridge Keystone")
@@ -209,6 +217,14 @@ static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) ->
 	_Kit.place_core_cluster(grid, 42, 12, 23, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)         # Keep Boss Heart Lower
 	_Kit.place_core_cluster(grid, 52, 28, 23, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)         # Keep Boss Heart Crown
 
+	# M15 Load-Bearing Skybridge Piers & Brass Clockwork Saw-Rotors
+	grid.mark_load_bearing_box(6, 4, 56, 10, 14, 68)
+	grid.mark_load_bearing_box(22, 4, 56, 26, 14, 68)
+	grid.mark_load_bearing_box(69, 4, 56, 73, 14, 68)
+	grid.mark_load_bearing_box(85, 4, 56, 89, 14, 68)
+	grid.set_voxel(26, 19, 52, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(69, 19, 52, P.MAT_MACHINERY_ROTOR)
+
 	# Called Shot contract target: exposed front Upper Skybridge Keystone
 	grid.set_called_shot_target(Vector3i(47, 32, 67), "Upper Skybridge Keystone")
 
@@ -285,13 +301,15 @@ static func build_t3_colossal_megacomplex(
 	_Kit.place_fuel_barrel(grid, 20, 4, 83, P.MAT_FUEL_BARREL)
 	_Kit.place_fuel_barrel(grid, 46, 4, 83, P.MAT_FUEL_BARREL)
 	_Kit.place_fuel_barrel(grid, 72, 4, 83, P.MAT_FUEL_BARREL)
-	_Kit.place_magma_bunker(grid, 30, 4, 80, 39, 13, 85, 0)
-	_Kit.place_magma_bunker(grid, 56, 4, 80, 65, 13, 85, 0)
+	_Kit.place_magma_bunker(grid, 30, 4, 81, 38, 10, 85, 0)
+	_Kit.place_magma_bunker(grid, 57, 4, 81, 65, 10, 85, 0)
 
 	# 2. Four Soaring Perimeter Watchtowers (Front z = 48..64, Rear z = 14..32, rising to y = 38)
 	for tx: int in [6, 75]:
 		_Kit.fill_noisy_box(grid, tx, 4, 48, tx + 14, 32, 64, wall_mat, trim_mat, 26, seed_val + tx)
 		grid.fill_box(tx + 3, 5, 51, tx + 11, 29, 61, 0)
+		grid.fill_box(tx + 4, 4, 48, tx + 10, 11, 64, 0) # Front/back colonnade archway
+		grid.fill_box(tx, 4, 52, tx + 14, 11, 60, 0)     # Side colonnade archway
 		grid.fill_box(tx + 2, 18, 50, tx + 12, 19, 62, P.MAT_ARMORED_STEEL)
 		_Kit.build_steel_truss(grid, tx, 17, 48, tx + 14, 20, 64, P.MAT_STEEL_REBAR, P.MAT_INDUSTRIAL_PIPE)
 		# Deep-set arched lights with stepped lintels and a projecting sill.
@@ -393,3 +411,33 @@ static func _place_megacomplex_tactical_clusters(grid: VoxelGrid) -> void:
 	grid.fill_box(24, 22, 58, 24, 29, 58, P.MAT_CRANE_CABLE)
 	grid.fill_box(71, 30, 58, 75, 30, 58, P.MAT_STEEL_REBAR)
 	grid.fill_box(71, 22, 58, 71, 29, 58, P.MAT_CRANE_CABLE)
+	# M15 Detachable Viaduct Relief Passages, Load-Bearing Columns & Spinning Exhaust Rotors
+	grid.fill_box(31, 4, 72, 35, 11, 80, 0)
+	grid.fill_box(59, 4, 72, 63, 11, 80, 0)
+	grid.mark_load_bearing_box(9, 4, 72, 14, 15, 84)
+	grid.mark_load_bearing_box(29, 4, 72, 37, 15, 84)
+	grid.mark_load_bearing_box(57, 4, 72, 65, 15, 84)
+	grid.mark_load_bearing_box(80, 4, 72, 85, 15, 84)
+	for tx: int in [6, 75]:
+		grid.mark_load_bearing_box(tx, 4, 48, tx + 3, 12, 51)
+		grid.mark_load_bearing_box(tx + 11, 4, 48, tx + 14, 12, 51)
+		grid.mark_load_bearing_box(tx, 4, 61, tx + 3, 12, 64)
+		grid.mark_load_bearing_box(tx + 11, 4, 61, tx + 14, 12, 64)
+	grid.set_voxel(20, 16, 62, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(75, 16, 62, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(35, 18, 83, P.MAT_MACHINERY_ROTOR)
+
+
+static func _mark_frostspire_load_bearing_and_rotors(grid: VoxelGrid) -> void:
+	var P := VoxelPalettes
+	grid.mark_load_bearing_box(8, 4, 58, 13, 15, 70)
+	grid.mark_load_bearing_box(29, 4, 58, 37, 15, 70)
+	grid.mark_load_bearing_box(57, 4, 58, 65, 15, 70)
+	grid.mark_load_bearing_box(81, 4, 58, 86, 15, 70)
+	for ox: int in [8, 74]:
+		grid.mark_load_bearing_box(ox, 4, 38, ox + 2, 12, 40)
+		grid.mark_load_bearing_box(ox + 11, 4, 38, ox + 13, 12, 40)
+		grid.mark_load_bearing_box(ox, 4, 50, ox + 2, 12, 52)
+		grid.mark_load_bearing_box(ox + 11, 4, 50, ox + 13, 12, 52)
+	grid.set_voxel(21, 14, 49, P.MAT_MACHINERY_ROTOR)
+	grid.set_voxel(74, 14, 49, P.MAT_MACHINERY_ROTOR)

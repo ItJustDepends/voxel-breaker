@@ -357,16 +357,21 @@ func set_voxel_ex(
 		_mark_dirty_with_neighbors_xyz(x, y, z, i)
 
 
-func fill_box(
-	x0: int,
-	y0: int,
-	z0: int,
-	x1: int,
-	y1: int,
-	z1: int,
-	mat_id: int
-) -> void:
+func fill_box(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, mat_id: int) -> void:
 	fill_box_grouped(x0, y0, z0, x1, y1, z1, mat_id, 0, false)
+
+
+func mark_load_bearing_box(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int) -> void:
+	var lx0: int = clampi(mini(x0, x1), 0, width - 1); var lx1: int = clampi(maxi(x0, x1), 0, width - 1)
+	var ly0: int = clampi(mini(y0, y1), 0, height - 1); var ly1: int = clampi(maxi(y0, y1), 0, height - 1)
+	var lz0: int = clampi(mini(z0, z1), 0, depth - 1); var lz1: int = clampi(maxi(z0, z1), 0, depth - 1)
+	for z: int in range(lz0, lz1 + 1):
+		var zo: int = z * _slice_stride
+		for y: int in range(ly0, ly1 + 1):
+			var ro: int = zo + y * width
+			for x: int in range(lx0, lx1 + 1):
+				if materials[ro + x] != 0 and (flags[ro + x] & (FLAG_TERRAIN | FLAG_ANCHOR)) == 0:
+					flags[ro + x] |= VoxelTypes.FLAG_LOAD_BEARING
 
 
 func fill_box_grouped(
@@ -683,71 +688,21 @@ func unlock_vault_group(gid: int) -> PackedInt32Array:
 	return opened
 
 
-# --- Destruction Pipeline Delegations (implemented in VoxelDestruction) ---
-
-func has_pending_explosions() -> bool:
-	return _destruction.has_pending_explosions()
-
-
-func has_queued_craters() -> bool:
-	return _destruction.has_queued_craters()
-
-
-func damage_cell(cell: Vector3i, dmg: int, force_break: bool = false) -> Dictionary:
-	return _destruction.damage_cell(self, cell, dmg, force_break, EXPLOSION_INITIAL_DELAY, VoxelTypes.Element.NONE)
-
-
-func apply_ball_impact(cell: Vector3i, world_pos: Vector3, dmg: int, force_break: bool = false, element: int = VoxelTypes.Element.NONE, overcharged: bool = false, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_override: float = -1.0, crater_power_override: float = -1.0, crater_radius_bonus: float = 0.0) -> Dictionary:
-	return _destruction.apply_ball_impact(self, cell, world_pos, dmg, force_break, element, overcharged, hit_normal, ball_vel, crater_radius_override, crater_power_override, crater_radius_bonus)
-
-
-func queue_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0) -> void:
-	_destruction.queue_crater(self, center_world, radius_voxels, power, element, seed)
-
-
-func flush_craters(max_per_frame: int = MAX_CRATERS_PER_FRAME) -> Array[Dictionary]:
-	return _destruction.flush_craters(self, max_per_frame)
-
-
-func carve_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_bonus: float = 0.0) -> Dictionary:
-	return _destruction.carve_crater(self, center_world, radius_voxels, power, element, seed, hit_normal, ball_vel, crater_radius_bonus)
-
-
-func tick_explosions(dt: float) -> Array[Dictionary]:
-	return _destruction.tick_explosions(self, dt)
-
-
-func step_structural_collapse(dt: float) -> Array[Dictionary]:
-	return _destruction.step_structural_collapse(self, dt)
-
-
-func crumble_all_remaining() -> Array[Dictionary]:
-	return _destruction.crumble_all_remaining(self)
-
-
-# --- Poison Corrosion Delegations (implemented in VoxelDestruction) ---
-
-func apply_poison_splash(
-	cx: int,
-	cy: int,
-	cz: int,
-	radius: float,
-	dps: float,
-	duration: float
-) -> int:
-	return _destruction.apply_poison_splash(self, cx, cy, cz, radius, dps, duration)
-
-
-func step_poison_corrosion(dt: float) -> Array[Dictionary]:
-	return _destruction.step_poison_corrosion(self, dt)
-
-
-func is_cell_poisoned(cx: int, cy: int, cz: int) -> bool:
-	return _destruction.is_cell_poisoned(self, cx, cy, cz)
-
-
-func get_active_poison_count() -> int:
-	return _destruction.get_active_poison_count()
+# --- Destruction Pipeline Delegations (VoxelDestruction) ---
+func has_pending_explosions() -> bool: return _destruction.has_pending_explosions()
+func has_queued_craters() -> bool: return _destruction.has_queued_craters()
+func damage_cell(cell: Vector3i, dmg: int, force_break: bool = false) -> Dictionary: return _destruction.damage_cell(self, cell, dmg, force_break, EXPLOSION_INITIAL_DELAY, VoxelTypes.Element.NONE)
+func apply_ball_impact(cell: Vector3i, world_pos: Vector3, dmg: int, force_break: bool = false, element: int = VoxelTypes.Element.NONE, overcharged: bool = false, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_override: float = -1.0, crater_power_override: float = -1.0, crater_radius_bonus: float = 0.0) -> Dictionary: return _destruction.apply_ball_impact(self, cell, world_pos, dmg, force_break, element, overcharged, hit_normal, ball_vel, crater_radius_override, crater_power_override, crater_radius_bonus)
+func queue_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0) -> void: _destruction.queue_crater(self, center_world, radius_voxels, power, element, seed)
+func flush_craters(max_per_frame: int = MAX_CRATERS_PER_FRAME) -> Array[Dictionary]: return _destruction.flush_craters(self, max_per_frame)
+func carve_crater(center_world: Vector3, radius_voxels: float, power: float, element: int = VoxelTypes.Element.NONE, seed: int = 0, hit_normal: Vector3 = Vector3.ZERO, ball_vel: Vector3 = Vector3.ZERO, crater_radius_bonus: float = 0.0) -> Dictionary: return _destruction.carve_crater(self, center_world, radius_voxels, power, element, seed, hit_normal, ball_vel, crater_radius_bonus)
+func tick_explosions(dt: float) -> Array[Dictionary]: return _destruction.tick_explosions(self, dt)
+func step_structural_collapse(dt: float) -> Array[Dictionary]: return _destruction.step_structural_collapse(self, dt)
+func crumble_all_remaining() -> Array[Dictionary]: return _destruction.crumble_all_remaining(self)
+func apply_poison_splash(cx: int, cy: int, cz: int, radius: float, dps: float, duration: float) -> int: return _destruction.apply_poison_splash(self, cx, cy, cz, radius, dps, duration)
+func step_poison_corrosion(dt: float) -> Array[Dictionary]: return _destruction.step_poison_corrosion(self, dt)
+func is_cell_poisoned(cx: int, cy: int, cz: int) -> bool: return _destruction.is_cell_poisoned(self, cx, cy, cz)
+func get_active_poison_count() -> int: return _destruction.get_active_poison_count()
 
 
 # --- Demolition Contracts: Called Shot Target ---
@@ -902,17 +857,7 @@ func _remove_cell_fast(i: int, x: int, y: int, z: int, mat_id: int, gid: int) ->
 	_mark_dirty_with_neighbors_xyz(x, y, z, i)
 
 
-func _track_added_cell(
-	i: int,
-	x: int,
-	y: int,
-	z: int,
-	_mat_id: int,
-	kind: int,
-	cell_flags: int,
-	gid: int,
-	update_clusters: bool
-) -> void:
+func _track_added_cell(i: int, x: int, y: int, z: int, _mat_id: int, kind: int, cell_flags: int, gid: int, update_clusters: bool) -> void:
 	solid_count += 1
 	if _is_kind_destructible(kind):
 		remaining_destructible += 1
@@ -960,12 +905,7 @@ func _untrack_removed_cell(i: int, old_id: int, old_gid: int, update_clusters: b
 
 
 static func _is_kind_destructible(kind: int) -> bool:
-	return (
-		kind != VoxelTypes.BrickKind.EMPTY
-		and kind != VoxelTypes.BrickKind.INDESTRUCTIBLE
-		and kind != VoxelTypes.BrickKind.BUMPER
-		and kind != VoxelTypes.BrickKind.VAULT_GATE
-	)
+	return kind != VoxelTypes.BrickKind.EMPTY and kind != VoxelTypes.BrickKind.INDESTRUCTIBLE and kind != VoxelTypes.BrickKind.BUMPER and kind != VoxelTypes.BrickKind.VAULT_GATE
 
 
 func _register_single_core_cell(i: int, x: int, y: int, z: int) -> void:

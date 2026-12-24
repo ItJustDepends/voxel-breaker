@@ -343,7 +343,7 @@ static func _resolve_resonance_shatter(
 static func forward_tactical_events(phys_events: Array[Dictionary], out_events: Array[Dictionary]) -> void:
 	for ev: Dictionary in phys_events:
 		var t: String = str(ev.get("type", ""))
-		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit":
+		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit" or t == "rotor_hit":
 			out_events.append(ev)
 
 
@@ -461,6 +461,16 @@ static func append_crater_and_unlock_events(
 						"mat_id": VoxelPalettes.MAT_ROCKET_TANK,
 						"ball_id": ball.id,
 					})
+		var rot_var: Variant = crater_dict.get("rotor_positions", [])
+		if rot_var is Array:
+			for rop_v: Variant in (rot_var as Array):
+				if rop_v is Vector3:
+					events.append({
+						"type": "rotor_hit",
+						"pos": rop_v,
+						"mat_id": VoxelPalettes.MAT_MACHINERY_ROTOR,
+						"ball_id": ball.id,
+					})
 
 
 static func apply_voxel_hit_events(
@@ -536,6 +546,7 @@ static func apply_voxel_hit_events(
 			"kind": hit_kind,
 			"score": dmg_res.get("score", 100),
 			"audio_mat": dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE),
+			"dominant_audio_mat": int(dmg_res.get("dominant_audio_mat", dmg_res.get("audio_mat", VoxelTypes.AudioMaterial.STONE))),
 			"source": "ball",
 			"hit_source": ball.last_hit_source,
 			"direct": true,

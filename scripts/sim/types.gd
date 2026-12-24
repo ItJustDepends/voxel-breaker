@@ -196,6 +196,7 @@ const FLAG_DIRTY: int = 1
 const FLAG_TERRAIN: int = 2
 const FLAG_ANCHOR: int = 4
 const FLAG_SHIELDED: int = 8
+const FLAG_LOAD_BEARING: int = 16
 
 
 class PlotTierSpec extends RefCounted:
