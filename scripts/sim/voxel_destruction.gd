@@ -93,20 +93,24 @@ func mark_collapse_pending() -> void:
 
 func queue_support_neighbors(grid: VoxelGrid, x: int, y: int, z: int, i: int) -> void:
 	var mats: PackedByteArray = grid.materials
+	var flgs: PackedByteArray = grid.flags
 	var w: int = grid.width
+	var h: int = grid.height
+	var d: int = grid.depth
 	var slice: int = grid._slice_stride
-	if x > 0 and mats[i - 1] != 0:
-		_support_seeds.append(i - 1)
-	if x + 1 < w and mats[i + 1] != 0:
-		_support_seeds.append(i + 1)
-	if y > 0 and mats[i - w] != 0:
-		_support_seeds.append(i - w)
-	if y + 1 < grid.height and mats[i + w] != 0:
-		_support_seeds.append(i + w)
-	if z > 0 and mats[i - slice] != 0:
-		_support_seeds.append(i - slice)
-	if z + 1 < grid.depth and mats[i + slice] != 0:
-		_support_seeds.append(i + slice)
+	var mask: int = VoxelTypes.FLAG_ANCHOR | VoxelTypes.FLAG_TERRAIN
+	if x > 0 and mats[i - 1] != 0: _support_seeds.append(i - 1)
+	if x + 1 < w and mats[i + 1] != 0: _support_seeds.append(i + 1)
+	if y > 0 and mats[i - w] != 0: _support_seeds.append(i - w)
+	if y + 1 < h and mats[i + w] != 0: _support_seeds.append(i + w)
+	if z > 0 and mats[i - slice] != 0: _support_seeds.append(i - slice)
+	if z + 1 < d and mats[i + slice] != 0: _support_seeds.append(i + slice)
+	# 2-voxel upward & lateral structural rim reach for roofs and adjacent pillars
+	if y + 2 < h and mats[i + w * 2] != 0 and (flgs[i + w * 2] & mask) == 0: _support_seeds.append(i + w * 2)
+	if x > 1 and mats[i - 2] != 0 and (flgs[i - 2] & mask) == 0: _support_seeds.append(i - 2)
+	if x + 2 < w and mats[i + 2] != 0 and (flgs[i + 2] & mask) == 0: _support_seeds.append(i + 2)
+	if z > 1 and mats[i - slice * 2] != 0 and (flgs[i - slice * 2] & mask) == 0: _support_seeds.append(i - slice * 2)
+	if z + 2 < d and mats[i + slice * 2] != 0 and (flgs[i + slice * 2] & mask) == 0: _support_seeds.append(i + slice * 2)
 
 
 func damage_cell(
@@ -197,6 +201,7 @@ func damage_cell(
 		}
 
 	# Cell breaks!
+	var cores_before: int = grid.remaining_cores
 	var gid: int = grid.group_id[i]
 	var cluster_id: int = int(grid._cell_to_cluster.get(i, -1))
 	grid._remove_cell_fast(i, cx, cy, cz, mat_id, gid)
@@ -204,9 +209,7 @@ func damage_cell(
 	_collapse_pending = true
 
 	# If this was a CORE cluster, shatter the entire 2x2x2 Core reactor cluster cleanly!
-	var core_cluster_shattered: bool = false
 	if kind == VoxelTypes.BrickKind.CORE:
-		core_cluster_shattered = true
 		if cluster_id >= 0 and grid._cluster_cells.has(cluster_id):
 			var siblings: PackedInt32Array = grid._cluster_cells[cluster_id]
 			for s_idx: int in siblings:
@@ -216,6 +219,7 @@ func damage_cell(
 					var sy: int = srem / grid.width
 					var sx: int = srem - sy * grid.width
 					grid._remove_cell_fast(s_idx, sx, sy, sz, grid.materials[s_idx], grid.group_id[s_idx])
+	var core_cluster_destroyed: bool = (grid.remaining_cores < cores_before)
 
 	var unlocks: Array[Dictionary] = []
 	if kind == VoxelTypes.BrickKind.SHIELD_GEN and gid > 0 and int(grid._group_shield_gens.get(gid, 0)) <= 0:
@@ -239,7 +243,9 @@ func damage_cell(
 		"broken": true,
 		"shielded": false,
 		"indestructible": false,
-		"core_shattered": core_cluster_shattered,
+		"core_shattered": core_cluster_destroyed,
+		"core_cluster_destroyed": core_cluster_destroyed,
+		"remaining_cores": grid.remaining_cores,
 		"cell": cell,
 		"pos": world_pos,
 		"mat_id": mat_id,
@@ -531,7 +537,9 @@ func carve_crater(
 		var kind: int = mat_kinds[mat_id]
 
 		# Update counters & special sets (Rust already zeroed materials/hp/soot).
+		var cores_before: int = grid.remaining_cores
 		grid._finalize_destroyed_cell(cell_i, mat_id, gid)
+		var cluster_destroyed: bool = (grid.remaining_cores < cores_before)
 
 		score_add += mat_scores[mat_id]
 		var am: int = mat_audio[mat_id]
@@ -548,8 +556,14 @@ func carve_crater(
 			rubble_positions.append(wpos)
 			rubble_colors.append(mat_colors[mat_id])
 
-		if kind == VoxelTypes.BrickKind.CORE:
-			core_breaks.append({"pos": wpos, "mat_id": mat_id, "color": mat_colors[mat_id]})
+		if kind == VoxelTypes.BrickKind.CORE and cluster_destroyed:
+			core_breaks.append({
+				"pos": wpos,
+				"mat_id": mat_id,
+				"color": mat_colors[mat_id],
+				"core_cluster_destroyed": true,
+				"remaining_cores": grid.remaining_cores,
+			})
 		elif kind == VoxelTypes.BrickKind.SHIELD_GEN and gid > 0:
 			if int(grid._group_shield_gens.get(gid, 0)) <= 0:
 				var unlocked: PackedInt32Array = grid.unlock_group_shields(gid)
@@ -590,11 +604,10 @@ func carve_crater(
 			_support_seeds.append(s_idx)
 		_collapse_pending = true
 
-	# Expanded perimeter support-seed shell on craters >= 1.8 radius so severing columns/arches
-	# reliably triggers structural collapse BFS for entire unsupported upper towers & wings.
-	if d_count > 0 and eff_r >= 1.8:
-		if eff_r >= 2.6 or support_seeds.size() < 24:
-			_collect_crater_rim_support_seeds(grid, center_grid, eff_r)
+	# Expanded 2-voxel perimeter & upward structural support-seed shell so severing pillars/walls
+	# reliably triggers structural foundation shear & roof cave-in detection.
+	if d_count > 0 and eff_r >= 1.2:
+		_collect_crater_rim_support_seeds(grid, center_grid, eff_r)
 		_collapse_pending = true
 		if eff_r >= BalanceConfigScript.CRATER_RADIUS_CHARGED:
 			_collapse_cooldown = minf(_collapse_cooldown, 0.02)
@@ -756,6 +769,8 @@ func tick_explosions(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 				"audio_mat": VoxelTypes.AudioMaterial.CORE,
 				"source": "explosion",
 				"score_add": 1000,
+				"core_cluster_destroyed": bool(cb.get("core_cluster_destroyed", true)),
+				"remaining_cores": int(cb.get("remaining_cores", grid.remaining_cores)),
 			})
 
 		for gu: Dictionary in crater["group_unlocks"]:
@@ -880,6 +895,7 @@ func step_structural_collapse(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			)
 
 		# Now remove all cells of the detached island from VoxelGrid cleanly.
+		var col_cores_before: int = grid.remaining_cores
 		for k: int in range(cnt):
 			var ci: int = cells[k]
 			var mat_id: int = cell_mats[k]
@@ -903,6 +919,8 @@ func step_structural_collapse(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			"positions": cell_positions,
 			"colors": cell_colors,
 			"core_cells": core_cells,
+			"core_clusters_destroyed": maxi(0, col_cores_before - grid.remaining_cores),
+			"remaining_cores": grid.remaining_cores,
 			"mesh_arrays": mesh_arrays,
 			"is_falling_body": cnt > FALLING_BODY_VOXEL_THRESHOLD,
 		})
@@ -1340,7 +1358,7 @@ static func _resolve_penetration_dir(hit_normal: Vector3, ball_vel: Vector3) -> 
 
 func _collect_crater_rim_support_seeds(grid: VoxelGrid, center_grid: Vector3, eff_r: float) -> void:
 	var inner_sq: float = maxf(0.25, (eff_r - 0.5) * (eff_r - 0.5))
-	var outer_r: float = eff_r + 1.65
+	var outer_r: float = eff_r + 2.25
 	var outer_sq: float = outer_r * outer_r
 	var r_ceil: int = int(ceil(outer_r))
 	var w: int = grid.width
@@ -1350,38 +1368,38 @@ func _collect_crater_rim_support_seeds(grid: VoxelGrid, center_grid: Vector3, ef
 	var min_x: int = maxi(0, int(floor(center_grid.x)) - r_ceil)
 	var max_x: int = mini(w - 1, int(ceil(center_grid.x)) + r_ceil)
 	var min_y: int = maxi(1, int(floor(center_grid.y)) - r_ceil)
-	var max_y: int = mini(h - 1, int(ceil(center_grid.y)) + r_ceil)
+	var max_y: int = mini(h - 1, int(ceil(center_grid.y)) + r_ceil + 2)
 	var min_z: int = maxi(0, int(floor(center_grid.z)) - r_ceil)
 	var max_z: int = mini(d - 1, int(ceil(center_grid.z)) + r_ceil)
 	var mats: PackedByteArray = grid.materials
 	var flgs: PackedByteArray = grid.flags
+	var mask: int = VoxelTypes.FLAG_ANCHOR | VoxelTypes.FLAG_TERRAIN
 	var added: int = 0
-	var max_extra: int = 96
-	var stride: int = 2 if eff_r >= 4.5 else 1
+	var max_extra: int = 160
+	var stride: int = 2 if eff_r >= 5.0 else 1
 	for z: int in range(min_z, max_z + 1, stride):
 		var dz: float = float(z) + 0.5 - center_grid.z
 		var dz_sq: float = dz * dz
 		var z_off: int = z * slice
 		for y: int in range(min_y, max_y + 1, stride):
 			var dy: float = float(y) + 0.5 - center_grid.y
+			var dy_up_reach: bool = (dy > 0.0 and dy <= outer_r + 2.0)
 			var dyz_sq: float = dz_sq + dy * dy
-			if dyz_sq > outer_sq:
+			if not dy_up_reach and dyz_sq > outer_sq:
 				continue
 			var row_off: int = z_off + y * w
 			for x: int in range(min_x, max_x + 1, stride):
 				var dx: float = float(x) + 0.5 - center_grid.x
 				var d_sq: float = dyz_sq + dx * dx
-				if d_sq < inner_sq or d_sq > outer_sq:
+				var in_up_col: bool = dy_up_reach and (dx * dx + dz_sq <= outer_sq)
+				if not in_up_col and (d_sq < inner_sq or d_sq > outer_sq):
 					continue
 				var i: int = row_off + x
-				if mats[i] == 0:
+				if mats[i] == 0 or (flgs[i] & mask) != 0:
 					continue
-				var f: int = flgs[i]
-				if (f & (VoxelTypes.FLAG_ANCHOR | VoxelTypes.FLAG_TERRAIN)) != 0:
-					continue
-				# Only seed voxels adjacent to empty space (actual crater rim / underside)
 				if (
 					(y > 0 and mats[i - w] == 0)
+					or (y > 1 and mats[i - w * 2] == 0)
 					or (x > 0 and mats[i - 1] == 0)
 					or (x + 1 < w and mats[i + 1] == 0)
 					or (z > 0 and mats[i - slice] == 0)

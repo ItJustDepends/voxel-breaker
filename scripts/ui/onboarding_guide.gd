@@ -30,6 +30,13 @@ var _all_done_timer: float = -1.0
 var _dismissed: bool = false
 var _last_sig: int = -1
 var _input_device: int = InputGlyphsScript.Device.KBM
+var _swing_count: int = 0
+var _active_play_sec: float = 0.0
+var _last_swing_phase: int = -1
+var _tracking_live: bool = false
+
+const AUTO_FADE_SWINGS: int = 3
+const AUTO_FADE_PLAY_SEC: float = 20.0
 
 
 func _ready() -> void:
@@ -39,6 +46,10 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _tracking_live and not _dismissed and _all_done_timer < 0.0:
+		_active_play_sec += delta
+		if _active_play_sec >= AUTO_FADE_PLAY_SEC:
+			_all_done_timer = 1.0
 	if _all_done_timer > 0.0 and _panel != null:
 		_all_done_timer = maxf(0.0, _all_done_timer - delta)
 		_panel.modulate.a = 1.0 if _all_done_timer > 0.6 else clampf(_all_done_timer / 0.6, 0.0, 1.0)
@@ -74,24 +85,40 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 		return
 	var econ: EconomyStateScript = sim.economy
 	if _dismissed or econ.total_ascensions > 0 or econ.highest_stage_cleared > 0:
+		_tracking_live = false
 		if _wrap.visible:
 			_wrap.visible = false
 		return
 
-	# Track 4 starter milestones
+	if _last_sig == -1:
+		_swing_count = 0
+		_active_play_sec = 0.0
+		_last_swing_phase = sim.swing_phase
+
+	# Track 4 starter milestones + swing count auto-fade
 	if sim.phase == VoxelTypes.GamePhase.PLAYING:
 		_done_flags[0] = true
 	if sim.sweet_spot_streak > 0:
 		_done_flags[1] = true
+	var counted_swing: bool = false
+	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _last_swing_phase != VoxelTypes.SwingPhase.ACTIVE:
+		_swing_count += 1
+		counted_swing = true
+	_last_swing_phase = sim.swing_phase
 	for ev: Dictionary in events:
-		if str(ev.get("type", "")) == "bat_hit" and int(ev.get("grade", 0)) == VoxelTypes.HitGrade.SWEET_SPOT:
-			_done_flags[1] = true
+		if str(ev.get("type", "")) == "bat_hit":
+			if not counted_swing:
+				_swing_count += 1
+				counted_swing = true
+			if int(ev.get("grade", 0)) == VoxelTypes.HitGrade.SWEET_SPOT:
+				_done_flags[1] = true
 	if not econ.levels.is_empty():
 		_done_flags[2] = true
 	if econ.get_total_crew_count() > 0:
 		_done_flags[3] = true
 
 	var should_show: bool = is_live and not suppressed and not _dismissed
+	_tracking_live = should_show and sim.phase == VoxelTypes.GamePhase.PLAYING
 	if _wrap.visible != should_show:
 		_wrap.visible = should_show
 	var target_top: float = 304.0 if contract_visible else 114.0
@@ -113,6 +140,8 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 			_step_lbls[i].add_theme_color_override("font_color", COL_GREEN if done else COL_MUTED)
 		if mask == 15 and _all_done_timer < 0.0:
 			_all_done_timer = 2.5
+	if _swing_count >= AUTO_FADE_SWINGS and _all_done_timer < 0.0:
+		_all_done_timer = 1.2
 
 
 func _build_ui() -> void:

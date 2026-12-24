@@ -57,8 +57,10 @@ const CONTRACT_META: Dictionary = {
 
 var _card_wrap: MarginContainer
 var _card_panel: PanelContainer
+var _hdr_row: HBoxContainer
 var _hdr_badge: Label
 var _hdr_reward: Label
+var _compact_pill_lbl: Label
 
 # Offer section (up to 2 pre-allocated offer rows)
 var _offer_box: VBoxContainer
@@ -103,6 +105,8 @@ var _last_status: String = "none"
 var _unavail_timer: float = 0.0
 var _pulse_t: float = 0.0
 var _card_has_offer: bool = false
+var _combat_collapsed: bool = false
+var _user_expanded_offer: bool = false
 
 
 func _ready() -> void:
@@ -141,6 +145,10 @@ func has_active_offer() -> bool:
 	return _card_has_offer and not _offer_ids.is_empty()
 
 
+func is_combat_collapsed() -> bool:
+	return _combat_collapsed
+
+
 func get_selected_offer_id() -> String:
 	if _offer_ids.is_empty():
 		return ""
@@ -148,6 +156,11 @@ func get_selected_offer_id() -> String:
 
 
 func cycle_offer_selection(dir: int = 1) -> void:
+	if _combat_collapsed and _card_has_offer:
+		_user_expanded_offer = true
+		_last_sig = ""
+		_apply_offer_collapse_mode(false)
+		return
 	if _offer_ids.size() <= 1:
 		return
 	_selected_idx = posmod(_selected_idx + dir, _offer_ids.size())
@@ -167,7 +180,7 @@ func show_payout_banner(contract_title: String, bonus_scrap: float) -> void:
 	_payout_active = true
 
 
-func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool = false) -> void:
+func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool = false, in_active_combat: bool = false) -> void:
 	_ensure_built()
 	if _card_wrap == null:
 		return
@@ -176,11 +189,16 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 			_last_status = "none"
 			_last_sig = ""
 			_card_has_offer = false
+			_combat_collapsed = false
+			_user_expanded_offer = false
 			_offer_ids.clear()
 			_card_wrap.visible = false
 		return
 
 	var status: String = str(snap.get("status", "none"))
+	if status != "offered" or not in_active_combat:
+		_user_expanded_offer = false
+	var want_collapse: bool = (status == "offered" and in_active_combat and not _user_expanded_offer)
 	var cid: String = str(snap.get("active_contract_id", snap.get("contract_id", "")))
 	var progress: int = int(snap.get("progress", 0))
 	var target: int = maxi(1, int(snap.get("goal", snap.get("target", 1))))
@@ -199,7 +217,7 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 		for i: int in range(mini(2, offers.size())):
 			var item: Variant = offers[i]
 			offer_sig += (str((item as Dictionary).get("id", "")) if item is Dictionary else str(item)) + ","
-	var sig: String = "%s|%s|%d/%d|%s|%s|%s" % [status, cid, progress, target, offer_sig, cs_label, unavail_reason]
+	var sig: String = "%s|%s|%d/%d|%s|%s|%s|%d" % [status, cid, progress, target, offer_sig, cs_label, unavail_reason, 1 if want_collapse else 0]
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -207,7 +225,7 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 
 	match status:
 		"offered":
-			_apply_offered_state(offers, cs_label)
+			_apply_offered_state(offers, cs_label, want_collapse)
 		"accepted":
 			_apply_active_state(cid, progress, target, cs_label, false)
 		"completed_pending_clear":
@@ -216,11 +234,24 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 			_apply_unavailable_state(cid, unavail_reason)
 		_:
 			_card_has_offer = false
+			_apply_offer_collapse_mode(false)
 			_offer_ids.clear()
 			_card_wrap.visible = false
 
 
-func _apply_offered_state(offers: Array, cs_label: String) -> void:
+func _apply_offer_collapse_mode(collapsed: bool) -> void:
+	_combat_collapsed = collapsed
+	if _hdr_row != null:
+		_hdr_row.visible = not collapsed
+	if _compact_pill_lbl != null:
+		_compact_pill_lbl.visible = collapsed
+	if _offer_box != null and _card_has_offer:
+		_offer_box.visible = not collapsed
+	if _card_panel != null:
+		_card_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE if collapsed else Control.MOUSE_FILTER_STOP
+
+
+func _apply_offered_state(offers: Array, cs_label: String, want_collapse: bool = false) -> void:
 	_offer_ids.clear()
 	for i: int in range(mini(2, offers.size())):
 		var item: Variant = offers[i]
@@ -230,6 +261,7 @@ func _apply_offered_state(offers: Array, cs_label: String) -> void:
 
 	if _offer_ids.is_empty():
 		_card_has_offer = false
+		_apply_offer_collapse_mode(false)
 		_card_wrap.visible = false
 		return
 
@@ -243,7 +275,7 @@ func _apply_offered_state(offers: Array, cs_label: String) -> void:
 	_hdr_reward.text = "+10% CLEAR SCRAP"
 	_hdr_reward.add_theme_color_override("font_color", COL_GREEN)
 
-	_offer_box.visible = true
+	_offer_box.visible = not want_collapse
 	_active_box.visible = false
 
 	for i: int in range(2):
@@ -269,6 +301,7 @@ func _apply_offered_state(offers: Array, cs_label: String) -> void:
 			panel.visible = false
 
 	_refresh_offer_selection_visuals()
+	_apply_offer_collapse_mode(want_collapse)
 	_card_wrap.visible = true
 
 
@@ -283,6 +316,7 @@ func _refresh_offer_selection_visuals() -> void:
 
 func _apply_active_state(cid: String, progress: int, target: int, cs_label: String, completed: bool) -> void:
 	_card_has_offer = false
+	_apply_offer_collapse_mode(false)
 	_offer_ids.clear()
 	_unavail_timer = 0.0
 	_card_panel.modulate.a = 1.0
@@ -324,6 +358,7 @@ func _apply_active_state(cid: String, progress: int, target: int, cs_label: Stri
 
 func _apply_unavailable_state(cid: String, reason: String = "") -> void:
 	_card_has_offer = false
+	_apply_offer_collapse_mode(false)
 	_offer_ids.clear()
 	_unavail_timer = 2.8
 	_card_panel.modulate.a = 1.0
@@ -426,6 +461,7 @@ func _build_ui() -> void:
 	hdr.add_theme_constant_override("separation", 6)
 	hdr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_v.add_child(hdr)
+	_hdr_row = hdr
 	_hdr_badge = HudOverlaysScript.make_label("CONTRACT OFFER", 11, COL_GOLD)
 	hdr.add_child(_hdr_badge)
 	var sp := Control.new()
@@ -434,6 +470,12 @@ func _build_ui() -> void:
 	hdr.add_child(sp)
 	_hdr_reward = HudOverlaysScript.make_label("+10% CLEAR SCRAP", 11, COL_GREEN)
 	hdr.add_child(_hdr_reward)
+
+	# Slim 1-line active-combat pill (shown instead of tall offer rows when balls are flying)
+	_compact_pill_lbl = HudOverlaysScript.make_label("CONTRACT OFFER · [C] ACCEPT · [X] VIEW · [V] SKIP", 10, COL_GOLD)
+	_compact_pill_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_compact_pill_lbl.visible = false
+	root_v.add_child(_compact_pill_lbl)
 
 	_build_offer_rows(root_v)
 	_build_active_tracker(root_v)

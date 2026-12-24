@@ -138,6 +138,10 @@ static func build_all_streams() -> Dictionary:
 	streams[&"crane_smash"] = _synth_crane_smash()
 	streams[&"conduit_surge"] = _synth_conduit_surge()
 	streams[&"collapse_crush"] = _synth_collapse_crush()
+
+	# Milestone 14: Leaning Structure Creak & Heavy Settling Rubble
+	streams[&"structure_creak"] = _synth_structure_creak()
+	streams[&"rubble_settle"] = _synth_rubble_settle()
 	return streams
 
 
@@ -3646,4 +3650,95 @@ static func _synth_collapse_crush() -> AudioStreamWAV:
 		p_sub += tau_inv * sub_hz
 		e_sub *= d_sub
 		e_grind *= d_grind
+	return _make_wav_from_pcm(bytes)
+
+
+# ==============================================================================
+# MILESTONE 14: LEANING STRUCTURE CREAK & HEAVY SETTLING RUBBLE
+# ==============================================================================
+
+# Groaning concrete/steel/timber hinge fracture as a large building begins leaning
+static func _synth_structure_creak() -> AudioStreamWAV:
+	var n: int = int(0.68 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var snap1_i: int = int(0.14 * SAMPLE_RATE)
+	var snap2_i: int = int(0.39 * SAMPLE_RATE)
+	var p_gr: float = 0.0
+	var p_sub: float = 0.0
+	var p_slip: float = 0.0
+	var p_sn: float = 0.0
+	var e_sn: float = 0.0
+	var d_sn: float = exp(-48.0 * inv_sr)
+	var lp_gr: float = 0.0
+	var lp_hi: float = 0.0
+	var s_seed: int = 614209
+	for i: int in range(n):
+		if i == snap1_i:
+			e_sn = 0.78
+		elif i == snap2_i:
+			e_sn = 0.92
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp_gr += (w - lp_gr) * 0.14
+		lp_hi += (w - lp_hi) * 0.36
+		var env: float = minf(1.0, float(i) / (0.045 * float(SAMPLE_RATE))) * pow(maxf(0.0, 1.0 - u), 0.55)
+		var slip: float = 0.42 + 0.58 * pow(0.5 + 0.5 * sin(p_slip), 1.8)
+		var groan_hz: float = lerpf(154.0, 76.0, pow(u, 0.85)) + sin(p_slip * 0.5) * 9.0
+		var groan: float = (sin(p_gr) * 0.44 + sin(p_gr * 2.02) * 0.28 + sin(p_gr * 3.17) * 0.18 + sin(p_gr * 4.38) * 0.10) * slip * 0.58
+		var sub: float = sin(p_sub) * 0.34
+		var grit: float = (lp_gr * 0.72 + (lp_hi - lp_gr) * 0.52) * slip * 0.32
+		var snap: float = ((w - lp_hi) * 0.75 + sin(p_sn) * 0.45) * e_sn * 0.82
+		var s: float = tanh(((groan + sub + grit) * env + snap) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_gr += tau_inv * groan_hz
+		p_sub += tau_inv * lerpf(50.0, 33.0, u)
+		p_slip += tau_inv * lerpf(9.5, 16.5, u)
+		p_sn += tau_inv * (690.0 if i < snap2_i else 940.0)
+		e_sn *= d_sn
+	return _make_wav_from_pcm(bytes)
+
+
+# Cascading gravel, tumbling masonry pebbles & settling dust after a big collapse
+static func _synth_rubble_settle() -> AudioStreamWAV:
+	var n: int = int(0.82 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var inv_n: float = 1.0 / float(maxi(1, n - 1))
+	var tau_inv: float = TAU * inv_sr
+	var p_peb: float = 0.0
+	var peb_hz: float = 1420.0
+	var e_peb: float = 0.0
+	var d_peb: float = exp(-62.0 * inv_sr)
+	var next_peb: int = int(0.018 * SAMPLE_RATE)
+	var peb_step: int = int(0.032 * SAMPLE_RATE)
+	var lp_lo: float = 0.0
+	var lp_mid: float = 0.0
+	var lp_hi: float = 0.0
+	var s_seed: int = 628871
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		if i >= next_peb and u < 0.88:
+			e_peb = minf(1.0, e_peb + (0.48 + 0.42 * absf(w)) * (1.0 - u * 0.72))
+			peb_hz = 780.0 + absf(w) * 1850.0
+			peb_step = int(lerpf(0.024, 0.078, u * u) * float(SAMPLE_RATE) * (0.65 + 0.7 * absf(w)))
+			next_peb = i + maxi(320, peb_step)
+		lp_lo += (w - lp_lo) * 0.06
+		lp_mid += (w - lp_mid) * 0.22
+		lp_hi += (w - lp_hi) * 0.52
+		var bed_env: float = minf(1.0, float(i) / (0.035 * float(SAMPLE_RATE))) * pow(maxf(0.0, 1.0 - u), 1.35)
+		var slide: float = (lp_lo * 0.85 + (lp_mid - lp_lo) * 1.18) * bed_env * 0.52
+		var dust: float = (w - lp_hi) * bed_env * 0.24
+		var pebble: float = ((lp_hi - lp_mid) * 1.15 + sin(p_peb) * 0.36) * e_peb * 0.72
+		var s: float = tanh((slide + dust + pebble) * 1.22)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p_peb += tau_inv * peb_hz
+		e_peb *= d_peb
 	return _make_wav_from_pcm(bytes)

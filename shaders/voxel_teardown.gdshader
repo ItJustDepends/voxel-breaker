@@ -127,10 +127,13 @@ void fragment() {
 	float hue_jit = (rnd.y - 0.5);
 
 	vec3 col = v_color.rgb;
-	float ao = mix(1.0, clamp(v_color.a, 0.25, 1.0), u_ao_strength);
+	float raw_ao = clamp(v_color.a, 0.12, 1.0);
+	float ao = mix(1.0, pow(raw_ao, 1.45), u_ao_strength);
 
-	// MagicaVoxel / Teardown directional face balance (warm sky top lift, grounded underside)
-	float dir_shade = 1.0 + v_world_normal.y * 0.06 - abs(v_world_normal.x) * 0.03;
+	// High-contrast Teardown directional balance + interior cavity & underside darkening
+	float underside_dark = mix(1.0, 0.64, clamp(-v_world_normal.y, 0.0, 1.0));
+	float cavity_dark = mix(0.76, 1.0, smoothstep(0.18, 0.72, raw_ao));
+	float dir_shade = (1.0 + v_world_normal.y * 0.10 - abs(v_world_normal.x) * 0.05) * underside_dark * cavity_dark;
 
 	// Matte-first physical defaults (zero plastic shine)
 	float rough = 0.84;
@@ -392,8 +395,10 @@ void fragment() {
 		}
 	}
 
-	// Apply baked 4-corner AO + subtle directional lift to diffuse albedo
-	vec3 final_albedo = clamp(col * dir_shade * ao, vec3(0.0), vec3(1.0));
+	// Subtle material richness boost + baked 4-corner AO + interior cavity/directional shading
+	float luma = dot(col, vec3(0.299, 0.587, 0.114));
+	vec3 rich_col = clamp(mix(vec3(luma), col, 1.14), vec3(0.0), vec3(1.0));
+	vec3 final_albedo = clamp(rich_col * dir_shade * ao, vec3(0.0), vec3(1.0));
 	final_albedo = mix(final_albedo, vec3(1.0), hit_flash * 0.88);
 
 	vec3 final_emission = emit_col * emit_power + extra_emit;

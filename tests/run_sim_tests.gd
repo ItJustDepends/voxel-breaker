@@ -101,6 +101,7 @@ func _init() -> void:
 	_test_milestone11_demo_props_crushing_collapse_and_atmosphere()
 	_test_milestone12_void_tree_mastery_trials_and_dps_dummy()
 	_test_milestone13_stage_editor_demo_rebind_localization()
+	_test_milestone14_demolition_overhaul()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -3709,13 +3710,13 @@ func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
 		if str(ev.get("type", "")) == "collapse_crush":
 			saw_crush_ev = true
 
-	# FallingBodyPool: heavy structure impact -> crushes_structure=true; bare bedrock floor -> crushes_structure=false
+	# FallingBodyPool: M14 Stage 1 Hinge Topple (collapse_creak + collapse_topple_dust) -> Stage 2 crush on structure vs bare floor
 	var pool: Node3D = FallingBodyPoolScript.new()
 	var g_fb := VoxelGrid.new()
 	g_fb.set_plot_tier(0)
 	g_fb.clear()
 	g_fb.fill_box(0, 0, 0, g_fb.width - 1, 0, g_fb.depth - 1, VoxelPalettes.MAT_BEDROCK)
-	g_fb.fill_box(26, 1, 28, 36, 4, 38, VoxelPalettes.MAT_BRICK_RED)
+	g_fb.fill_box(22, 1, 24, 42, 4, 42, VoxelPalettes.MAT_BRICK_RED)
 	var struct_top: Vector3 = g_fb.cell_to_world_center(Vector3i(31, 4, 33))
 	var pts_h := PackedVector3Array()
 	var cols_h := PackedColorArray()
@@ -3727,10 +3728,17 @@ func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
 		"dominant_mat": VoxelTypes.AudioMaterial.STONE, "spread_x": 1.4,
 		"positions": pts_h, "colors": cols_h, "mesh_arrays": [], "core_cells": PackedInt32Array(),
 	}, struct_top)
+	var saw_creak: bool = false
+	var saw_topple_dust: bool = false
 	var heavy_crushed: bool = false
-	for _t: int in range(120):
+	for _t: int in range(300):
 		for ev: Dictionary in pool.step(g_fb, DT):
-			if str(ev.get("type", "")) == "collapse_impact" and bool(ev.get("crushes_structure", false)):
+			var et: String = str(ev.get("type", ""))
+			if et == "collapse_creak":
+				saw_creak = true
+			elif et == "collapse_topple_dust":
+				saw_topple_dust = true
+			elif et == "collapse_impact" and bool(ev.get("crushes_structure", false)):
 				heavy_crushed = true
 		if heavy_crushed:
 			break
@@ -3749,7 +3757,7 @@ func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
 	}, floor_pos)
 	var floor_impact_seen: bool = false
 	var floor_crushed: bool = false
-	for _t: int in range(120):
+	for _t: int in range(300):
 		for ev: Dictionary in pool.step(g_fb, DT):
 			if str(ev.get("type", "")) == "collapse_impact":
 				floor_impact_seen = true
@@ -3762,9 +3770,9 @@ func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
 		not bool(light_res.get("crushed", true))
 		and bool(heavy_res.get("crushed", false))
 		and int(heavy_res.get("destroyed_count", 0)) >= 20
-		and saw_crush_ev and heavy_crushed and floor_impact_seen and not floor_crushed,
-		"M11 Crushing Collapse & FallingBodyPool: light=ignored heavy=%dvox crush_ev=%s structCrush=%s floorCrush=%s"
-		% [int(heavy_res.get("destroyed_count", 0)), str(saw_crush_ev), str(heavy_crushed), str(floor_crushed)]
+		and saw_crush_ev and saw_creak and saw_topple_dust and heavy_crushed and floor_impact_seen and not floor_crushed,
+		"M11+M14 Crushing Collapse & Hinge Topple: light=ignored heavy=%dvox creak=%s dust=%s structCrush=%s floorCrush=%s"
+		% [int(heavy_res.get("destroyed_count", 0)), str(saw_creak), str(saw_topple_dust), str(heavy_crushed), str(floor_crushed)]
 	)
 
 	# 5) BiomeAtmosphere (all 5 biomes + Clockwork Gorge lightning) & DemoPropsView snapshot sync (0 leaks)
@@ -4116,6 +4124,152 @@ func _test_milestone13_stage_editor_demo_rebind_localization() -> void:
 		rk_ok and rj_ok and reset_ok and deser_ok and glyphs_ok,
 		"M13 InputRebindManager & InputGlyphs: keySwap=%s joySwap=%s ser/deser=%s reset=%s 4-family glyphs=%s"
 		% [str(rk_ok), str(rj_ok), str(deser_ok), str(reset_ok), str(glyphs_ok)]
+	)
+
+
+# ==============================================================================
+# Milestone 14: The Demolition Overhaul (4-Stage Structural Shear & Roof Cave-In,
+# Core Cluster Destruction Accuracy, Persistent Rubble & Biome Atmosphere)
+# ==============================================================================
+func _test_milestone14_demolition_overhaul() -> void:
+	# 1) Zero false self-collapses across untouched Stages 0..6
+	var untouched_ok: bool = true
+	var g_u := VoxelGrid.new()
+	for pair: Array in [[0, 0], [1, 0], [2, 1], [3, 1], [4, 2], [5, 2], [6, 3]]:
+		g_u.set_plot_tier(int(pair[1]))
+		StageBuilder.build_incremental_stage(int(pair[0]), int(pair[1]), 1, g_u)
+		var c_evs: Array[Dictionary] = g_u.step_structural_collapse(0.5)
+		if not c_evs.is_empty():
+			untouched_ok = false
+	_assert(untouched_ok, "M14 Untouched Stages 0..6: 0 false self-collapses verified")
+
+	# 2) 4-Stage Foundation Demolition Stress Gate (Timber Mill, Frostspire, Clockwork, Colossal >= 100 vox collapse each)
+	var stress_cases: Array[Array] = [
+		[0, 0, "TimberMill"],
+		[4, 2, "Frostspire"],
+		[5, 2, "Clockwork"],
+		[6, 3, "Colossal"],
+	]
+	var stress_ok: bool = true
+	var stress_summary: PackedStringArray = []
+	for sc: Array in stress_cases:
+		var s_idx: int = int(sc[0])
+		var t_idx: int = int(sc[1])
+		var label: String = str(sc[2])
+		var gs := VoxelGrid.new()
+		gs.set_plot_tier(t_idx)
+		StageBuilder.build_incremental_stage(s_idx, t_idx, 1, gs)
+		# Locate tall non-terrain building foundation columns (>= 8 overhead voxels) across 6 horizontal bands
+		var blast_targets: Array[Vector3] = []
+		var bands: int = 6
+		for bi: int in range(bands):
+			var tx: int = clampi(int(roundf(float(gs.width) * (0.20 + 0.12 * float(bi)))), 4, gs.width - 5)
+			var found_t: bool = false
+			for cz: int in range(gs.depth - 14, 8, -1):
+				var overhead: int = 0
+				for py: int in range(6, mini(gs.height - 1, 36)):
+					if gs.is_solid(tx, py, cz):
+						var pci: int = gs.idx(tx, py, cz)
+						if (gs.flags[pci] & VoxelGrid.FLAG_TERRAIN) == 0:
+							overhead += 1
+				if overhead < 8:
+					continue
+				for cy: int in range(4, 11):
+					if gs.is_solid(tx, cy, cz):
+						var ci: int = gs.idx(tx, cy, cz)
+						if (gs.flags[ci] & VoxelGrid.FLAG_TERRAIN) == 0 and VoxelGrid._is_kind_destructible(VoxelPalettes.get_kind(gs.materials[ci])):
+							blast_targets.append(gs.cell_to_world_center(Vector3i(tx, cy, cz)))
+							found_t = true
+							break
+				if found_t:
+					break
+		var collapsed_total: int = 0
+		var max_island: int = 0
+		for k: int in range(blast_targets.size()):
+			gs.carve_crater(blast_targets[k], 5.4, 26.0, VoxelTypes.Element.FIRE, 1400 + s_idx * 37 + k)
+			gs.tick_explosions(0.25)
+			var cevs: Array[Dictionary] = gs.step_structural_collapse(0.25)
+			for ev: Dictionary in cevs:
+				var cnt: int = int(ev.get("count", 0))
+				collapsed_total += cnt
+				max_island = maxi(max_island, cnt)
+		if collapsed_total < 100:
+			stress_ok = false
+		stress_summary.append("%s=%dvox(max=%d)" % [label, collapsed_total, max_island])
+	_assert(
+		stress_ok,
+		"M14 4-Stage Demolition Collapse Stress Gate (>=100 vox each): %s" % ", ".join(stress_summary)
+	)
+
+	# 3) "CORE SHATTERED! 6 LEFT" Root Fix: partial 2x2x2 Core crater clip emits 0 core_breaks & keeps remaining_cores;
+	# full crater shatter emits strictly 1 core_cluster_destroyed=true; direct damage_cell shatters cluster & decrements
+	var gc := VoxelGrid.new()
+	gc.set_plot_tier(0)
+	gc.clear()
+	gc.fill_box(0, 0, 0, gc.width - 1, 0, gc.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	# Place 2 separate 2x2x2 Core clusters (remaining_cores == 2)
+	gc.fill_box(16, 4, 24, 17, 5, 25, VoxelPalettes.MAT_CORE_MAGENTA)
+	gc.fill_box(40, 4, 24, 41, 5, 25, VoxelPalettes.MAT_CORE_CYAN)
+	gc._rebuild_core_clusters()
+	var cores_init: int = gc.remaining_cores
+	# Partial crater clip on corner (16,4,24) -> clips >=1 voxel while leaving (17,5,25) intact -> 0 core_breaks!
+	var partial_cr: Dictionary = gc.carve_crater(gc.cell_to_world_center(Vector3i(15, 3, 23)), 1.75, 50.0, VoxelTypes.Element.NONE, 1413)
+	var partial_cb: Array = partial_cr.get("core_breaks", []) as Array
+	var partial_ok: bool = (
+		int(partial_cr.get("destroyed_count", 0)) >= 1
+		and partial_cb.is_empty()
+		and gc.remaining_cores == 2
+		and gc.get_mat(17, 5, 25) == VoxelPalettes.MAT_CORE_MAGENTA
+	)
+	# Full crater shatter on cluster #1 -> strictly 1 core_cluster_destroyed=true, remaining_cores == 1
+	var full_cr: Dictionary = gc.carve_crater(gc.cell_to_world_center(Vector3i(17, 5, 25)), 3.2, 50.0, VoxelTypes.Element.NONE, 1414)
+	var full_cb: Array = full_cr.get("core_breaks", []) as Array
+	var full_crater_ok: bool = (
+		full_cb.size() == 1
+		and bool((full_cb[0] as Dictionary).get("core_cluster_destroyed", false))
+		and int((full_cb[0] as Dictionary).get("remaining_cores", -1)) == 1
+		and gc.remaining_cores == 1
+	)
+	# Direct damage_cell on cluster #2 -> shatters entire cluster cleanly, remaining_cores == 0
+	var dr_c2: Dictionary = gc.damage_cell(Vector3i(40, 4, 24), 999, true)
+	var direct_ok: bool = bool(dr_c2.get("core_cluster_destroyed", false)) and int(dr_c2.get("remaining_cores", -1)) == 0 and gc.remaining_cores == 0
+	_assert(
+		cores_init == 2 and partial_ok and full_crater_ok and direct_ok,
+		"M14 Core Cluster Destruction Root Fix: init=%d partialClip=(destroyed=%d,cb=%d,rem=2:%s) fullCrater=%s direct=%s"
+		% [cores_init, int(partial_cr.get("destroyed_count", 0)), partial_cb.size(), str(partial_ok), str(full_crater_ok), str(direct_ok)]
+	)
+
+	# 4) Demolition Overhaul Budgets & Atmosphere Contrast (FallingBodyPool 10, Rubble 3072/10, Frostspire ambient <= 0.45)
+	var atmo14: Node3D = BiomeAtmosphereScript.new()
+	var env14 := Environment.new()
+	var sky14 := ProceduralSkyMaterial.new()
+	var k14 := DirectionalLight3D.new()
+	var r14 := DirectionalLight3D.new()
+	atmo14.setup(env14, sky14, k14, r14)
+	var motion_ok: bool = true
+	for bid: int in [
+		VoxelTypes.BiomeId.GOLDEN_VIADUCT,
+		VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
+		VoxelTypes.BiomeId.NORDIC_FROSTSPIRE,
+		VoxelTypes.BiomeId.CLOCKWORK_GORGE,
+		VoxelTypes.BiomeId.SUNSET_FORTRESS,
+	]:
+		atmo14.apply_biome(bid)
+		atmo14.tick(0.05)
+		if atmo14.get_env_motion_count() <= 0:
+			motion_ok = false
+	atmo14.apply_biome(VoxelTypes.BiomeId.NORDIC_FROSTSPIRE)
+	var frost_amb: float = env14.ambient_light_energy
+	atmo14.free()
+	k14.free()
+	r14.free()
+	_assert(
+		FallingBodyPoolScript.MAX_BODIES == 10
+		and VoxelRubbleSimScript.DEFAULT_MAX_RUBBLE == 3072
+		and VoxelRubbleSimScript.MAX_PILE_PER_CELL == 10
+		and frost_amb <= 0.45 and motion_ok,
+		"M14 Overhaul Visual Constants: MAX_BODIES=%d RUBBLE=%d/pile=%d FrostspireAmb=%.2f EnvMotion5Biomes=%s"
+		% [FallingBodyPoolScript.MAX_BODIES, VoxelRubbleSimScript.DEFAULT_MAX_RUBBLE, VoxelRubbleSimScript.MAX_PILE_PER_CELL, frost_amb, str(motion_ok)]
 	)
 
 

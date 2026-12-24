@@ -93,7 +93,7 @@ func _resolve_nodes() -> void:
 	var leg: Node = get_node_or_null("VoxelWorld")
 	if leg is Node3D: (leg as Node3D).visible = false; leg.set_process(false); leg.set_physics_process(false)
 	_chunk_view = _cn(null, "VoxelChunkWorld", ChunkView.new); _rubble_sim = _cn(null, "VoxelRubbleSim", RubbleSim.new)
-	_rubble_sim.setup(1536); _debris_vfx.set_rubble_sim(_rubble_sim)
+	_rubble_sim.setup(3072); _rubble_sim.set_quality_cap(2048); _debris_vfx.set_rubble_sim(_rubble_sim)
 	_falling_pool = _cn(null, "FallingBodyPool", FallingPool.new); _player_rig = _cn(null, "PlayerRig", PlayerRig.new)
 	_worker_pool = _cn(null, "WorkerRigPool", WorkerPool.new); _xray_view = _cn(null, "StructuralXrayView", XrayView.new)
 	_trophy_shelf = _cn(null, "ClubhouseTrophyShelf", TrophyShelf.new); _trophy_shelf.setup(_current_plot_tier)
@@ -116,10 +116,10 @@ func _setup_environment_and_lights() -> void:
 	var sky := Sky.new(); sky.sky_material = _sky_mat
 	var e := Environment.new(); _env = e
 	e.background_mode = Environment.BG_SKY; e.sky = sky; e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	e.ambient_light_sky_contribution = 0.85; e.ambient_light_energy = 0.68; e.tonemap_mode = Environment.TONE_MAPPER_AGX
-	e.tonemap_exposure = 1.04; e.tonemap_white = 6.0; e.glow_enabled = true; e.glow_intensity = 0.45
-	e.glow_bloom = 0.18; e.glow_hdr_threshold = 1.15; e.ssao_enabled = true; e.ssao_radius = 0.75
-	e.ssao_intensity = 0.85; e.ssao_power = 1.6; e.fog_enabled = true; e.fog_density = 0.0012
+	e.ambient_light_sky_contribution = 0.85; e.ambient_light_energy = 0.50; e.tonemap_mode = Environment.TONE_MAPPER_AGX
+	e.tonemap_exposure = 0.88; e.tonemap_white = 6.0; e.glow_enabled = true; e.glow_intensity = 0.34
+	e.glow_bloom = 0.14; e.glow_hdr_threshold = 1.22; e.ssao_enabled = true; e.ssao_radius = 0.78
+	e.ssao_intensity = 0.95; e.ssao_power = 1.7; e.fog_enabled = true; e.fog_density = 0.0012
 	e.fog_aerial_perspective = 0.35; e.fog_sun_scatter = 0.25; _world_env.environment = e
 	var kl := _key_light
 	kl.shadow_enabled = true; kl.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
@@ -190,8 +190,8 @@ func _build_scenic_container() -> void:
 	_scenic_root = Node3D.new(); _scenic_root.name = "ScenicVoxelDiorama"; _court_root.add_child(_scenic_root)
 	var fa := MeshInstance3D.new(); _fallback_apron = fa; fa.name = "FallbackVoxelApron"
 	var ab := BoxMesh.new(); ab.size = Vector3(31.2, VoxelTypes.APRON_GROUND_Y, 19.0); fa.mesh = ab
-	var am := StandardMaterial3D.new(); am.albedo_color = Color(0.52, 0.49, 0.43); am.roughness = 0.90
-	fa.material_override = am; fa.position = Vector3(0.0, VoxelTypes.APRON_GROUND_Y * 0.5, 1.5)
+	var am := StandardMaterial3D.new(); am.albedo_color = Color(0.52, 0.49, 0.43); am.roughness = 0.9
+	fa.material_override = am; fa.position = Vector3(0, VoxelTypes.APRON_GROUND_Y * 0.5, 1.5)
 	fa.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; _scenic_root.add_child(fa)
 
 
@@ -202,25 +202,20 @@ func _rebuild_scenic_skirt(biome_id: int, plot_tier: int = 2) -> void:
 	if not sd.is_empty():
 		var mm: MultiMeshInstance3D = _build_scenic_skirt_multimesh(sd)
 		if mm != null: _scenic_skirt_node = mm; _scenic_root.add_child(_scenic_skirt_node); built = true
-	if _fallback_apron != null: _fallback_apron.visible = not built
+	_fallback_apron.visible = not built
 
 
 func _build_scenic_skirt_multimesh(data: Dictionary) -> MultiMeshInstance3D:
-	var xf_v: Variant = data.get("transforms", [])
-	if not (xf_v is Array) or (xf_v as Array).is_empty(): return null
-	var xfs: Array = xf_v as Array; var n: int = xfs.size()
+	var xfs_v: Variant = data.get("transforms", [])
+	if not (xfs_v is Array) or (xfs_v as Array).is_empty(): return null
+	var xfs: Array = xfs_v; var n: int = xfs.size()
 	var cols: PackedColorArray = data.get("colors", PackedColorArray()); var ems: PackedFloat32Array = data.get("emissive", PackedFloat32Array())
-	var ub := BoxMesh.new(); ub.size = Vector3.ONE
-	var sh := Shader.new()
+	var ub := BoxMesh.new(); ub.size = Vector3.ONE; var sh := Shader.new()
 	sh.code = "shader_type spatial;\nrender_mode blend_mix,depth_draw_opaque,cull_back,diffuse_lambert,specular_schlick_ggx;\nuniform float u_inv_vs=2.1333333;\nvarying flat vec3 v_col;varying flat float v_emit;varying vec3 v_wp;varying flat vec3 v_wn;\nfloat h31(vec3 p){p=fract(p*vec3(.1031,.103,.0973));p+=dot(p,p.yxz+33.33);return fract((p.x+p.y)*p.z);}\nvoid vertex(){v_col=COLOR.rgb;v_emit=INSTANCE_CUSTOM.r;v_wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;v_wn=normalize((MODEL_MATRIX*vec4(NORMAL,0.)).xyz);}\nvoid fragment(){float j=(h31(floor((v_wp-v_wn*.01)*u_inv_vs))-.5)*.1;ALBEDO=clamp(v_col*(1.+j)*(1.+v_wn.y*.06-abs(v_wn.x)*.03),vec3(0.),vec3(1.));ROUGHNESS=v_emit>.05?.25:.9;METALLIC=0.;SPECULAR=.14;EMISSION=v_col*v_emit;}\n"
-	var sm := ShaderMaterial.new(); sm.shader = sh
-	sm.set_shader_parameter("u_inv_vs", 1.0 / maxf(0.05, float(data.get("voxel_size", VoxelTypes.GRID_VOXEL_SIZE))))
-	ub.material = sm
+	var sm := ShaderMaterial.new(); sm.shader = sh; sm.set_shader_parameter("u_inv_vs", 1.0 / maxf(0.05, float(data.get("voxel_size", VoxelTypes.GRID_VOXEL_SIZE)))); ub.material = sm
 	var mm := MultiMesh.new(); mm.transform_format = MultiMesh.TRANSFORM_3D; mm.use_colors = true; mm.use_custom_data = true; mm.mesh = ub; mm.instance_count = n
 	for i: int in range(n):
-		mm.set_instance_transform(i, xfs[i])
-		mm.set_instance_color(i, cols[i] if i < cols.size() else Color(0.55, 0.52, 0.46))
-		mm.set_instance_custom_data(i, Color(ems[i] if i < ems.size() else 0.0, 0, 0, 0))
+		mm.set_instance_transform(i, xfs[i]); mm.set_instance_color(i, cols[i] if i < cols.size() else Color(0.55, 0.52, 0.46)); mm.set_instance_custom_data(i, Color(ems[i] if i < ems.size() else 0.0, 0, 0, 0))
 	var mmi := MultiMeshInstance3D.new(); mmi.name = "ScenicVoxelSkirtMM"; mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; mmi.custom_aabb = AABB(Vector3(-48,-2,-78), Vector3(96,34,102))
 	return mmi
@@ -292,7 +287,7 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 	_key_light.shadow_enabled = true
 	_key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if sq == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if sq == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
 	_key_light.shadow_blur = 0.35 if sq == 0 else (0.55 if sq == 1 else 0.70); _apply_shadow_distance_for_tier()
-	_debris_vfx.set_quality_tier(sq); _rubble_sim.set_quality_cap(768 if sq == 0 else (1536 if sq == 1 else 2560))
+	_debris_vfx.set_quality_tier(sq); _rubble_sim.set_quality_cap(1024 if sq == 0 else (2048 if sq == 1 else 3072))
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
 	if cfg.has("cosmetic_trail_id"): set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))
@@ -319,15 +314,13 @@ func _sync_tiers(sim: GameSim, announce: bool) -> void:
 
 
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
-	var caps := PackedInt32Array([0, 0, 0, 0]) # [0]=corrode, [1]=splash, [2]=void_crush, [3]=evo_impact
-	var is_farm: bool = (sim.economy != null and sim.stage_number <= sim.economy.highest_stage_cleared)
-	var ppos: Vector3 = _player_rig.global_position if _player_rig != null else Vector3.ZERO
+	var caps := PackedInt32Array([0, 0, 0, 0]); var is_farm: bool = (sim.economy != null and sim.stage_number <= sim.economy.highest_stage_cleared); var ppos: Vector3 = _player_rig.global_position
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
 		if _handle_impact_event(sim, ev, ev_type, is_farm, caps): continue
 		if _handle_element_event(ev, ev_type, caps): continue
-		if _corridor_view != null and _corridor_view.handle_m10_event(ev, ev_type, ppos, _debris_vfx, _audio, _cam_ctrl, _cinematics): continue
-		if _demo_props_view != null and _demo_props_view.handle_m11_event(ev, ev_type, _debris_vfx, _audio, _cam_ctrl, _rubble_sim): continue
+		if _corridor_view.handle_m10_event(ev, ev_type, ppos, _debris_vfx, _audio, _cam_ctrl, _cinematics): continue
+		if _demo_props_view.handle_m11_event(ev, ev_type, _debris_vfx, _audio, _cam_ctrl, _rubble_sim): continue
 		_handle_stage_event(ev, ev_type, is_farm)
 
 
@@ -336,54 +329,44 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 	match ev_type:
 		"brick_hit":
 			var mid: int = int(ev.get("mat_id", 1)); var md: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mid)
-			if _chunk_view != null: _chunk_view.add_hit_flash(pos, 1.0)
-			vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE)
-			aud.play_brick_hit(md.kind if md != null else VoxelTypes.BrickKind.STANDARD, pos, VoxelPalettes.get_audio_mat(mid))
-			_ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
+			_chunk_view.add_hit_flash(pos, 1.0); vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE)
+			aud.play_brick_hit(md.kind if md != null else VoxelTypes.BrickKind.STANDARD, pos, VoxelPalettes.get_audio_mat(mid)); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
 		"brick_break":
 			var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)); var mid: int = int(ev.get("mat_id", 1))
-			vfx.spawn_brick_break(pos, ev.get("color", Color.WHITE), kind)
-			aud.queue_voxel_break(pos, VoxelPalettes.get_audio_mat(mid), str(ev.get("source", "ball")), int(ev.get("combo", sim.combo)))
+			vfx.spawn_brick_break(pos, ev.get("color", Color.WHITE), kind); aud.queue_voxel_break(pos, VoxelPalettes.get_audio_mat(mid), str(ev.get("source", "ball")), int(ev.get("combo", sim.combo)))
 			_ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.55)
 			if kind == VoxelTypes.BrickKind.CORE: cam.add_trauma(0.30); cam.add_fov_punch(1.35); cam.apply_lateral_kick(pos, 0.12)
-			_forward_rubble_list(ev, pos, 11.5)
-			if _xray_view != null: _xray_view.mark_dirty()
+			_forward_rubble_list(ev, pos, 11.5); _xray_view.mark_dirty()
 		"explosion":
 			var rad: float = float(ev.get("radius", 2.2))
 			vfx.spawn_explosion(pos, rad, int(ev.get("element", 0))); _forward_rubble_list(ev, pos, 14.5 + rad * 1.4)
 			aud.play_explosion_ext(pos, int(ev.get("chain_depth", 0)), int(ev.get("destroyed_count", 24)))
-			cam.add_trauma(clampf(0.18 + rad * 0.04, 0.18, 0.38)); cam.add_fov_punch(1.15); cam.apply_lateral_kick(pos, 0.12)
-			if _xray_view != null: _xray_view.mark_dirty()
+			cam.add_trauma(clampf(0.18 + rad * 0.04, 0.18, 0.38)); cam.add_fov_punch(1.15); cam.apply_lateral_kick(pos, 0.12); _xray_view.mark_dirty()
 		"evolution_impact":
 			var evo_id: String = str(ev.get("evo_id", "")); var tier: int = int(ev.get("tier", 1))
 			if caps[3] < 3:
 				caps[3] += 1; vfx.spawn_evolution_impact(evo_id, pos, tier); aud.play_evolution_impact(evo_id, tier, pos)
-				cam.add_trauma(clampf(0.10 + float(tier) * 0.08, 0.14, 0.34))
-				if tier >= 3: cam.add_fov_punch(1.20)
+				cam.add_trauma(clampf(0.10 + float(tier) * 0.08, 0.14, 0.34)); if tier >= 3: cam.add_fov_punch(1.20)
 		"collapse", "chunk_detached":
-			var count: int = int(ev.get("count", ev.get("voxel_count", 16))); var spread_x: float = float(ev.get("spread_x", 2.5))
-			var blast_origin: Vector3 = ev.get("blast_origin", pos)
-			if bool(ev.get("is_falling_body", false)) and _falling_pool != null: _falling_pool.spawn_from_collapse_event(ev, blast_origin)
-			elif ev.has("positions") and _rubble_sim != null:
+			var count: int = int(ev.get("count", ev.get("voxel_count", 16))); var spread_x: float = float(ev.get("spread_x", 2.5)); var bo: Vector3 = ev.get("blast_origin", pos)
+			if bool(ev.get("is_falling_body", false)): _falling_pool.spawn_from_collapse_event(ev, bo)
+			elif ev.has("positions"):
 				var c_pos: Variant = ev.get("positions")
-				if c_pos is PackedVector3Array and not (c_pos as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(c_pos as PackedVector3Array, ev.get("colors", PackedColorArray()), blast_origin, 9.5)
+				if c_pos is PackedVector3Array and not (c_pos as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(c_pos as PackedVector3Array, ev.get("colors", PackedColorArray()), bo, 9.5)
 			else:
-				var cells_var: Variant = ev.get("cells", null)
-				if cells_var is PackedInt32Array and _falling_pool != null: _falling_pool.spawn_chunk(sim.grid, cells_var as PackedInt32Array, blast_origin)
-			vfx.spawn_collapse_dust(pos, count, spread_x); aud.play_collapse(pos, count, int(ev.get("dominant_mat", VoxelTypes.AudioMaterial.STONE)), spread_x)
-			cam.add_trauma(clampf(float(count) * 0.004, 0.14, 0.48))
+				var cells_v: Variant = ev.get("cells", null)
+				if cells_v is PackedInt32Array: _falling_pool.spawn_chunk(sim.grid, cells_v as PackedInt32Array, bo)
+			vfx.spawn_collapse_dust(pos, count, spread_x); aud.play_collapse(pos, count, int(ev.get("dominant_mat", VoxelTypes.AudioMaterial.STONE)), spread_x); cam.add_trauma(clampf(float(count) * 0.004, 0.14, 0.48))
 			if count >= BalCfg.COLLAPSE_PULLBACK_MIN_VOXELS:
-				if _cinematics != null: _cinematics.trigger_collapse(count, bool(ev.get("is_farm_repeat", is_farm)))
-				vfx.spawn_collapse_dust_vents(pos, spread_x, count); vfx.spawn_shockwave_ripple(pos, clampf(spread_x * 1.4, 4.0, 10.0))
+				_cinematics.trigger_collapse(count, bool(ev.get("is_farm_repeat", is_farm))); vfx.spawn_collapse_dust_vents(pos, spread_x, count); vfx.spawn_shockwave_ripple(pos, clampf(spread_x * 1.4, 4.0, 10.0))
 				aud.play_cascade_bass(count, pos); aud.play_shockwave_ripple(clampf(float(count) / 260.0, 0.7, 1.5), pos)
-			if _xray_view != null: _xray_view.mark_dirty()
+			_xray_view.mark_dirty()
 		"bat_hit":
 			var grade: int = int(ev.get("grade", VoxelTypes.HitGrade.GOOD)); var meteor: bool = bool(ev.get("meteor", false))
-			vfx.spawn_bat_hit(pos, grade, meteor, int(ev.get("element", 0)))
-			aud.play_bat_hit(grade, meteor, sim.sweet_spot_streak); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 1.0)
-			if _corridor_view != null: _corridor_view.play_archetype_bat_hit(int(ev.get("archetype", _player_rig.get_weapon_archetype() if _player_rig != null else 0)), pos, vfx, aud)
-			if meteor: cam.add_trauma(0.44); cam.add_fov_punch(1.85); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.14); if _cinematics != null: _cinematics.trigger_hitstop(0.04, is_farm)
-			elif grade == VoxelTypes.HitGrade.SWEET_SPOT: cam.add_trauma(0.32); cam.add_fov_punch(1.45); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.1); if _cinematics != null: _cinematics.trigger_hitstop(0.026, is_farm)
+			vfx.spawn_bat_hit(pos, grade, meteor, int(ev.get("element", 0))); aud.play_bat_hit(grade, meteor, sim.sweet_spot_streak); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 1.0)
+			_corridor_view.play_archetype_bat_hit(int(ev.get("archetype", _player_rig.get_weapon_archetype())), pos, vfx, aud)
+			if meteor: _player_rig.trigger_hero_hit_pose(true, vfx); cam.add_trauma(0.44); cam.add_fov_punch(1.85); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.14); _cinematics.trigger_hitstop(0.04, is_farm)
+			elif grade == VoxelTypes.HitGrade.SWEET_SPOT: _player_rig.trigger_hero_hit_pose(false, vfx); cam.add_trauma(0.32); cam.add_fov_punch(1.45); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.1); _cinematics.trigger_hitstop(0.026, is_farm)
 			elif grade == VoxelTypes.HitGrade.BUNT: cam.add_trauma(0.08)
 			else: cam.add_trauma(0.16); cam.add_fov_punch(0.85)
 		"wall_bounce": vfx.spawn_wall_bounce(pos, ev.get("normal", Vector3.UP)); aud.play_wall_bounce(); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.38)
@@ -509,20 +492,17 @@ func _spawn_stage_clear_crumble(crumbled_var: Variant) -> void:
 
 func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 	for d: Dictionary in fall_evs:
-		var pos: Vector3 = d.get("pos", Vector3.ZERO); var count: int = int(d.get("count", 18))
-		var ev_t: String = str(d.get("type", "collapse_impact"))
+		var pos: Vector3 = d.get("pos", Vector3.ZERO); var cnt: int = int(d.get("count", 18)); var ev_t: String = str(d.get("type", "collapse_impact"))
 		if ev_t == "collapse_impact":
-			_debris_vfx.spawn_collapse_dust(pos, count, float(d.get("spread_x", 3.2)))
-			if _rubble_sim != null:
-				var rp: Variant = d.get("rubble_positions", d.get("positions", null))
-				if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty():
-					_rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 11.5)
-				else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(count, 28), 11.5, 1.8, false)
-			if bool(d.get("crushes_structure", false)) and sim != null:
-				sim.apply_collapse_crush_impact(pos, count)
-				if _xray_view != null: _xray_view.mark_dirty()
-			if _audio != null: _audio.play_collapse(pos, count, VoxelTypes.AudioMaterial.STONE, 3.2)
-			_cam_ctrl.add_trauma(0.25)
+			var sp: float = float(d.get("spread_x", 3.2))
+			_debris_vfx.spawn_collapse_dust(pos, cnt, sp); _debris_vfx.emit_collapse_dust_cloud(pos, sp * 1.35, Color(0.62, 0.58, 0.52), mini(28, maxi(10, cnt / 8)))
+			var rp: Variant = d.get("rubble_positions", d.get("positions", null))
+			if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 11.5)
+			else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(cnt, 48), 11.5, 1.8, false)
+			if bool(d.get("crushes_structure", false)) and sim != null: sim.apply_collapse_crush_impact(pos, cnt); _xray_view.mark_dirty()
+			_audio.play_collapse(pos, cnt, VoxelTypes.AudioMaterial.STONE, sp); _audio.play_rubble_settle(pos); _cam_ctrl.add_trauma(0.28)
+		elif ev_t == "collapse_creak": _audio.play_structure_creak(pos)
+		elif ev_t == "collapse_topple_dust": _debris_vfx.emit_collapse_dust_cloud(pos, float(d.get("spread_x", 2.8)), Color(0.64, 0.60, 0.54), mini(14, maxi(6, cnt / 10)))
 		elif ev_t == "collapse_dust": _debris_vfx.spawn_collapse_dust(pos, 4, 1.6)
 
 func _handle_rubble_bounces(bounces: Array[Dictionary]) -> void:

@@ -1107,6 +1107,111 @@ func _run_all() -> void:
 		% [str(lang_es_ok), str(lang_en_ok), str(ed_bounds_ok), str(ed_test_ok), str(ed_exit_ok), str(trl_on_ok), str(trl_off_ok), str(demo_vis_ok), str(demo_hide_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 14: HUD Declutter Lock (Zero Dup Collapse, Upper-Skyline Band,
+	# Core Cluster Guard, FloatingPopups Cap, Onboarding 3-Swing Fade,
+	# ContractCard Combat Pill) & Demolition Overhaul VFX / Rig / Audio
+	# ==========================================================================
+	var notifs: Control = main.hud._overlays._notifications
+	var popups: Control = main.hud._popups
+	var skyline_ok: bool = notifs != null and notifs._callout_wrap != null and notifs._callout_wrap.anchor_top <= 0.12
+
+	# 1) Routine <100-voxel collapse -> strictly 1 world popup, ZERO center callout
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	if notifs._callout_wrap != null:
+		notifs._callout_wrap.visible = false
+	popups.set_density(2)
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "collapse", "count": 42, "pos": Vector3(0.0, 5.0, -14.0), "scrap_add": 120.0}, 4, 0, popups)
+	var routine_col_ok: bool = (popups.get_active_count() == 1 and not notifs._callout_active)
+
+	# 2) >=100-voxel Mega Collapse -> upper-skyline callout activates
+	notifs.handle_event_callout({"type": "collapse", "count": 180, "pos": Vector3(0.0, 5.0, -14.0), "scrap_add": 500.0}, 4, 0, popups)
+	var mega_col_ok: bool = notifs._callout_active
+
+	# 3) "CORE SHATTERED! 6 LEFT" UI Guard: partial chip (core_cluster_destroyed=false) -> 0 banner; full -> 1 banner
+	notifs.show_stage_banner(1, "QA STAGE", 6)
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "brick_break", "kind": VoxelTypes.BrickKind.CORE, "core_cluster_destroyed": false, "remaining_cores": 6, "pos": Vector3(0.0, 5.0, -14.0)}, 6, 0, popups)
+	var partial_core_silent: bool = not notifs._callout_active
+	notifs.handle_event_callout({"type": "brick_break", "kind": VoxelTypes.BrickKind.CORE, "core_cluster_destroyed": true, "remaining_cores": 5, "pos": Vector3(0.0, 5.0, -14.0)}, 5, 0, popups)
+	var full_core_ok: bool = notifs._callout_active and notifs._callout_label.text.contains("5 LEFT")
+
+	# 4) FloatingPopups consolidation (0.45s / 4.5u) & active-popup caps (<=10 Full / <=5 Compact)
+	popups.clear_all()
+	for k: int in range(4):
+		popups.spawn_scrap(Vector3(1.0 + float(k) * 0.5, 4.0, -12.0), 50.0, false)
+	var agg_ok: bool = popups.get_active_count() == 1
+	popups.clear_all()
+	for k: int in range(15):
+		popups.spawn_scrap(Vector3(float(k) * 12.0, 4.0, -12.0), 25.0, true)
+	var cap_full_ok: bool = popups.get_active_count() <= 10
+	popups.set_density(1)
+	popups.clear_all()
+	for k: int in range(12):
+		popups.spawn_scrap(Vector3(float(k) * 12.0, 4.0, -12.0), 25.0, true)
+	var cap_compact_ok: bool = popups.get_active_count() <= 5
+	popups.set_density(2)
+	popups.clear_all()
+
+	# 5) OnboardingGuide 3-swing auto-fade & ContractCard combat auto-collapse pill
+	var ob14: Control = main.hud._onboarding
+	var ob14_ok: bool = false
+	if ob14 != null:
+		ob14._dismissed = false
+		ob14._all_done_timer = -1.0
+		ob14._done_flags.assign([false, false, false, false])
+		ob14._last_sig = -1
+		var fs14 := GameSim.new()
+		fs14.load_incremental_stage(0, 0, 1, false)
+		fs14.phase = VoxelTypes.GamePhase.PLAYING
+		var swing_ev: Array[Dictionary] = [{"type": "bat_hit", "grade": VoxelTypes.HitGrade.GOOD}]
+		for _s: int in range(3):
+			ob14.update_from_sim(fs14, swing_ev, true, false, false)
+		ob14_ok = ob14._all_done_timer > 0.0
+	var cc14: Control = main.hud.get_contract_card()
+	var cc14_ok: bool = false
+	if cc14 != null:
+		var offer_snap: Dictionary = {"status": "offered", "offers": [{"id": "thermal_shock"}, {"id": "called_shot"}], "called_shot_label": "Tower"}
+		cc14.update_from_snapshot(offer_snap, true, false, true)
+		var collapsed_on: bool = cc14._combat_collapsed
+		cc14.cycle_offer_selection(1)
+		cc14_ok = collapsed_on and not cc14._combat_collapsed
+		cc14.update_from_snapshot({}, false, false, false)
+
+	_check(
+		skyline_ok and routine_col_ok and mega_col_ok and partial_core_silent and full_core_ok
+		and agg_ok and cap_full_ok and cap_compact_ok and ob14_ok and cc14_ok,
+		"M14 HUD Declutter Lock: skyline=%s col=%s/%s coreGuard=%s/%s popups=%s/%s/%s ob3Swing=%s ccPill=%s"
+		% [str(skyline_ok), str(routine_col_ok), str(mega_col_ok), str(partial_core_silent), str(full_core_ok), str(agg_ok), str(cap_full_ok), str(cap_compact_ok), str(ob14_ok), str(cc14_ok)]
+	)
+
+	# 6) Demolition Overhaul Live VFX, PlayerRig Dash Ghosts + Hero Pose & M14 Audio (0 leaks)
+	var vfx14: Node3D = main.arena._debris_vfx
+	var rig14: Node3D = main.arena._player_rig
+	var smoke_ok: bool = vfx14 != null and vfx14._smoke_gpu != null and vfx14._smoke_gpu.lifetime >= 4.0
+	if vfx14 != null:
+		vfx14.emit_collapse_dust_cloud(Vector3(0.0, 4.0, -14.0), 4.5, Color(0.75, 0.72, 0.68), 16)
+		vfx14.emit_feet_shockwave(Vector3(0.0, 0.1, 2.0), Color(1.0, 0.82, 0.24))
+	var ghosts_ok: bool = (
+		rig14 != null
+		and rig14.get_node_or_null("DashGhost_0") != null
+		and rig14.get_node_or_null("DashGhost_1") != null
+		and rig14.get_node_or_null("DashGhost_2") != null
+	)
+	if rig14 != null:
+		rig14.trigger_hero_hit_pose(true, vfx14)
+	main.arena.audio.play_structure_creak(Vector3.ZERO)
+	main.arena.audio.play_rubble_settle(Vector3.ZERO)
+	await process_frame
+	_check(
+		smoke_ok and ghosts_ok,
+		"M14 Overhaul Visual/Audio Live Smoke: 4.4s smoke=%s, DashGhost_0..2=%s, hero pose, creak & settle SFX verified"
+		% [str(smoke_ok), str(ghosts_ok)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

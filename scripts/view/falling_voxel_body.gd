@@ -1,12 +1,17 @@
 class_name FallingBodyPool
 extends Node3D
 
-const MAX_BODIES: int = 6
+const MAX_BODIES: int = 10
 const GRAVITY: float = 24.0
-const MAX_FALL_AGE: float = 2.2
+const MAX_FALL_AGE: float = 2.8
 const SHATTER_SPEED_Y: float = 4.2
 const CRUSH_MIN_VOXELS: int = 28
 const CRUSH_MIN_SPEED_Y: float = 5.5
+const TOPPLE_MIN_VOXELS: int = 35
+const TOPPLE_DUR_MIN: float = 0.45
+const TOPPLE_DUR_MAX: float = 0.85
+const TOPPLE_ANGLE_MIN: float = 0.733
+const TOPPLE_ANGLE_MAX: float = 1.012
 const SURFACE_FLAGS: int = (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 
 
@@ -27,6 +32,15 @@ class FallingChunkSlot extends RefCounted:
 	var local_samples: PackedVector3Array = PackedVector3Array()
 	var sample_colors: PackedColorArray = PackedColorArray()
 	var core_cells: PackedInt32Array = PackedInt32Array()
+	var stage: int = 1
+	var topple_dur: float = 0.0
+	var topple_elapsed: float = 0.0
+	var topple_target_angle: float = 0.0
+	var hinge_world: Vector3 = Vector3.ZERO
+	var com_from_hinge: Vector3 = Vector3.ZERO
+	var away_dir: Vector3 = Vector3.FORWARD
+	var topple_dust_accum: float = 0.0
+	var emitted_creak: bool = false
 
 
 var _slots: Array[FallingChunkSlot] = []
@@ -128,6 +142,7 @@ func spawn_from_collapse_event(ev: Dictionary, blast_origin: Vector3) -> bool:
 	away = away.normalized()
 
 	slot.vel = Vector3(away.x * 2.2, 0.8, away.z * 2.2)
+	slot.away_dir = away
 	var tilt_axis: Vector3 = Vector3.UP.cross(away)
 	if tilt_axis.length_squared() < 0.01:
 		tilt_axis = Vector3.RIGHT
@@ -135,18 +150,36 @@ func spawn_from_collapse_event(ev: Dictionary, blast_origin: Vector3) -> bool:
 	slot.rot_angle = 0.0
 	slot.ang_vel = _rng.randf_range(1.1, 2.4)
 
-	# Sub-sample up to 160 rubble points in local COM coordinates for ground collision & impact shatter.
+	# Sub-sample up to 260 rubble points in local COM coordinates for ground collision & impact shatter.
 	var total_pts: int = positions.size()
-	var step_n: int = maxi(1, total_pts / 160)
+	var step_n: int = maxi(1, total_pts / 260)
 	slot.local_samples.clear()
 	slot.sample_colors.clear()
 	var min_ly: float = 0.0
+	var max_away_ext: float = 0.0
 	for k: int in range(0, total_pts, step_n):
 		var lp: Vector3 = positions[k] - centroid
 		min_ly = minf(min_ly, lp.y)
+		max_away_ext = maxf(max_away_ext, lp.dot(away))
 		slot.local_samples.append(lp)
 		slot.sample_colors.append(colors[k] if k < colors.size() else Color.GRAY)
 	slot.half_height = maxf(VoxelTypes.GRID_VOXEL_SIZE, -min_ly)
+
+	# Stage 1 Hinge Topple for large collapsed sections (>= 35 voxels) before Stage 2 free-fall!
+	if slot.voxel_count >= TOPPLE_MIN_VOXELS:
+		slot.stage = 0
+		var size_t: float = clampf(float(slot.voxel_count - TOPPLE_MIN_VOXELS) / 280.0, 0.0, 1.0)
+		slot.topple_dur = lerpf(TOPPLE_DUR_MIN, TOPPLE_DUR_MAX, size_t)
+		slot.topple_elapsed = 0.0
+		slot.topple_target_angle = _rng.randf_range(TOPPLE_ANGLE_MIN, TOPPLE_ANGLE_MAX)
+		slot.hinge_world = centroid + Vector3(0.0, min_ly, 0.0) + away * clampf(max_away_ext * 0.52, 0.25, 4.5)
+		slot.com_from_hinge = centroid - slot.hinge_world
+		slot.topple_dust_accum = 0.0
+		slot.emitted_creak = false
+		slot.vel = Vector3.ZERO
+	else:
+		slot.stage = 1
+		slot.emitted_creak = true
 
 	slot.mesh_inst.transform = Transform3D(Basis.IDENTITY, slot.pos)
 	slot.mesh_inst.visible = true
@@ -223,6 +256,10 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			continue
 
 		slot.age += dt
+		if slot.stage == 0:
+			_step_hinge_topple(slot, dt, events)
+			continue
+
 		slot.vel.y -= GRAVITY * dt
 		slot.pos += slot.vel * dt
 		slot.rot_angle += slot.ang_vel * dt
@@ -290,6 +327,43 @@ func step(grid: VoxelGrid, dt: float) -> Array[Dictionary]:
 			slot.array_mesh.clear_surfaces()
 
 	return events
+
+
+func _step_hinge_topple(slot: FallingChunkSlot, dt: float, events: Array[Dictionary]) -> void:
+	if not slot.emitted_creak:
+		slot.emitted_creak = true
+		events.append({
+			"type": "collapse_creak",
+			"pos": slot.hinge_world,
+			"count": slot.voxel_count,
+			"dominant_mat": slot.dominant_mat,
+		})
+
+	slot.topple_elapsed += dt
+	var u: float = clampf(slot.topple_elapsed / maxf(0.15, slot.topple_dur), 0.0, 1.0)
+	var ease_u: float = u * u * (0.35 + 0.65 * u)
+	slot.rot_angle = slot.topple_target_angle * ease_u
+	var basis := Basis(slot.rot_axis, slot.rot_angle)
+	slot.pos = slot.hinge_world + basis * slot.com_from_hinge
+	slot.mesh_inst.transform = Transform3D(basis, slot.pos)
+
+	slot.topple_dust_accum += dt
+	if slot.topple_dust_accum >= 0.11:
+		slot.topple_dust_accum = 0.0
+		events.append({
+			"type": "collapse_topple_dust",
+			"pos": slot.hinge_world + Vector3(0.0, 0.35, 0.0),
+			"count": slot.voxel_count,
+			"spread_x": maxf(1.8, slot.spread_x),
+		})
+
+	if u >= 1.0:
+		slot.stage = 1
+		var omega: float = (slot.topple_target_angle / maxf(0.15, slot.topple_dur)) * 2.1
+		var lever: Vector3 = basis * slot.com_from_hinge
+		var tangential: Vector3 = (slot.rot_axis * omega).cross(lever)
+		slot.vel = tangential + slot.away_dir * 2.4 + Vector3(0.0, -1.8, 0.0)
+		slot.ang_vel = clampf(omega * 0.85, 1.0, 2.8)
 
 
 static func _is_structure_cell(grid: VoxelGrid, cell: Vector3i) -> bool:

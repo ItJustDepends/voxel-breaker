@@ -448,6 +448,8 @@ static func append_crater_and_unlock_events(
 						"score": 1000,
 						"ball_id": ball.id,
 						"dmg_mult": ball.dmg_mult,
+						"core_cluster_destroyed": bool(cb.get("core_cluster_destroyed", true)),
+						"remaining_cores": int(cb.get("remaining_cores", 0)),
 					})
 		var rtp_var: Variant = crater_dict.get("rocket_tank_positions", [])
 		if rtp_var is Array:
@@ -547,6 +549,8 @@ static func apply_voxel_hit_events(
 			"worker_shot": ball.worker_shot,
 			"extra_broken": extra_broken,
 			"crater_cells": dmg_res.get("crater_cells", []),
+			"core_cluster_destroyed": bool(dmg_res.get("core_cluster_destroyed", false)),
+			"remaining_cores": int(dmg_res.get("remaining_cores", grid.remaining_cores)),
 		}
 		if dmg_res.has("rubble_positions"):
 			brk_ev["rubble_positions"] = dmg_res["rubble_positions"]

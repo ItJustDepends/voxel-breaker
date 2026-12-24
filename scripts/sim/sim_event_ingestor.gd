@@ -188,6 +188,10 @@ func _ingest_phys_brick_break(
 	ev["combo"] = sim.combo
 	ev["score_add"] = awarded
 	ev["scrap_add"] = scrap_gained
+	if not ev.has("remaining_cores"):
+		ev["remaining_cores"] = sim.grid.remaining_cores
+	if int(ev.get("kind", 0)) == VoxelTypes.BrickKind.CORE and not ev.has("core_cluster_destroyed"):
+		ev["core_cluster_destroyed"] = false
 	award_special_break_currencies(sim, ev, out_events)
 	out_events.append(ev)
 	if is_player_hit and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
@@ -309,6 +313,8 @@ func ingest_secondary_events(
 			ev["combo"] = sim.combo
 			ev["score_add"] = awarded
 			ev["scrap_add"] = scrap_g
+			if not ev.has("remaining_cores"):
+				ev["remaining_cores"] = sim.grid.remaining_cores
 		elif et == "poison_corrode_break" or et == "void_crush_break":
 			var p_awarded: int = 0
 			var p_scrap: float = 0.0
@@ -510,6 +516,8 @@ func award_special_break_currencies(sim: Variant, ev: Dictionary, out_events: Ar
 	var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD))
 	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
 	if kind == VoxelTypes.BrickKind.CORE:
+		if not bool(ev.get("core_cluster_destroyed", true)):
+			return
 		var before_u: Dictionary = capture_unlock_snapshot(sim)
 		sim.economy.add_core_shards(1, "cores")
 		out_events.append({

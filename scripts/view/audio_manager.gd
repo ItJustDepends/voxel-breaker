@@ -25,13 +25,13 @@ enum {
 	CD_VOID, CD_EVO_IMPACT, CD_EVO_UNLOCK, CD_BOSS_INTRO, CD_BOSS_PHASE, CD_BOSS_DEFEAT,
 	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
 	CD_SPEED_DEFLECT, CD_RESONANCE, CD_ROCKET_HISS, CD_CRANE_SNAP, CD_CRANE_SMASH,
-	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_COUNT
+	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_CREAK, CD_SETTLE, CD_COUNT
 }
 
-const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
-const GRAVITY_REF: float = 28.0
-const BALL_IMPACT_RATE_PER_SEC: float = 24.0
-const BALL_IMPACT_BURST_CAP: float = 6.0
+const DEFAULT_WORLD_POS := Vector3(0.0, 5.0, -18.0)
+const GRAVITY_REF := 28.0
+const BALL_IMPACT_RATE_PER_SEC := 24.0
+const BALL_IMPACT_BURST_CAP := 6.0
 
 var _impact_voices: Array[AudioStreamPlayer] = []
 var _world_voices: Array[AudioStreamPlayer3D] = []
@@ -39,42 +39,40 @@ var _debris_voices: Array[AudioStreamPlayer3D] = []
 var _tti_voice: AudioStreamPlayer3D = null
 var _collapse_voice: AudioStreamPlayer3D = null
 var _music: MusicDirectorScript = null
-var _impact_cursor: int = 0
-var _world_cursor: int = 0
-var _debris_cursor: int = 0
+var _impact_cursor := 0
+var _world_cursor := 0
+var _debris_cursor := 0
 
-var _streams: Dictionary = {}
+var _streams := {}
 var _rng := RandomNumberGenerator.new()
-var _cat_last_ms: PackedInt64Array = PackedInt64Array()
-var _ball_impact_tokens: float = BALL_IMPACT_BURST_CAP
-var _ball_impact_refill_ms: int = 0
-var _initialized: bool = false
-var _is_silent_env: bool = false
+var _cat_last_ms := PackedInt64Array()
+var _ball_impact_tokens := BALL_IMPACT_BURST_CAP
+var _ball_impact_refill_ms := 0
+var _initialized := false
+var _is_silent_env := false
 
-# Per-frame destruction aggregator (zero runtime allocations)
-var _frame_break_count: int = 0
-var _frame_pos_sum: Vector3 = Vector3.ZERO
-var _frame_min_x: float = 1e9
-var _frame_max_x: float = -1e9
-var _frame_mat_counts: PackedInt32Array = PackedInt32Array()
-var _frame_has_direct: bool = false
-var _frame_direct_pos: Vector3 = DEFAULT_WORLD_POS
-var _frame_direct_mat: int = AUDIO_STONE
-var _frame_direct_combo: int = 0
-var _frame_has_core: bool = false
-var _frame_source_mask: int = 0
+var _frame_break_count := 0
+var _frame_pos_sum := Vector3.ZERO
+var _frame_min_x := 1e9
+var _frame_max_x := -1e9
+var _frame_mat_counts := PackedInt32Array()
+var _frame_has_direct := false
+var _frame_direct_pos := DEFAULT_WORLD_POS
+var _frame_direct_mat := AUDIO_STONE
+var _frame_direct_combo := 0
+var _frame_has_core := false
+var _frame_source_mask := 0
 
-# Fixed 48-slot timed granular debris-clatter scheduler (zero heap churn)
-var _grain_active: PackedByteArray = PackedByteArray()
-var _grain_delay: PackedFloat32Array = PackedFloat32Array()
-var _grain_pos: PackedVector3Array = PackedVector3Array()
-var _grain_mat: PackedInt32Array = PackedInt32Array()
-var _grain_vol_db: PackedFloat32Array = PackedFloat32Array()
-var _grain_pitch: PackedFloat32Array = PackedFloat32Array()
-var _grain_kind: PackedByteArray = PackedByteArray()
-var _active_grain_count: int = 0
-var _grain_cooldown: float = 0.0
-var _grain_write_cursor: int = 0
+var _grain_active := PackedByteArray()
+var _grain_delay := PackedFloat32Array()
+var _grain_pos := PackedVector3Array()
+var _grain_mat := PackedInt32Array()
+var _grain_vol_db := PackedFloat32Array()
+var _grain_pitch := PackedFloat32Array()
+var _grain_kind := PackedByteArray()
+var _active_grain_count := 0
+var _grain_cooldown := 0.0
+var _grain_write_cursor := 0
 
 
 func _ready() -> void:
@@ -751,6 +749,14 @@ func play_collapse_crush(mass: int = 40, pos: Vector3 = Vector3.ZERO) -> void:
 		_play_impact(&"collapse_crush", -5.8, pit * 0.92)
 
 
+func play_structure_creak(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_cd(CD_CREAK, 180, &"structure_creak", pos, -2.0, _rr(0.90, 1.08))
+
+
+func play_rubble_settle(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_cd(CD_SETTLE, 220, &"rubble_settle", pos, -3.4, _rr(0.92, 1.10))
+
+
 func play_dash() -> void:
 	_play_impact_now(&"bat_whoosh", -5.8, _rr(1.22, 1.36))
 
@@ -799,24 +805,24 @@ func play_stage_clear() -> void:
 	_play_impact_now(&"stage_clear", -1.6)
 
 
-func _play_impact_now(key: StringName, volume_db: float, pitch_scale: float = 1.0) -> void:
+func _play_impact_now(key: StringName, v_db: float, p: float = 1.0) -> void:
 	if _ready_to_play():
-		_play_impact(key, volume_db, pitch_scale)
+		_play_impact(key, v_db, p)
 
 
-func _play_impact_cd(slot: int, min_ms: int, key: StringName, volume_db: float, pitch_scale: float = 1.0) -> void:
+func _play_impact_cd(slot: int, min_ms: int, key: StringName, v_db: float, p: float = 1.0) -> void:
 	if _try_cooldown_slot(slot, min_ms):
-		_play_impact(key, volume_db, pitch_scale)
+		_play_impact(key, v_db, p)
 
 
-func _play_world_now(key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
+func _play_world_now(key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
 	if _ready_to_play():
-		_play_world(key, _world_pos(pos), volume_db, pitch_scale)
+		_play_world(key, _world_pos(pos), v_db, p)
 
 
-func _play_world_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
+func _play_world_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
 	if _try_cooldown_slot(slot, min_ms):
-		_play_world(key, _world_pos(pos), volume_db, pitch_scale)
+		_play_world(key, _world_pos(pos), v_db, p)
 
 
 func _play_hero_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, imp_db: float, w_db: float, p_lo: float, p_hi: float) -> void:
@@ -827,10 +833,10 @@ func _play_hero_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, imp_db
 		_play_world(key, pos, w_db, _rr(p_lo, p_hi))
 
 
-func _play_world_budget(slot: int, min_ms: int, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
-	var duck_db: float = _try_ball_impact_slot(slot, min_ms)
-	if duck_db >= -100.0:
-		_play_world(key, _world_pos(pos), volume_db + duck_db, pitch_scale)
+func _play_world_budget(slot: int, min_ms: int, key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
+	var d_db: float = _try_ball_impact_slot(slot, min_ms)
+	if d_db >= -100.0:
+		_play_world(key, _world_pos(pos), v_db + d_db, p)
 
 
 func _try_cooldown_slot(slot: int, min_ms: int) -> bool:

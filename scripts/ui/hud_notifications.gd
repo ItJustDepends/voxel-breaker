@@ -77,6 +77,7 @@ var _callout_timer: float = 0.0
 var _callout_duration: float = 0.9
 var _callout_priority: int = 0
 var _callout_active: bool = false
+var _last_announced_cores: int = -1
 
 var _toast_panel: PanelContainer
 var _toast_title: Label
@@ -178,6 +179,7 @@ func step_timers(delta: float) -> void:
 func hide_stage_banner(reset_stage: bool = false) -> void:
 	if reset_stage:
 		last_banner_stage = -1
+		_last_announced_cores = -1
 	_banner_timer = 0.0
 	if _banner_wrap != null:
 		_banner_wrap.visible = false
@@ -320,6 +322,7 @@ func show_currency_unlock_banner(display_name: String, icon_id: String, desc: St
 func show_stage_banner(stage_num: int, stage_title_upper: String, core_count: int) -> void:
 	if _banner_wrap == null:
 		return
+	_last_announced_cores = maxi(1, core_count)
 	_banner_title.text = "STAGE %d: %s" % [stage_num, stage_title_upper]
 	_banner_sub.text = "SHATTER ALL %d ARMORED CORES  ·  TAB / Y   WORKSHOP" % maxi(1, core_count)
 	_banner_timer = 2.6
@@ -489,11 +492,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			elif bool(ev.get("meteor", false)):
 				trigger_callout("METEOR BALL!", Color(1.0, 0.48, 0.14, 1.0), 5, 1.15)
 			elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
-				trigger_callout("SWEET SPOT!", COL_GOLD, 4, 1.0)
-			elif grade == VoxelTypes.HitGrade.GOOD:
-				trigger_callout("SOLID HIT!", COL_CYAN, 2, 0.7)
-			elif grade == VoxelTypes.HitGrade.BUNT:
-				trigger_callout("BUNT", Color(0.65, 0.9, 1.0), 1, 0.55)
+				trigger_callout("SWEET SPOT!", COL_GOLD, 4, 0.90)
 		"brick_break":
 			var kind: int = int(ev.get("kind", 0))
 			var combo_val: int = int(ev.get("combo", 0))
@@ -501,10 +500,14 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			if popups != null and scrap_add > 0.0 and ev.has("pos"):
 				popups.spawn_scrap(ev["pos"], scrap_add, kind == VoxelTypes.BrickKind.CORE)
 			if kind == VoxelTypes.BrickKind.CORE:
-				trigger_callout("FINAL CORE SHATTERED!" if rem_cores <= 0 else "CORE SHATTERED! %d LEFT" % rem_cores, Color(1.0, 0.26, 0.72, 1.0), 5, 1.25)
+				var cluster_done: bool = bool(ev.get("core_cluster_destroyed", false))
+				var ev_rem: int = int(ev.get("remaining_cores", rem_cores))
+				if cluster_done and (_last_announced_cores < 0 or ev_rem < _last_announced_cores):
+					_last_announced_cores = ev_rem
+					trigger_callout("FINAL CORE SHATTERED!" if ev_rem <= 0 else "CORE SHATTERED! %d LEFT" % ev_rem, Color(1.0, 0.26, 0.72, 1.0), 6, 1.25)
 				return Color(1.0, 0.26, 0.72, 1.0)
-			elif combo_val >= 10 and (combo_val % 10 == 0):
-				trigger_callout("COMBO x%d!" % combo_val, COL_CYAN if combo_val < 20 else COL_GOLD, 3, 0.85)
+			elif combo_val >= 25 and (combo_val % 25 == 0):
+				trigger_callout("COMBO x%d!" % combo_val, COL_GOLD, 3, 0.85)
 		"reaction":
 			var rname: String = str(ev.get("reaction", ""))
 			var rscrap: float = float(ev.get("scrap_add", ev.get("score_add", 400.0)))
@@ -517,11 +520,12 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 		"collapse":
 			var c_cnt: int = int(ev.get("count", ev.get("voxel_count", 0)))
 			var c_scrap: float = float(ev.get("scrap_add", 0.0))
-			if popups != null and ev.has("pos") and c_scrap > 0.0:
-				popups.spawn_tagged(ev["pos"], "COLLAPSE +%s!" % BigNumScript.fmt(c_scrap), Color(1.0, 0.48, 0.14, 1.0), 24, 1.35, 2)
-			if c_cnt >= 12:
-				trigger_callout("COLLAPSE! +%s SCRAP" % BigNumScript.fmt(c_scrap) if c_scrap > 0.0 else "COLLAPSE! %d VOXELS" % c_cnt, COL_GOLD, 4, 1.1)
+			if c_cnt >= 100:
+				var mega_txt: String = "MEGA COLLAPSE! %d VOXELS · +%s" % [c_cnt, BigNumScript.fmt(c_scrap)] if c_scrap > 0.0 else "MEGA COLLAPSE! %d VOXELS" % c_cnt
+				trigger_callout(mega_txt, COL_GOLD, 6, 1.40)
 				return COL_GOLD
+			elif popups != null and ev.has("pos") and (c_scrap > 0.0 or c_cnt >= 4):
+				popups.spawn_collapse(ev["pos"], c_scrap, c_cnt)
 		"golden_pinata_spawn", "golden_pinata_spawned":
 			trigger_callout("GOLDEN VOXEL PINATA! SMASH IT!", COL_GOLD, 6, 1.6)
 		"golden_pinata_smashed":
@@ -593,10 +597,9 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var new_t: int = int(ev.get("tier", 1))
 			trigger_callout("★ TIER %d EVOLUTION UNLOCKED!" % (new_t + 1), COL_GOLD, 6, 1.55)
 		"final_core_shatter":
+			_last_announced_cores = 0
 			trigger_callout("FINAL CORE SHATTERED!", Color(1.0, 0.26, 0.72, 1.0), 6, 1.3)
 			return Color(1.0, 0.26, 0.72, 1.0)
-		"explosion":
-			trigger_callout("CHAIN BLAST!", Color(1.0, 0.48, 0.14, 1.0), 3, 0.75)
 		"stage_clear":
 			show_stage_summary(ev)
 			trigger_callout("★ NEW RECORD! FORTRESS DEMOLISHED!" if bool(ev.get("is_new_record", false)) else "FORTRESS DEMOLISHED!", COL_GOLD if bool(ev.get("is_new_record", false)) else COL_GREEN, 6, 1.35)
@@ -684,10 +687,10 @@ func _build_banners() -> void:
 
 
 func _build_callout_and_toast() -> void:
-	# Dynamic Center-Upper Callout
-	_callout_wrap = _make_center_band(0.25, 0.41)
+	# Dynamic Upper-Skyline Callout (clear of center building silhouette & crosshair)
+	_callout_wrap = _make_center_band(0.08, 0.16)
 	_callout_wrap.visible = false
-	_callout_label = _make_label("SWEET SPOT!", 44, COL_GOLD)
+	_callout_label = _make_label("SWEET SPOT!", 34, COL_GOLD)
 	_callout_label.add_theme_constant_override("outline_size", 8)
 	_callout_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.08, 0.95))
 	_callout_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

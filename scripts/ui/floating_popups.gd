@@ -2,14 +2,16 @@ class_name FloatingPopups
 extends Control
 
 ## 32-slot zero-allocation pooled 3D->2D floating Multi-Currency & Event popups.
-## Aggregates rapid micro-hits within 80ms & 1.5 world units into crisp legible totals
-## and supports distinct colors per currency (Scrap, Shards, Essence, Permits, Relics).
+## Aggregates rapid micro-hits and consecutive collapses within 0.45s & 4.5 world units
+## into crisp legible totals with strict active-popup caps (10 Full / 5 Compact).
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 
 const POOL_SIZE: int = 32
-const AGG_WINDOW_SEC: float = 0.08
-const AGG_DIST_SQ: float = 2.25 # 1.5^2
+const MAX_ACTIVE_FULL: int = 10
+const MAX_ACTIVE_COMPACT: int = 5
+const AGG_WINDOW_SEC: float = 0.45
+const AGG_DIST_SQ: float = 20.25 # 4.5^2
 
 const COL_SCRAP := Color(1.0, 0.90, 0.42, 1.0)
 const COL_SHARDS := Color(1.0, 0.34, 0.82, 1.0)
@@ -28,6 +30,7 @@ var _world_pos: PackedVector3Array = PackedVector3Array()
 var _age: PackedFloat32Array = PackedFloat32Array()
 var _duration: PackedFloat32Array = PackedFloat32Array()
 var _amount: PackedFloat64Array = PackedFloat64Array()
+var _extra_count: PackedInt32Array = PackedInt32Array()
 var _kind: PackedInt32Array = PackedInt32Array() # 0=scrap, 1=crit, 2=collapse, 3=reaction, 4=golden, 5=orbital, 6..9=currencies
 var _last_agg_time: PackedFloat64Array = PackedFloat64Array()
 var _clock: float = 0.0
@@ -44,6 +47,8 @@ func _ready() -> void:
 	_age.resize(POOL_SIZE)
 	_duration.resize(POOL_SIZE)
 	_amount.resize(POOL_SIZE)
+	_extra_count.resize(POOL_SIZE)
+	_extra_count.fill(0)
 	_kind.resize(POOL_SIZE)
 	_last_agg_time.resize(POOL_SIZE)
 
@@ -104,6 +109,37 @@ func spawn_scrap(pos: Vector3, amount: float, is_crit: bool = false) -> void:
 	out_lbl.add_theme_color_override("font_color", COL_CRIT if is_crit else COL_SCRAP)
 	out_lbl.modulate.a = 1.0
 	out_lbl.visible = true
+
+
+func spawn_collapse(pos: Vector3, scrap_amount: float, voxel_count: int) -> void:
+	if _density == 0 or _labels.is_empty():
+		return
+	for i: int in range(POOL_SIZE):
+		if _active[i] == 1 and _kind[i] == 2:
+			if (_clock - _last_agg_time[i]) <= AGG_WINDOW_SEC and _world_pos[i].distance_squared_to(pos) <= AGG_DIST_SQ:
+				_amount[i] += maxf(0.0, scrap_amount)
+				_extra_count[i] += maxi(0, voxel_count)
+				_age[i] = minf(_age[i], 0.12)
+				_last_agg_time[i] = _clock
+				_labels[i].text = ("COLLAPSE +%s!" % BigNumScript.fmt(_amount[i])) if _amount[i] > 0.0 else ("COLLAPSE %d VOX!" % _extra_count[i])
+				return
+
+	var slot: int = _alloc_slot()
+	_active[slot] = 1
+	_world_pos[slot] = pos + Vector3(0.0, 0.85, 0.0)
+	_age[slot] = 0.0
+	_duration[slot] = 1.25
+	_amount[slot] = maxf(0.0, scrap_amount)
+	_extra_count[slot] = maxi(0, voxel_count)
+	_kind[slot] = 2
+	_last_agg_time[slot] = _clock
+
+	var lbl: Label = _labels[slot]
+	lbl.text = ("COLLAPSE +%s!" % BigNumScript.fmt(_amount[slot])) if _amount[slot] > 0.0 else ("COLLAPSE %d VOX!" % _extra_count[slot])
+	lbl.add_theme_font_size_override("font_size", 23)
+	lbl.add_theme_color_override("font_color", COL_COLLAPSE)
+	lbl.modulate.a = 1.0
+	lbl.visible = true
 
 
 func spawn_currency(pos: Vector3, currency_id: String, amount: float) -> void:
@@ -185,17 +221,33 @@ func step_and_project(camera: Camera3D, delta: float) -> void:
 		lbl.modulate.a = 1.0 if t < 0.65 else clampf((1.0 - t) / 0.35, 0.0, 1.0)
 
 
+func get_active_count() -> int:
+	var n: int = 0
+	for i: int in range(mini(POOL_SIZE, _active.size())):
+		if _active[i] == 1:
+			n += 1
+	return n
+
+
 func _alloc_slot() -> int:
+	var cap: int = MAX_ACTIVE_COMPACT if _density == 1 else MAX_ACTIVE_FULL
+	var active_cnt: int = 0
+	var oldest_active: int = -1
+	var max_age: float = -1.0
+	for i: int in range(POOL_SIZE):
+		if _active[i] == 1:
+			active_cnt += 1
+			if _age[i] > max_age:
+				max_age = _age[i]
+				oldest_active = i
+	if active_cnt >= cap and oldest_active >= 0:
+		_cursor = (oldest_active + 1) % POOL_SIZE
+		return oldest_active
 	for i: int in range(POOL_SIZE):
 		var idx: int = (_cursor + i) % POOL_SIZE
 		if _active[idx] == 0:
 			_cursor = (idx + 1) % POOL_SIZE
 			return idx
-	var oldest: int = 0
-	var max_age: float = -1.0
-	for i: int in range(POOL_SIZE):
-		if _age[i] > max_age:
-			max_age = _age[i]
-			oldest = i
-	_cursor = (oldest + 1) % POOL_SIZE
-	return oldest
+	var fallback: int = maxi(0, oldest_active)
+	_cursor = (fallback + 1) % POOL_SIZE
+	return fallback

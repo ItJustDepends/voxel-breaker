@@ -1011,25 +1011,27 @@ func _register_single_core_cell(i: int, x: int, y: int, z: int) -> void:
 	_cores_dirty = true
 
 
-func _unregister_core_cell(i: int) -> void:
+func _unregister_core_cell(i: int) -> bool:
 	if not _cell_to_cluster.has(i):
-		return
+		return false
 	var cid: int = int(_cell_to_cluster[i])
 	_cell_to_cluster.erase(i)
 	if not _cluster_cells.has(cid):
-		return
+		return false
 	var arr: PackedInt32Array = _cluster_cells[cid]
 	var next_arr := PackedInt32Array()
 	for ci: int in arr:
 		if ci != i:
 			next_arr.append(ci)
-	if next_arr.is_empty():
+	var destroyed: bool = next_arr.is_empty()
+	if destroyed:
 		_cluster_cells.erase(cid)
 		_cluster_centers.erase(cid)
 		remaining_cores = maxi(0, remaining_cores - 1)
 	else:
 		_cluster_cells[cid] = next_arr
 	_cores_dirty = true
+	return destroyed
 
 
 func _rebuild_core_clusters() -> void:

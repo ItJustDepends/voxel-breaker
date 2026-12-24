@@ -9,6 +9,10 @@ const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visua
 
 const SUB_VOXEL: float = 0.085
 const CHARACTER_HEIGHT: float = 1.85
+const MAX_DASH_GHOSTS: int = 3
+const DASH_GHOST_LIFE: float = 0.22
+const DASH_LEAN_PITCH: float = 0.628 # 36 degrees aerodynamic sprint/dash lean
+const HERO_POSE_DUR: float = 0.14
 
 # Element & Meteor visual colors
 const COL_DEFAULT := Color(0.28, 0.94, 1.0)
@@ -84,6 +88,15 @@ var _last_visual_tier: int = -1
 var _last_charge_bars: int = -1
 var _dash_dust_timer: float = 0.0
 var _step_dust_side: int = 0
+var _hero_pose_timer: float = 0.0
+var _hero_pose_meteor: bool = false
+var _land_crouch_t: float = 0.0
+var _dash_ghosts: Array[MeshInstance3D] = []
+var _dash_ghost_mats: Array[StandardMaterial3D] = []
+var _dash_ghost_age: PackedFloat32Array = PackedFloat32Array()
+var _dash_ghost_cursor: int = 0
+var _dash_ghost_cd: float = 0.0
+var _last_accent_col: Color = COL_DEFAULT
 var _rng := RandomNumberGenerator.new()
 
 
@@ -211,6 +224,32 @@ func _build_skeleton_and_meshes() -> void:
 	_charge_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_charge_ring.visible = false
 	add_child(_charge_ring)
+	_build_dash_ghosts()
+
+
+func _build_dash_ghosts() -> void:
+	_dash_ghosts.clear()
+	_dash_ghost_mats.clear()
+	_dash_ghost_age.resize(MAX_DASH_GHOSTS)
+	_dash_ghost_age.fill(DASH_GHOST_LIFE + 1.0)
+	var ghost_box := BoxMesh.new()
+	ghost_box.size = Vector3(0.62, 1.48, 0.44)
+	for i: int in range(MAX_DASH_GHOSTS):
+		var gm := StandardMaterial3D.new()
+		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		gm.albedo_color = Color(0.28, 0.94, 1.0, 0.0)
+		var mi := MeshInstance3D.new()
+		mi.name = "DashGhost_%d" % i
+		mi.mesh = ghost_box
+		mi.material_override = gm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.top_level = true
+		mi.visible = false
+		add_child(mi)
+		_dash_ghosts.append(mi)
+		_dash_ghost_mats.append(gm)
 
 
 func _build_torso_and_armor(pal: Dictionary) -> void:
@@ -795,9 +834,33 @@ func reset_pose(world_pos: Vector3, yaw: float) -> void:
 	_smear_vert.visible = false
 	_bunt_barrier.visible = false
 	_charge_ratio = 0.0
+	_hero_pose_timer = 0.0
+	_land_crouch_t = 0.0
+	_dash_ghost_cd = 0.0
+	for i: int in range(_dash_ghosts.size()):
+		_dash_ghost_age[i] = DASH_GHOST_LIFE + 1.0
+		_dash_ghosts[i].visible = false
 	if _charge_ring != null:
 		_charge_ring.visible = false
 	set_camera_distance_fade(1.0)
+
+
+func trigger_hero_hit_pose(is_meteor: bool = false, debris_vfx: DebrisVfx = null) -> void:
+	_ensure_built()
+	_hero_pose_timer = HERO_POSE_DUR
+	_hero_pose_meteor = is_meteor
+	_squash_y = 1.12 if is_meteor else 1.08
+	if debris_vfx != null:
+		var ring_col: Color = COL_METEOR if is_meteor else Color(1.0, 0.90, 0.24, 0.96)
+		debris_vfx.emit_feet_shockwave(global_position, ring_col)
+
+
+func get_active_dash_ghost_count() -> int:
+	var n: int = 0
+	for g: MeshInstance3D in _dash_ghosts:
+		if g.visible:
+			n += 1
+	return n
 
 
 func set_charge_ratio(ratio: float) -> void:
@@ -936,39 +999,51 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 	position = vis_pos
 	rotation = Vector3(0.0, p.aim_yaw, 0.0)
 
-	# Detect dash & jump/land transitions for juicy squash/stretch + voxel boot-dust
+	# Detect dash & jump/land transitions for juicy squash/stretch + voxel boot-dust + afterimages
 	if p.dashing and not _was_dashing:
-		_squash_y = 0.88
+		_squash_y = 0.84
 		_dash_dust_timer = 0.0
+		_dash_ghost_cd = 0.0
+		_spawn_dash_ghost(vis_pos)
 		if debris_vfx != null:
 			var dash_dir := Vector3(p.vel.x, 0.0, p.vel.z)
 			if dash_dir.length_squared() < 0.01:
 				dash_dir = -global_basis.z
-			debris_vfx.spawn_boot_dust(vis_pos, dash_dir.normalized(), 7, true)
+			debris_vfx.spawn_boot_dust(vis_pos, dash_dir.normalized(), 8, true)
 	elif not p.grounded and _was_grounded and p.vel.y > 1.5:
-		# Jump takeoff stretch
-		_squash_y = 1.14
-		if debris_vfx != null:
-			debris_vfx.spawn_boot_dust(vis_pos, Vector3.ZERO, 5, false)
-	elif p.grounded and not _was_grounded:
-		# Landing compression
-		_squash_y = 0.82
+		# Takeoff spring stretch + upward burst
+		_squash_y = 1.18
+		_land_crouch_t = 0.0
 		if debris_vfx != null:
 			debris_vfx.spawn_boot_dust(vis_pos, Vector3.ZERO, 6, false)
+	elif p.grounded and not _was_grounded:
+		# Crisp landing compression squash + boot dust puff
+		_squash_y = 0.74
+		_land_crouch_t = 0.16
+		if debris_vfx != null:
+			debris_vfx.spawn_boot_dust(vis_pos, Vector3.ZERO, 8, false)
 
-	if p.dashing and debris_vfx != null:
-		_dash_dust_timer -= dt
-		if _dash_dust_timer <= 0.0:
-			_dash_dust_timer = 0.045
-			debris_vfx.spawn_boot_dust(vis_pos, Vector3(p.vel.x, 0.0, p.vel.z).normalized(), 3, false)
+	if p.dashing:
+		_dash_ghost_cd -= dt
+		if _dash_ghost_cd <= 0.0:
+			_dash_ghost_cd = 0.055
+			_spawn_dash_ghost(vis_pos)
+		if debris_vfx != null:
+			_dash_dust_timer -= dt
+			if _dash_dust_timer <= 0.0:
+				_dash_dust_timer = 0.045
+				debris_vfx.spawn_boot_dust(vis_pos, Vector3(p.vel.x, 0.0, p.vel.z).normalized(), 3, false)
 
+	_tick_dash_ghosts(dt)
+	_hero_pose_timer = maxf(0.0, _hero_pose_timer - dt)
+	_land_crouch_t = maxf(0.0, _land_crouch_t - dt)
 	_was_grounded = p.grounded
 	_was_dashing = p.dashing
 
 	# Critically-damped squash/stretch spring back to 1.0
-	var sq_force: float = (1.0 - _squash_y) * 180.0 - _squash_vel * 18.0
+	var sq_force: float = (1.0 - _squash_y) * 185.0 - _squash_vel * 18.0
 	_squash_vel += sq_force * dt
-	_squash_y = clampf(_squash_y + _squash_vel * dt, 0.76, 1.22)
+	_squash_y = clampf(_squash_y + _squash_vel * dt, 0.72, 1.24)
 	var inv_xz: float = 1.0 / sqrt(maxf(0.5, _squash_y))
 	_pelvis.scale = Vector3(inv_xz, _squash_y, inv_xz)
 
@@ -977,22 +1052,52 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 	var horiz_speed: float = Vector2(p.vel.x, p.vel.z).length()
 	var move_ratio: float = clampf(horiz_speed / 11.5, 0.0, 1.4)
 
-	# Velocity lean (pitch forward/back, roll left/right)
-	var target_pitch: float = clampf(-local_vel.z * 0.020, -0.32, 0.34)
-	var target_roll: float = clampf(-local_vel.x * 0.022, -0.30, 0.30)
+	# Velocity lean (aggressive 36 deg forward aerodynamic lean during dash!)
+	var target_pitch: float = clampf(-local_vel.z * 0.028, -0.36, 0.42)
+	var target_roll: float = clampf(-local_vel.x * 0.026, -0.34, 0.34)
 	if p.dashing:
-		target_pitch *= 1.65
-		target_roll *= 1.55
-	var lean_t: float = clampf(dt * 14.0, 0.0, 1.0)
+		target_pitch = DASH_LEAN_PITCH
+		target_roll = clampf(-local_vel.x * 0.032, -0.44, 0.44)
+	var lean_t: float = clampf(dt * 15.0, 0.0, 1.0)
 	_lean_pitch = lerpf(_lean_pitch, target_pitch, lean_t)
 	_lean_roll = lerpf(_lean_roll, target_roll, lean_t)
 
-	_sync_lower_body_pose(p, vis_pos, horiz_speed, move_ratio, dt, debris_vfx)
-	_sync_upper_body_swing(sim, p)
+	_sync_lower_body_pose(sim, p, vis_pos, horiz_speed, move_ratio, dt, debris_vfx)
+	_sync_upper_body_swing(sim, p, horiz_speed, move_ratio)
 	_sync_charge_aura()
 
 
+func _spawn_dash_ghost(world_pos: Vector3) -> void:
+	if _dash_ghosts.is_empty():
+		return
+	var idx: int = _dash_ghost_cursor
+	_dash_ghost_cursor = (_dash_ghost_cursor + 1) % MAX_DASH_GHOSTS
+	var g: MeshInstance3D = _dash_ghosts[idx]
+	var gm: StandardMaterial3D = _dash_ghost_mats[idx]
+	var b := Basis(Vector3.UP, rotation.y) * Basis(Vector3.RIGHT, DASH_LEAN_PITCH * 0.85)
+	g.global_transform = Transform3D(b, world_pos + Vector3(0.0, 0.92, 0.0))
+	gm.albedo_color = Color(_last_accent_col.r, _last_accent_col.g, _last_accent_col.b, 0.48)
+	_dash_ghost_age[idx] = 0.0
+	g.visible = true
+
+
+func _tick_dash_ghosts(dt: float) -> void:
+	for i: int in range(_dash_ghosts.size()):
+		if not _dash_ghosts[i].visible:
+			continue
+		_dash_ghost_age[i] += dt
+		var t: float = _dash_ghost_age[i] / DASH_GHOST_LIFE
+		if t >= 1.0:
+			_dash_ghosts[i].visible = false
+			continue
+		var c: Color = _dash_ghost_mats[i].albedo_color
+		c.a = (1.0 - t) * 0.46
+		_dash_ghost_mats[i].albedo_color = c
+		_dash_ghosts[i].scale = Vector3(1.0 - t * 0.14, 1.0 - t * 0.08, 1.0 - t * 0.14)
+
+
 func _sync_lower_body_pose(
+	sim: GameSim,
 	p: VoxelTypes.PlayerState,
 	vis_pos: Vector3,
 	horiz_speed: float,
@@ -1001,43 +1106,65 @@ func _sync_lower_body_pose(
 	debris_vfx: DebrisVfx
 ) -> void:
 	var pelvis_y: float = 0.76
+	var pelvis_z: float = 0.0
+	var hip_yaw: float = 0.0
+	var land_dip: float = (_land_crouch_t / 0.16) * 0.14 if _land_crouch_t > 0.0 else 0.0
+
 	if p.grounded:
 		if horiz_speed > 0.45:
 			var prev_sin: float = sin(_stride_phase)
-			_stride_phase += horiz_speed * dt * 1.18
+			_stride_phase += horiz_speed * dt * 1.24
 			var cur_sin: float = sin(_stride_phase)
 			if debris_vfx != null and ((prev_sin <= 0.0 and cur_sin > 0.0) or (prev_sin >= 0.0 and cur_sin < 0.0)):
-				if horiz_speed > 7.5:
+				if horiz_speed > 6.5:
 					_step_dust_side = 1 - _step_dust_side
 					var foot_off := Vector3(-0.15 if _step_dust_side == 0 else 0.15, 0.0, 0.0)
 					debris_vfx.spawn_boot_dust(vis_pos + global_basis * foot_off, Vector3.ZERO, 2, false)
-			var stride_amp: float = clampf(move_ratio, 0.25, 1.15) * 0.74
+			var stride_amp: float = clampf(move_ratio, 0.30, 1.22) * 0.88
 			_l_hip.rotation = Vector3(cur_sin * stride_amp, 0.0, 0.0)
 			_r_hip.rotation = Vector3(-cur_sin * stride_amp, 0.0, 0.0)
-			_l_knee.rotation = Vector3(maxf(0.0, -cur_sin) * 1.05 + 0.14, 0.0, 0.0)
-			_r_knee.rotation = Vector3(maxf(0.0, cur_sin) * 1.05 + 0.14, 0.0, 0.0)
-			pelvis_y = 0.75 + absf(cur_sin) * 0.085 * minf(move_ratio, 1.0)
+			_l_knee.rotation = Vector3(maxf(0.0, -cur_sin) * 1.18 + 0.16 + land_dip * 1.8, 0.0, 0.0)
+			_r_knee.rotation = Vector3(maxf(0.0, cur_sin) * 1.18 + 0.16 + land_dip * 1.8, 0.0, 0.0)
+			pelvis_y = 0.74 + absf(cur_sin) * 0.105 * minf(move_ratio, 1.0) - land_dip
+			hip_yaw = cur_sin * 0.14 * minf(move_ratio, 1.0)
 		else:
 			var breath: float = sin(_time * 3.0) * 0.015
-			pelvis_y = 0.74 - (0.10 if p.bunt_held else 0.03) + breath
-			var knee_bend: float = 0.46 if p.bunt_held else 0.24
-			_l_hip.rotation = Vector3(-knee_bend * 0.55, 0.08, -0.06)
-			_r_hip.rotation = Vector3(-knee_bend * 0.55, -0.08, 0.06)
+			var charge_sink: float = _charge_ratio * 0.08
+			pelvis_y = 0.74 - (0.10 if p.bunt_held else 0.03) - charge_sink - land_dip + breath
+			var knee_bend: float = (0.48 if p.bunt_held else 0.24) + _charge_ratio * 0.30 + land_dip * 2.2
+			# Back-foot stance shift while coiling charge
+			var back_shift: float = _charge_ratio * 0.26
+			_l_hip.rotation = Vector3(-knee_bend * 0.55 - back_shift * 0.4, 0.10, -0.08)
+			_r_hip.rotation = Vector3(-knee_bend * 0.55 + back_shift * 0.5, -0.14 - back_shift * 0.4, 0.08)
 			_l_knee.rotation = Vector3(knee_bend, 0.0, 0.0)
-			_r_knee.rotation = Vector3(knee_bend, 0.0, 0.0)
+			_r_knee.rotation = Vector3(knee_bend + back_shift * 0.4, 0.0, 0.0)
 	else:
-		var tuck: float = clampf(0.55 + p.vel.y * 0.03, 0.28, 0.92)
-		_l_hip.rotation = Vector3(-tuck * 0.75, 0.0, -0.08)
-		_r_hip.rotation = Vector3(-tuck * 0.45, 0.0, 0.08)
-		_l_knee.rotation = Vector3(tuck * 1.15, 0.0, 0.0)
-		_r_knee.rotation = Vector3(tuck * 0.90, 0.0, 0.0)
-		pelvis_y = 0.78
+		# Athletic tucked airborne pose with lead-knee drive
+		var tuck: float = clampf(0.62 + p.vel.y * 0.035, 0.32, 1.02)
+		_l_hip.rotation = Vector3(-tuck * 0.88, 0.0, -0.10)
+		_r_hip.rotation = Vector3(-tuck * 0.42, 0.0, 0.10)
+		_l_knee.rotation = Vector3(tuck * 1.28, 0.0, 0.0)
+		_r_knee.rotation = Vector3(tuck * 0.92, 0.0, 0.0)
+		pelvis_y = 0.80
 
-	_pelvis.position.y = pelvis_y
-	_pelvis.rotation = Vector3(_lean_pitch * 0.45, 0.0, _lean_roll * 0.5)
+	# Kinetic chain: hips fire first ahead of shoulders during swing + forward weight lunge
+	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE:
+		var prog: float = clampf(sim.swing_progress, 0.0, 1.0)
+		var hip_snap: float = 1.0 - pow(1.0 - minf(1.0, prog * 1.45), 3.0)
+		hip_yaw += deg_to_rad(lerpf(-26.0, 34.0, hip_snap))
+		pelvis_z = -0.18 * hip_snap
+	elif _charge_ratio > 0.02:
+		hip_yaw += deg_to_rad(-22.0 * _charge_ratio)
+		pelvis_z = 0.10 * _charge_ratio
+	elif _hero_pose_timer > 0.0:
+		hip_yaw += deg_to_rad(30.0)
+		pelvis_z = -0.16
+
+	_pelvis.position = Vector3(0.0, pelvis_y, pelvis_z)
+	_pelvis.rotation = Vector3(_lean_pitch * 0.52, hip_yaw, _lean_roll * 0.5)
 
 
-func _sync_upper_body_swing(sim: GameSim, p: VoxelTypes.PlayerState) -> void:
+func _sync_upper_body_swing(sim: GameSim, p: VoxelTypes.PlayerState, horiz_speed: float, move_ratio: float) -> void:
 	var swing_prog: float = clampf(sim.swing_progress, 0.0, 1.0)
 	var torso_yaw_deg: float = -26.0
 	var bat_yaw_deg: float = -78.0
@@ -1045,56 +1172,72 @@ func _sync_upper_body_swing(sim: GameSim, p: VoxelTypes.PlayerState) -> void:
 	var bat_roll_deg: float = 32.0
 	var smear_alpha: float = 0.0
 	var is_air_slam: bool = p.air_slam or (not p.grounded and sim.swing_phase != VoxelTypes.SwingPhase.IDLE)
+	var is_running_idle: bool = (
+		p.grounded and horiz_speed > 0.8 and not p.bunt_held
+		and sim.swing_phase == VoxelTypes.SwingPhase.IDLE and _charge_ratio <= 0.02 and _hero_pose_timer <= 0.0
+	)
 
 	if p.bunt_held and sim.swing_phase == VoxelTypes.SwingPhase.IDLE:
-		torso_yaw_deg = 0.0
-		bat_yaw_deg = 0.0
-		bat_pitch_deg = 0.0
-		bat_roll_deg = 0.0
+		torso_yaw_deg = 0.0; bat_yaw_deg = 0.0; bat_pitch_deg = 0.0; bat_roll_deg = 0.0
 		_bat_arm_pivot.position = Vector3(-0.95, 0.34, -0.68)
 		_bunt_barrier.visible = true
 	else:
 		_bunt_barrier.visible = false
 		_bat_arm_pivot.position = Vector3(0.28, 0.36, -0.16)
-		match sim.swing_phase:
-			VoxelTypes.SwingPhase.WINDUP:
-				var e: float = swing_prog * swing_prog
-				torso_yaw_deg = lerpf(-26.0, -52.0, e)
-				bat_yaw_deg = lerpf(-78.0, -10.0 if is_air_slam else -112.0, e)
-				bat_roll_deg = lerpf(32.0, 115.0 if is_air_slam else 48.0, e)
-			VoxelTypes.SwingPhase.ACTIVE:
-				var inv: float = 1.0 - swing_prog
-				var whip: float = 1.0 - inv * inv * inv
-				torso_yaw_deg = lerpf(-52.0, 82.0, whip)
-				bat_yaw_deg = lerpf(-10.0 if is_air_slam else -112.0, 35.0 if is_air_slam else 88.0, whip)
-				bat_roll_deg = lerpf(115.0 if is_air_slam else 48.0, -58.0 if is_air_slam else -14.0, whip)
-				bat_pitch_deg = lerpf(-12.0 if is_air_slam else 12.0, 26.0 if is_air_slam else -8.0, whip)
-				smear_alpha = sin(swing_prog * PI) * 0.92
-			VoxelTypes.SwingPhase.RECOVERY:
-				var inv: float = 1.0 - swing_prog
-				var back: float = 1.0 - inv * inv
-				torso_yaw_deg = lerpf(82.0, -26.0, back)
-				bat_yaw_deg = lerpf(88.0, -78.0, back)
-				bat_roll_deg = lerpf(-14.0, 32.0, back)
-				bat_pitch_deg = lerpf(-8.0, 10.0, back)
-				smear_alpha = maxf(0.0, (1.0 - swing_prog * 3.0) * 0.35)
-			_:
-				var sway: float = sin(_time * 3.2) * 3.5
-				if _charge_ratio > 0.02:
-					var cr: float = _charge_ratio
-					var vib: float = sin(_time * 65.0) * 2.8 * cr
-					torso_yaw_deg = lerpf(-26.0, -68.0, cr) + vib
-					bat_yaw_deg = lerpf(-78.0, -128.0, cr) + vib * 0.7
-					bat_roll_deg = lerpf(32.0, 56.0, cr)
-					bat_pitch_deg = lerpf(10.0, 22.0, cr)
-				else:
-					torso_yaw_deg = -26.0 + sway * 0.5
-					bat_yaw_deg = -78.0 + sway
-					bat_roll_deg = 32.0 + sway * 0.5
-					bat_pitch_deg = 10.0 + (12.0 if not p.grounded else 0.0)
+		if _hero_pose_timer > 0.0 and sim.swing_phase != VoxelTypes.SwingPhase.WINDUP:
+			# Held dramatic hero follow-through pose after Sweet-Spot / Meteor strike!
+			torso_yaw_deg = 74.0 if _hero_pose_meteor else 66.0
+			bat_yaw_deg = 92.0
+			bat_roll_deg = -24.0
+			bat_pitch_deg = -18.0
+			smear_alpha = (_hero_pose_timer / HERO_POSE_DUR) * 0.55
+		else:
+			match sim.swing_phase:
+				VoxelTypes.SwingPhase.WINDUP:
+					var e: float = swing_prog * swing_prog
+					torso_yaw_deg = lerpf(-26.0, -52.0, e)
+					bat_yaw_deg = lerpf(-78.0, -10.0 if is_air_slam else -116.0, e)
+					bat_roll_deg = lerpf(32.0, 118.0 if is_air_slam else 52.0, e)
+				VoxelTypes.SwingPhase.ACTIVE:
+					var inv: float = 1.0 - swing_prog
+					var whip: float = 1.0 - inv * inv * inv
+					torso_yaw_deg = lerpf(-52.0, 68.0, whip)
+					bat_yaw_deg = lerpf(-10.0 if is_air_slam else -116.0, 38.0 if is_air_slam else 94.0, whip)
+					bat_roll_deg = lerpf(118.0 if is_air_slam else 52.0, -60.0 if is_air_slam else -18.0, whip)
+					bat_pitch_deg = lerpf(-12.0 if is_air_slam else 12.0, 26.0 if is_air_slam else -12.0, whip)
+					smear_alpha = sin(swing_prog * PI) * 0.94
+				VoxelTypes.SwingPhase.RECOVERY:
+					var inv: float = 1.0 - swing_prog
+					var back: float = 1.0 - inv * inv
+					torso_yaw_deg = lerpf(68.0, -26.0, back)
+					bat_yaw_deg = lerpf(94.0, -78.0, back)
+					bat_roll_deg = lerpf(-18.0, 32.0, back)
+					bat_pitch_deg = lerpf(-12.0, 10.0, back)
+					smear_alpha = maxf(0.0, (1.0 - swing_prog * 3.0) * 0.35)
+				_:
+					var sway: float = sin(_time * 3.2) * 3.5
+					if _charge_ratio > 0.02:
+						var cr: float = _charge_ratio
+						var vib: float = sin(_time * 74.0) * 3.4 * cr
+						torso_yaw_deg = lerpf(-26.0, -64.0, cr) + vib
+						bat_yaw_deg = lerpf(-78.0, -132.0, cr) + vib * 0.8
+						bat_roll_deg = lerpf(32.0, 58.0, cr)
+						bat_pitch_deg = lerpf(10.0, 24.0, cr)
+					elif is_running_idle:
+						# Counter-rotating athletic torso & shoulder drive while sprinting
+						var run_twist: float = -sin(_stride_phase) * 16.0 * minf(move_ratio, 1.1)
+						torso_yaw_deg = -18.0 + run_twist
+						bat_yaw_deg = -76.0 + run_twist * 0.65
+						bat_roll_deg = 36.0 + absf(sin(_stride_phase)) * 8.0
+						bat_pitch_deg = 14.0
+					else:
+						torso_yaw_deg = -26.0 + sway * 0.5
+						bat_yaw_deg = -78.0 + sway
+						bat_roll_deg = 32.0 + sway * 0.5
+						bat_pitch_deg = 10.0 + (14.0 if not p.grounded else 0.0)
 
-	var tremor_x: float = sin(_time * 185.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0
-	var tremor_y: float = cos(_time * 210.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0
+	var tremor_x: float = (sin(_time * 185.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0) + (sin(_time * 68.0) * 0.018 * _charge_ratio)
+	var tremor_y: float = (cos(_time * 210.0) * 0.035 if sim.hitstop_timer > 0.0 else 0.0) + (cos(_time * 78.0) * 0.015 * _charge_ratio)
 	_torso.rotation = Vector3(_lean_pitch * 0.55 + tremor_x, deg_to_rad(torso_yaw_deg), _lean_roll * 0.5 + tremor_y)
 	_bat_arm_pivot.rotation_degrees = Vector3(bat_pitch_deg, bat_yaw_deg, bat_roll_deg)
 
@@ -1105,12 +1248,19 @@ func _sync_upper_body_swing(sim: GameSim, p: VoxelTypes.PlayerState) -> void:
 		_r_elbow.rotation_degrees = Vector3(32.0, 0.0, 0.0)
 		_l_shoulder.rotation_degrees = Vector3(72.0, 18.0, -12.0)
 		_l_elbow.rotation_degrees = Vector3(32.0, 0.0, 0.0)
+	elif is_running_idle:
+		# Deeper opposing athletic arm pump while running
+		var pump: float = sin(_stride_phase) * 34.0 * minf(move_ratio, 1.15)
+		_r_shoulder.rotation_degrees = Vector3(44.0 + pump * 0.65, -24.0, -16.0)
+		_r_elbow.rotation_degrees = Vector3(64.0 + maxf(0.0, pump) * 0.45, 0.0, 0.0)
+		_l_shoulder.rotation_degrees = Vector3(32.0 - pump, 18.0, 20.0)
+		_l_elbow.rotation_degrees = Vector3(58.0 + maxf(0.0, -pump) * 0.55, 0.0, 0.0)
 	else:
-		var swing_arm_f: float = clampf((bat_yaw_deg + 112.0) / 200.0, 0.0, 1.0)
-		_r_shoulder.rotation_degrees = Vector3(lerpf(42.0, 82.0, swing_arm_f), lerpf(-28.0, 26.0, swing_arm_f), -18.0)
-		_r_elbow.rotation_degrees = Vector3(lerpf(62.0, 18.0, swing_arm_f), 0.0, 0.0)
-		_l_shoulder.rotation_degrees = Vector3(lerpf(56.0, 74.0, swing_arm_f), lerpf(42.0, -12.0, swing_arm_f), 22.0)
-		_l_elbow.rotation_degrees = Vector3(lerpf(52.0, 24.0, swing_arm_f), 0.0, 0.0)
+		var swing_arm_f: float = clampf((bat_yaw_deg + 116.0) / 210.0, 0.0, 1.0)
+		_r_shoulder.rotation_degrees = Vector3(lerpf(42.0, 86.0, swing_arm_f), lerpf(-28.0, 28.0, swing_arm_f), -18.0)
+		_r_elbow.rotation_degrees = Vector3(lerpf(62.0, 16.0, swing_arm_f), 0.0, 0.0)
+		_l_shoulder.rotation_degrees = Vector3(lerpf(56.0, 78.0, swing_arm_f), lerpf(42.0, -14.0, swing_arm_f), 22.0)
+		_l_elbow.rotation_degrees = Vector3(lerpf(52.0, 20.0, swing_arm_f), 0.0, 0.0)
 
 	_sync_elemental_visuals(sim, p, smear_alpha, is_air_slam)
 
@@ -1146,6 +1296,7 @@ func _sync_elemental_visuals(sim: GameSim, p: VoxelTypes.PlayerState, smear_alph
 
 	var visual_tier: int = 100 if meteor_ready else (50 if sim.sweet_spot_imminent else active_elem)
 	var accent_col: Color = _element_color(active_elem, meteor_ready, sim.sweet_spot_imminent)
+	_last_accent_col = accent_col
 
 	if visual_tier != _last_visual_tier:
 		_last_visual_tier = visual_tier

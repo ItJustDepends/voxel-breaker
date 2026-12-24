@@ -254,7 +254,8 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [spct, BigNum.fmt(float(rem_destr))]
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
 	if _contract_card != null:
-		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state)
+		var in_cbt: bool = phase == VoxelTypes.GamePhase.PLAYING and (sim.active_ball_count > 0 or sim.combo >= 2)
+		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state, in_cbt)
 	if _onboarding != null:
 		var c_vis: bool = _contract_card != null and _contract_card._card_wrap != null and _contract_card._card_wrap.visible
 		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, c_vis)

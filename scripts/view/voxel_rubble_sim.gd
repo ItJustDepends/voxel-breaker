@@ -1,7 +1,7 @@
 class_name VoxelRubbleSim
 extends Node3D
 
-const DEFAULT_MAX_RUBBLE: int = 2560
+const DEFAULT_MAX_RUBBLE: int = 3072
 const STATE_DEAD: int = 0
 const STATE_ACTIVE: int = 1
 const STATE_SLEEPING: int = 2
@@ -12,8 +12,8 @@ const FLOOR_FRICTION: float = 0.74
 const SPIN_DAMPING: float = 0.68
 const SLEEP_SPEED_SQ: float = 0.14
 const SLEEP_TIME_REQ: float = 0.18
-const MAX_PILE_PER_CELL: int = 6
-const PILE_Y_FACTOR: float = 0.24
+const MAX_PILE_PER_CELL: int = 10
+const PILE_Y_FACTOR: float = 0.34
 
 var _mm_inst: MultiMeshInstance3D = null
 var _mm: MultiMesh = null
@@ -141,7 +141,7 @@ func spawn_burst(
 	is_ember: bool = false
 ) -> void:
 	_ensure_initialized()
-	var n: int = clampi(count, 0, 180)
+	var n: int = clampi(count, 0, 280)
 	for _k: int in range(n):
 		var slot: int = _alloc_slot()
 		var offset := Vector3(
@@ -177,7 +177,7 @@ func spawn_from_voxel_list(
 	var count: int = positions.size()
 	if count == 0:
 		return
-	var stride: int = maxi(1, count / 180)
+	var stride: int = maxi(1, count / 280)
 	for k: int in range(0, count, stride):
 		var p: Vector3 = positions[k]
 		var col: Color = colors[k] if k < colors.size() else Color.GRAY

@@ -16,7 +16,7 @@ const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile
 const MAX_BLAST_LIGHTS: int = 6
 const MAX_ARC_SEGMENTS: int = 256
 const MAX_FLASH_CORES: int = 8
-const MAX_SHOCKWAVES: int = 8
+const MAX_SHOCKWAVES: int = 12
 const MAX_ORBITAL_BEAMS: int = 2
 const SMOKE_PLAYER_EXCLUSION_SQ: float = 3.5 * 3.5
 const ELEM_POISON: int = 4
@@ -140,30 +140,30 @@ func set_quality_tier(tier: int) -> void:
 func _setup_gpu_particles() -> void:
 	var arena_aabb := AABB(Vector3(-28.0, -4.0, -60.0), Vector3(56.0, 38.0, 82.0))
 
-	# 1. Opaque Billowing Voxel Cube Smoke & Dust Plumes (ZERO alpha overdraw!)
+	# 1. Opaque Billowing Voxel Cube Smoke & Long-Lasting Masonry Dust Plumes (ZERO alpha overdraw!)
 	_smoke_gpu = GPUParticles3D.new()
 	_smoke_gpu.name = "VoxelSmokePlumes"
-	_smoke_gpu.amount = 512
-	_smoke_gpu.lifetime = 2.35
+	_smoke_gpu.amount = 768
+	_smoke_gpu.lifetime = 4.4
 	_smoke_gpu.emitting = false
 	_smoke_gpu.one_shot = false
 	_smoke_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_smoke_gpu.visibility_aabb = arena_aabb
 
 	var smoke_proc := ParticleProcessMaterial.new()
-	# Buoyant upward rise + slight -Z drift away from the batter's box
-	smoke_proc.gravity = Vector3(0.0, 2.8, -0.85)
-	smoke_proc.damping_min = 2.2
-	smoke_proc.damping_max = 3.6
-	smoke_proc.angular_velocity_min = -105.0
-	smoke_proc.angular_velocity_max = 105.0
-	smoke_proc.scale_min = 0.70
-	smoke_proc.scale_max = 1.30
+	# Gentle buoyant upward drift so masonry dust clouds linger dramatically across craters
+	smoke_proc.gravity = Vector3(0.0, 1.35, -0.55)
+	smoke_proc.damping_min = 2.6
+	smoke_proc.damping_max = 4.2
+	smoke_proc.angular_velocity_min = -85.0
+	smoke_proc.angular_velocity_max = 85.0
+	smoke_proc.scale_min = 0.72
+	smoke_proc.scale_max = 1.35
 
 	var smoke_scale_curve := Curve.new()
-	smoke_scale_curve.add_point(Vector2(0.0, 0.48))
-	smoke_scale_curve.add_point(Vector2(0.16, 2.15))
-	smoke_scale_curve.add_point(Vector2(0.68, 1.85))
+	smoke_scale_curve.add_point(Vector2(0.0, 0.45))
+	smoke_scale_curve.add_point(Vector2(0.12, 2.15))
+	smoke_scale_curve.add_point(Vector2(0.72, 2.45))
 	smoke_scale_curve.add_point(Vector2(1.0, 0.0))
 	var smoke_curve_tex := CurveTexture.new()
 	smoke_curve_tex.curve = smoke_scale_curve
@@ -608,6 +608,44 @@ func spawn_collapse_dust(pos: Vector3, count: int, spread_x: float, color: Color
 		var vel: Vector3 = dir * _rng.randf_range(1.5, 4.8)
 		var sc: float = _rng.randf_range(0.85, 1.45)
 		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, color, Color.BLACK, EMIT_FLAGS)
+
+
+func emit_collapse_dust_cloud(
+	pos: Vector3,
+	radius: float = 3.5,
+	color: Color = Color(0.62, 0.58, 0.52),
+	count: int = 24
+) -> void:
+	_ensure_initialized()
+	if not _can_spawn_smoke(pos):
+		return
+	var r: float = clampf(radius, 1.2, 10.0)
+	var n: int = _scaled_count(clampi(count, 4, 34))
+	for _i: int in range(n):
+		var ang: float = _rng.randf_range(0.0, TAU)
+		var dist: float = sqrt(_rng.randf()) * r
+		var p: Vector3 = pos + Vector3(cos(ang) * dist, _rng.randf_range(0.1, 1.25), sin(ang) * dist * 0.65)
+		if not _can_spawn_smoke(p):
+			continue
+		var out_dir := Vector3(cos(ang) * 0.85, _rng.randf_range(0.28, 0.95), sin(ang) * 0.55 - 0.18).normalized()
+		var vel: Vector3 = out_dir * _rng.randf_range(1.6, 5.4)
+		var sc: float = _rng.randf_range(1.05, 1.75)
+		var shade: float = _rng.randf_range(0.82, 1.14)
+		var col := Color(
+			clampf(color.r * shade, 0.08, 0.96),
+			clampf(color.g * shade, 0.08, 0.96),
+			clampf(color.b * shade, 0.08, 0.96),
+			1.0
+		)
+		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, col, Color.BLACK, EMIT_FLAGS)
+
+
+func emit_feet_shockwave(pos: Vector3, color: Color = Color(1.0, 0.88, 0.28, 0.96)) -> void:
+	_ensure_initialized()
+	var foot_p: Vector3 = pos + Vector3(0.0, 0.14, 0.0)
+	_spawn_shockwave(foot_p, Vector3.UP, 3.4, 0.30, color)
+	_emit_embers(foot_p, color, _scaled_count(12), 4.2, 10.5)
+	spawn_blast_light(foot_p + Vector3(0.0, 0.35, 0.0), color, 6.2, 3.2, 0.14)
 
 
 func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelTypes.Element.NONE) -> void:
