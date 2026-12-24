@@ -129,6 +129,7 @@ jobs:
             'res://tests/run_sim_tests.gd',
             'res://tests/run_integration_smoke.gd',
             'res://tests/run_save_hardening_tests.gd',
+            'res://tests/run_cross_system_tests.gd',
             'res://tests/run_progression_sim.gd',
             'res://tests/run_clubhouse.gd',
             'res://tests/run_projectile_models.gd'

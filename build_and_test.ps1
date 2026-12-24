@@ -7,11 +7,12 @@
       1. cargo clippy --all-targets -- -D warnings
       2. cargo test
       3. cargo build --release + copy voxel_kernel.dll into bin\ (unless -SkipRustBuild)
-      4. Godot --headless --check-only sweep across scripts\ and tests\
+      4. Godot --headless --check-only sweep across scripts\ (incl. scripts\session\) and tests\
       5. tests\run_sim_tests.gd
       6. tests\run_integration_smoke.gd
       7. tests\run_save_hardening_tests.gd
-      8. (Optional, with -IncludeProgression) tests\run_progression_sim.gd
+      8. tests\run_cross_system_tests.gd
+      9. (Optional, with -IncludeProgression) tests\run_progression_sim.gd
 #>
 [CmdletBinding()]
 param(
@@ -105,22 +106,22 @@ try {
     Write-Host "Godot CLI : $GodotBin"
 
     # 1. Rust clippy (zero warnings allowed)
-    Write-Step '1/7 Rust Clippy (all targets, -D warnings)'
+    Write-Step '1/8 Rust Clippy (all targets, -D warnings)'
     Invoke-Native -FilePath 'cargo' -Arguments @('clippy', '--all-targets', '--', '-D', 'warnings') -WorkingDirectory $CrateDir
 
     # 2. Rust unit tests
-    Write-Step '2/7 Rust Unit Tests (cargo test)'
+    Write-Step '2/8 Rust Unit Tests (cargo test)'
     Invoke-Native -FilePath 'cargo' -Arguments @('test') -WorkingDirectory $CrateDir
 
     # 3. Rust release build + DLL copy
     if ($SkipRustBuild) {
-        Write-Step '3/7 Rust Release Build (skipped via -SkipRustBuild)'
+        Write-Step '3/8 Rust Release Build (skipped via -SkipRustBuild)'
         if (-not (Test-Path -LiteralPath $DestDll)) {
             throw "Required native library missing: $DestDll (run without -SkipRustBuild to build it)."
         }
     }
     else {
-        Write-Step '3/7 Rust Release Build & DLL Install'
+        Write-Step '3/8 Rust Release Build & DLL Install'
         Invoke-Native -FilePath 'cargo' -Arguments @('build', '--release') -WorkingDirectory $CrateDir
 
         if (-not (Test-Path -LiteralPath $TargetDll)) {
@@ -140,8 +141,8 @@ try {
         Write-Host "Installed fresh $DestDll ($((Get-Item -LiteralPath $DestDll).Length) bytes)"
     }
 
-    # 4. Godot --check-only sweep across scripts/ and tests/
-    Write-Step '4/7 Godot GDScript --check-only Sweep'
+    # 4. Godot --check-only sweep across scripts/ (including scripts/session/) and tests/
+    Write-Step '4/8 Godot GDScript --check-only Sweep'
     $gdFiles = @()
     foreach ($dirName in @('scripts', 'tests')) {
         $dirPath = Join-Path $RepoRoot $dirName
@@ -181,15 +182,16 @@ try {
     }
     Write-Host "[PASS] All $checkedCount GDScript files passed --check-only." -ForegroundColor Green
 
-    # 5-7. Required Godot headless test suites
+    # 5-8. Required Godot headless test suites
     $suites = @(
-        @{ Step = '5/7'; Label = 'Simulation Test Suite'; RelPath = 'tests/run_sim_tests.gd' },
-        @{ Step = '6/7'; Label = 'Integration Smoke Suite'; RelPath = 'tests/run_integration_smoke.gd' },
-        @{ Step = '7/7'; Label = 'Save Hardening Test Suite'; RelPath = 'tests/run_save_hardening_tests.gd' }
+        @{ Step = '5/8'; Label = 'Simulation Test Suite'; RelPath = 'tests/run_sim_tests.gd' },
+        @{ Step = '6/8'; Label = 'Integration Smoke Suite'; RelPath = 'tests/run_integration_smoke.gd' },
+        @{ Step = '7/8'; Label = 'Save Hardening Test Suite'; RelPath = 'tests/run_save_hardening_tests.gd' },
+        @{ Step = '8/8'; Label = 'Cross-System Session Test Suite'; RelPath = 'tests/run_cross_system_tests.gd' }
     )
 
     if ($IncludeProgression) {
-        $suites += @{ Step = '8/8'; Label = 'Progression Balance Simulator'; RelPath = 'tests/run_progression_sim.gd' }
+        $suites += @{ Step = '9/9'; Label = 'Progression Balance Simulator'; RelPath = 'tests/run_progression_sim.gd' }
     }
 
     foreach ($suite in $suites) {

@@ -26,8 +26,8 @@ var clear_sec: float = 0.0
 var _career_snapshot: Dictionary = {}
 
 
-func start(sim: Variant, utc_date_str: String = "") -> Dictionary:
-	if not active:
+func start(sim: Variant, utc_date_str: String = "", capture_snapshot: bool = true) -> Dictionary:
+	if not active and capture_snapshot:
 		_capture_career_snapshot(sim)
 
 	var daily_econ := _build_fixed_daily_economy()
@@ -49,6 +49,8 @@ func start(sim: Variant, utc_date_str: String = "") -> Dictionary:
 
 	active = true
 	completed = false
+	if sim.temporary_mode_id == 0:
+		sim.set_temporary_mode(1)
 	final_score = 0
 	clear_sec = 0.0
 	date_utc = str(info.get("date_utc", utc_date_str))
@@ -93,15 +95,17 @@ func start(sim: Variant, utc_date_str: String = "") -> Dictionary:
 	return get_snapshot()
 
 
-func exit(sim: Variant) -> void:
+func exit(sim: Variant, restore_snapshot: bool = true) -> void:
 	if not active:
 		return
 	active = false
 	completed = false
+	if sim.temporary_mode_id == 1:
+		sim.set_temporary_mode(0)
 
 	var snap: Dictionary = _career_snapshot
 	_career_snapshot = {}
-	if snap.is_empty():
+	if not restore_snapshot or snap.is_empty():
 		return
 
 	var restored_econ := EconomyStateScript.new()

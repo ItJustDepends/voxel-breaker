@@ -54,6 +54,7 @@ var auto_foreman: AutoForemanScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
+var temporary_mode_id: int = 0
 
 # Cohesive RefCounted simulation sub-systems (zero Node/rendering dependencies)
 var _turret_sys: TurretHazardSystemScript
@@ -630,7 +631,8 @@ func step(dt: float) -> Array[Dictionary]:
 
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
-	_ingestor.step_auto_foreman(self, dt, events)
+	if not is_temporary_mode_active():
+		_ingestor.step_auto_foreman(self, dt, events)
 	_ingestor.step_legendary_equipment(self, dt, events)
 	_step_world_destruction_and_hazards(dt, events)
 	active_ball_count = _count_active_balls()
@@ -660,7 +662,8 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 		if not p_evs.is_empty():
 			_ingestor.ingest_player_events(self, p_evs, events)
 		workers.step_idle_income(self, dt, events)
-		_ingestor.step_auto_foreman(self, dt, events)
+		if not is_temporary_mode_active():
+			_ingestor.step_auto_foreman(self, dt, events)
 		_ingestor.step_legendary_equipment(self, dt, events)
 		_sync_weapon_fields()
 		_serve_bob_time += dt
@@ -820,6 +823,14 @@ func exit_daily_challenge() -> void:
 		auto_foreman.from_dict(economy.foreman_config)
 
 
+func set_temporary_mode(mode_id: int) -> void:
+	temporary_mode_id = maxi(0, mode_id)
+
+
+func is_temporary_mode_active() -> bool:
+	return temporary_mode_id != 0 or is_daily_challenge_active() or is_replay_playing()
+
+
 func is_daily_challenge_active() -> bool:
 	return daily != null and daily.active
 
@@ -845,7 +856,7 @@ func is_replay_playing() -> bool:
 
 
 func has_valid_replay_recording() -> bool:
-	return replay != null and replay.is_recording() and replay._total_ticks > 0
+	return replay != null and replay.is_recording() and replay.get_recorded_tick_count() > 0
 
 
 func try_unlock_evolution(evo_id: String) -> bool:

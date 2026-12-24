@@ -682,6 +682,12 @@ func _run_all() -> void:
 		mus_open_ok and mus_fits_1280 and eq_on and eq_off and vox_loaded_ok and not main.museum_panel.is_open(),
 		"M8 + F6 Integration: MuseumPanel 3 tabs fit 1280x800, equip/unequip, Sample .vox loaded (%s) & Legendary VFX routed" % main.sim.stage_name
 	)
+	var was_custom_mode: bool = main.mode_ctrl != null and not main.mode_ctrl.is_career_mode()
+	main.exit_temporary_mode()
+	_check(
+		was_custom_mode and main.mode_ctrl.is_career_mode() and main.persistence != null and main.replay_session != null,
+		"M9 Session Controllers: Custom .vox isolated & exit_temporary_mode() restored Career cleanly"
+	)
 
 	# Wave 1 Steam Polish Integration: main.gd bugfixes, CommandDeckBar, OnboardingGuide, Music Volume & BossRigOverlay
 	# 1) Live main.gd bugfixes: equip_item -> player speed & crew, try_unlock_evolution -> sim event, F6 auto-record Replay

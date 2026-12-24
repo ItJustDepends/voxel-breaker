@@ -3234,7 +3234,11 @@ func _test_wave1_polish_and_architecture_hygiene() -> void:
 			break
 
 	var byte_caps: Array[String] = [
+		"res://scripts/main.gd",
+		"res://scripts/sim/swept_physics.gd",
+		"res://scripts/sim/voxel_grid.gd",
 		"res://scripts/ui/hud.gd",
+		"res://scripts/ui/hud_overlays.gd",
 		"res://scripts/view/arena_controller.gd",
 		"res://scripts/view/audio_manager.gd",
 	]
@@ -3261,12 +3265,14 @@ func _test_wave1_polish_and_architecture_hygiene() -> void:
 				stray_verify.append(rf)
 			rf = root_dir.get_next()
 		root_dir.list_dir_end()
+	var currency_count_ok: bool = (CurrencyLedgerScript.IDS.size() == 5)
 	_assert(
-		line_budget_ok and byte_budget_ok and first_party_has_method.is_empty() and stray_verify.is_empty(),
-		"Wave1 Hygiene Gate: line caps (%s), <=35KB caps (%s), 0 first-party has_method (%d), 0 stray verify_*.gd (%d)"
+		line_budget_ok and byte_budget_ok and currency_count_ok and first_party_has_method.is_empty() and stray_verify.is_empty(),
+		"Wave1 Hygiene Gate: line caps (%s), <=35KB caps (%s), currencies=%d, 0 first-party has_method (%d), 0 stray verify_*.gd (%d)"
 		% [
 			"OK" if line_budget_ok else line_fail_msg,
 			"OK" if byte_budget_ok else byte_fail_msg,
+			CurrencyLedgerScript.IDS.size(),
 			first_party_has_method.size(),
 			stray_verify.size(),
 		]

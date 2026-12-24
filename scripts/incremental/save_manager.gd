@@ -13,6 +13,7 @@ extends RefCounted
 const SaveSanitizerScript := preload("res://scripts/incremental/save_sanitizer.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
+const GameSimScript := preload("res://scripts/sim/game_sim.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 
 const ENVELOPE_VERSION: int = 1
@@ -53,6 +54,12 @@ static func get_backup_path(slot: int, base_path: String = "") -> String:
 
 
 static func save_game(sim: Object, steam_bridge: Node = null) -> bool:
+	# Defense-in-depth: NEVER overwrite Career save on disk or Steam Cloud during any
+	# temporary mode (Daily Challenge, Replay Playback, Custom .vox, Trial, Sandbox, Editor).
+	var gsim: GameSimScript = sim as GameSimScript
+	if gsim != null and gsim.is_temporary_mode_active():
+		return false
+
 	var saved_at_unix: int = int(Time.get_unix_time_from_system())
 	var raw_payload: Dictionary = _build_raw_payload_from_sim(sim, saved_at_unix)
 	if raw_payload.is_empty():

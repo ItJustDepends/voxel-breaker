@@ -23,6 +23,7 @@ var _play_frames: Array[Dictionary] = []
 var _play_bookmarks: Array[Dictionary] = []
 var _play_total_ticks: int = 0
 var _play_cursor: int = 0
+var playback_just_finished: bool = false
 
 # Latched per-tick input state for automatic recording from GameSim calls
 var _in_move: Vector2 = Vector2.ZERO
@@ -48,8 +49,20 @@ func is_playing() -> bool:
 	return _playing
 
 
+func get_recorded_tick_count() -> int:
+	return _total_ticks
+
+
+func consume_playback_finished() -> bool:
+	if not playback_just_finished:
+		return false
+	playback_just_finished = false
+	return true
+
+
 func start_recording(header: Dictionary) -> void:
 	_playing = false
+	playback_just_finished = false
 	_recording = true
 	_header = header.duplicate(true)
 	_header["version"] = REPLAY_VERSION
@@ -128,6 +141,7 @@ func start_playback(recording: Dictionary) -> bool:
 
 	_recording = false
 	_playing = true
+	playback_just_finished = false
 	_play_header = (hdr as Dictionary).duplicate(true)
 	_play_frames.clear()
 	for fv: Variant in (raw_frames as Array):
@@ -146,6 +160,7 @@ func start_playback(recording: Dictionary) -> bool:
 
 func stop_playback() -> void:
 	_playing = false
+	playback_just_finished = false
 	_play_cursor = 0
 
 
@@ -154,6 +169,7 @@ func next_playback_input(tick_idx: int) -> Dictionary:
 		return {}
 	if tick_idx >= _play_total_ticks:
 		_playing = false
+		playback_just_finished = true
 		return {}
 	while _play_cursor < _play_frames.size():
 		var f: Dictionary = _play_frames[_play_cursor]
