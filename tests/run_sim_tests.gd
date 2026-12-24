@@ -47,6 +47,8 @@ const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd"
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const MusicDirectorScript := preload("res://scripts/view/music_director.gd")
+const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const CorridorPowerupViewScript := preload("res://scripts/view/corridor_powerup_view.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -83,6 +85,7 @@ func _init() -> void:
 	_test_milestone6_boss_megastructures_and_modifiers()
 	_test_milestone7_prestige_tree_and_auto_foreman()
 	_test_milestone8_equipment_museum_and_custom_vox()
+	_test_milestone10_characters_weapons_tactical_bricks_and_corridor()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -451,10 +454,10 @@ func _test_rust_kernel_030_tiers_and_palettes() -> void:
 			% [t, grid.width, grid.height, grid.depth, grid.total_chunks]
 		)
 
-	# Verify actual ridge voxels above the previous 32/48-cell ceilings.
-	for sample: Array in [[1, 0, 31, 32, 13], [4, 2, 47, 53, 22], [5, 2, 47, 55, 23], [6, 3, 47, 56, 21]]:
+	# Verify the smelter ridge, crystal crown, gear and pipe voxels above the previous 32/48-cell ceilings.
+	for sample: Array in [[1, 0, 31, 32, 13], [4, 2, 46, 62, 21], [5, 2, 54, 59, 42], [6, 3, 47, 58, 17]]:
 		StageBuilder.build_incremental_stage(sample[0], sample[1], 1, grid)
-		_assert(grid.get_mat(sample[2], sample[3], sample[4]) != 0, "Full ridge on stage %d" % sample[0])
+		_assert(grid.get_mat(sample[2], sample[3], sample[4]) != 0, "Full landmark height on stage %d" % sample[0])
 
 	grid.set_plot_tier(2)
 	var all_mats: Dictionary = VoxelPalettes.get_all_materials()
@@ -3148,6 +3151,436 @@ func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 		and sim_v.grid.remaining_destructible == vox_rem,
 		"F6 CustomStageLoader & GameSim .vox: legend=10, sample loaded (%d cores, %d vox), invalid rejected with 0 grid clobber"
 		% [vox_cores, vox_rem]
+	)
+
+
+# ==============================================================================
+# Milestone 10: Playable Characters, 4 Weapon Archetypes, Magnus Spin,
+# Speed Armor / Resonance Crystal Tactical Bricks & Corridor Power-Ups
+# ==============================================================================
+func _test_milestone10_characters_weapons_tactical_bricks_and_corridor() -> void:
+	# 1) CharacterSystem catalog, Relic + milestone gating & EconomyState integration (0 new currencies)
+	var all_chars: Array[Dictionary] = CharacterSystemScript.get_all_characters()
+	var sim_c := GameSim.new()
+	sim_c.load_incremental_stage(0, 0, 1, false)
+	var starter_ok: bool = (
+		all_chars.size() == 4
+		and sim_c.economy.active_character_id == "slugger"
+		and sim_c.economy.is_character_unlocked("slugger")
+		and not sim_c.economy.is_character_unlocked("bulldozer")
+		and not sim_c.try_unlock_character("bulldozer")
+	)
+	sim_c.economy.highest_stage_cleared = 5
+	sim_c.economy.ledger.grant_raw("relics", 250.0, "test")
+	var bull_ok: bool = sim_c.try_unlock_character("bulldozer") and sim_c.economy.active_character_id == "bulldozer"
+	var bull_spd: float = sim_c.player.move_speed_mult
+	var ace_blocked: bool = not sim_c.try_unlock_character("ace")
+	sim_c.economy.highest_stage_cleared = 10
+	var ace_ok: bool = sim_c.try_unlock_character("ace") and sim_c.economy.active_character_id == "ace"
+	var ace_spd: float = sim_c.player.move_speed_mult
+	var alch_blocked: bool = not sim_c.try_unlock_character("alchemist")
+	sim_c.economy.total_ascensions = 1
+	var alch_ok: bool = sim_c.try_unlock_character("alchemist") and sim_c.economy.active_character_id == "alchemist"
+	var alch_charges: int = sim_c.economy.cached_elem_charges
+	var alch_echo_mult: float = sim_c.economy.cached_echo_cd_mult
+	_assert(
+		starter_ok and bull_ok and ace_blocked and ace_ok and alch_blocked and alch_ok
+		and absf(bull_spd - 0.88) < 0.02 and absf(ace_spd - 1.12) < 0.02
+		and alch_charges == 4 and absf(alch_echo_mult - 0.75) < 0.01
+		and CurrencyLedgerScript.IDS.size() == 5,
+		"M10 CharacterSystem & Unlock Gating: 4 chars, Bulldozer(0.88x)/Ace(1.12x)/Alchemist(4chg,0.75xEcho), 5 currencies"
+	)
+
+	# 2) All 4 Weapon Archetypes live in GameSim
+	# 2a) Slugger Bat (+20% Sweet-Spot bonus)
+	sim_c.select_character("slugger")
+	sim_c.phase = VoxelTypes.GamePhase.PLAYING
+	sim_c.weapon_solver.reset()
+	sim_c.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	var sc_s: Vector3 = sim_c.player.get_strike_center()
+	var bs: VoxelTypes.BallState = sim_c.balls[0]
+	bs.active = true
+	bs.pos = Vector3(sc_s.x, sc_s.y, sc_s.z - 0.05)
+	bs.prev_pos = Vector3(sc_s.x, sc_s.y, sc_s.z - 0.25)
+	bs.vel = Vector3(0.0, 0.0, 17.0)
+	bs.speed = 17.0
+	sim_c.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_c.weapon_solver.phase_timer = sim_c.weapon.active_time
+	var slug_dmg: float = 0.0
+	for ev: Dictionary in sim_c.step(DT):
+		if str(ev.get("type", "")) == "bat_hit":
+			slug_dmg = float(ev.get("dmg_mult", 0.0))
+
+	# 2b) Bulldozer Sledge (+2.0 crater bonus, 1.30x armor pen, AoE turret deflect at wide 1.65x offset)
+	sim_c.select_character("bulldozer")
+	sim_c.hitstop_timer = 0.0
+	sim_c.weapon_solver.reset()
+	sim_c.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	var sc_b: Vector3 = sim_c.player.get_strike_center()
+	var bb: VoxelTypes.BallState = sim_c.balls[0]
+	bb.active = true
+	bb.pos = Vector3(sc_b.x, sc_b.y, sc_b.z - 0.05)
+	bb.prev_pos = Vector3(sc_b.x, sc_b.y, sc_b.z - 0.25)
+	bb.vel = Vector3(0.0, 0.0, 17.0)
+	bb.speed = 17.0
+	var haz: VoxelTypes.HazardOrbState = sim_c.hazards[0]
+	haz.active = true
+	haz.parried = false
+	haz.pos = Vector3(sc_b.x + 3.8, sc_b.y, sc_b.z)
+	haz.prev_pos = haz.pos + Vector3(0.0, 0.0, -0.2)
+	haz.vel = Vector3(0.0, 0.0, 12.0)
+	haz.radius = 0.35
+	haz.life = 4.0
+	sim_c.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_c.weapon_solver.phase_timer = sim_c.weapon.active_time
+	var saw_aoe_parry: bool = false
+	var bull_crater_bonus: float = 0.0
+	var bull_armor_pen: float = 0.0
+	for ev: Dictionary in sim_c.step(DT):
+		if str(ev.get("type", "")) == "hazard_parried" and bool(ev.get("aoe_deflect", false)):
+			saw_aoe_parry = true
+	bull_crater_bonus = bb.crater_bonus
+	bull_armor_pen = bb.armor_pen_mult
+
+	# 2c) Ace Racket (3-ball multi-volley in one swing + non-zero Magnus spin_y + 0.55x recovery)
+	sim_c.select_character("ace")
+	sim_c.hitstop_timer = 0.0
+	sim_c.weapon_solver.reset()
+	sim_c.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	var sc_a: Vector3 = sim_c.player.get_strike_center()
+	for i: int in range(3):
+		var ba: VoxelTypes.BallState = sim_c.balls[i]
+		ba.active = true
+		ba.pos = Vector3(sc_a.x + float(i - 1) * 0.55, sc_a.y, sc_a.z - 0.05)
+		ba.prev_pos = ba.pos + Vector3(0.0, 0.0, -0.22)
+		ba.vel = Vector3(0.0, 0.0, 16.0)
+		ba.speed = 16.0
+	sim_c.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_c.weapon_solver.phase_timer = sim_c.weapon.active_time
+	var ace_hits: int = 0
+	var ace_spin_ok: bool = false
+	for ev: Dictionary in sim_c.step(DT):
+		if str(ev.get("type", "")) == "bat_hit":
+			ace_hits += 1
+			if absf(float(ev.get("spin_y", 0.0))) > 1.0:
+				ace_spin_ok = true
+	var ace_rec_fast: bool = sim_c.weapon.recovery_time < VoxelTypes.WeaponConfig.slugger_bat().recovery_time * 0.65
+
+	# 2d) Alchemist Gauntlets (dual-element primer cycling + 0.75x Echo Clone cooldown)
+	sim_c.select_character("alchemist")
+	sim_c.hitstop_timer = 0.0
+	sim_c.weapon_solver.reset()
+	sim_c.player.reset(BalanceConfigScript.PLAYER_SPAWN_POS)
+	sim_c.player.state.bat_element = VoxelTypes.Element.NONE
+	sim_c.player.state.bat_elem_swings = 0
+	var sc_al: Vector3 = sim_c.player.get_strike_center()
+	var bal: VoxelTypes.BallState = sim_c.balls[0]
+	bal.active = true
+	bal.element = VoxelTypes.Element.NONE
+	bal.pos = Vector3(sc_al.x, sc_al.y, sc_al.z - 0.05)
+	bal.prev_pos = bal.pos + Vector3(0.0, 0.0, -0.22)
+	bal.vel = Vector3(0.0, 0.0, 16.0)
+	bal.speed = 16.0
+	sim_c.weapon_solver.swing_phase = VoxelTypes.SwingPhase.ACTIVE
+	sim_c.weapon_solver.phase_timer = sim_c.weapon.active_time
+	var alch_ball_elem: int = VoxelTypes.Element.NONE
+	var alch_primer_elem: int = VoxelTypes.Element.NONE
+	for ev: Dictionary in sim_c.step(DT):
+		if str(ev.get("type", "")) == "bat_hit":
+			alch_ball_elem = int(ev.get("element", VoxelTypes.Element.NONE))
+			alch_primer_elem = int(ev.get("primer_element", VoxelTypes.Element.NONE))
+	var alch_echo_st: Dictionary = sim_c.get_echo_clone_state()
+	var alch_echo_cd_ok: bool = float(alch_echo_st.get("max_cooldown", 99.0)) <= 6.0
+	_assert(
+		slug_dmg >= 5.95
+		and saw_aoe_parry and bull_crater_bonus >= 1.99 and bull_armor_pen >= 1.29
+		and ace_hits == 3 and ace_spin_ok and ace_rec_fast
+		and alch_ball_elem != VoxelTypes.Element.NONE and alch_primer_elem != VoxelTypes.Element.NONE
+		and alch_ball_elem != alch_primer_elem and sim_c.player.state.bat_element == alch_primer_elem
+		and alch_echo_cd_ok,
+		"M10 All 4 Weapon Archetypes: Slugger(%.1fx) Sledge(AoE=%s,+%.1fc,%.2fxAP) Ace(%d-volley,spin=%s) Alch(elem=%d->%d,echo=%.2fs)"
+		% [slug_dmg, str(saw_aoe_parry), bull_crater_bonus, bull_armor_pen, ace_hits, str(ace_spin_ok), alch_ball_elem, alch_primer_elem, float(alch_echo_st.get("max_cooldown", 0.0))]
+	)
+
+	# 3) Rust vs GDScript Magnus Curveball Spin parity (lateral curve + preserved scalar speed)
+	var g_spin := VoxelGrid.new()
+	g_spin.set_plot_tier(0)
+	g_spin.clear()
+	g_spin.fill_box(0, 0, 0, g_spin.width - 1, 0, g_spin.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	var b_rust := VoxelTypes.BallState.new()
+	b_rust.active = true
+	b_rust.pos = Vector3(0.0, 5.0, 2.0)
+	b_rust.prev_pos = b_rust.pos
+	b_rust.speed = 28.0
+	b_rust.vel = Vector3(0.0, 0.0, -28.0)
+	b_rust.spin_y = 10.0
+	var b_gd := VoxelTypes.BallState.new()
+	b_gd.active = true
+	b_gd.pos = b_rust.pos
+	b_gd.prev_pos = b_rust.prev_pos
+	b_gd.speed = b_rust.speed
+	b_gd.vel = b_rust.vel
+	b_gd.spin_y = b_rust.spin_y
+	var empty_gates: Array[VoxelTypes.SplitGateState] = []
+	var arr_rust: Array[VoxelTypes.BallState] = [b_rust]
+	var arr_gd: Array[VoxelTypes.BallState] = [b_gd]
+	var p_ref: Vector3 = VoxelTypes.PLAYER_SPAWN_POS
+	for _t: int in range(30):
+		SweptPhysics.step_balls(arr_rust, g_spin, DT, p_ref, null, empty_gates)
+		SweptPhysics.step_ball(b_gd, g_spin, DT, p_ref, null, empty_gates, arr_gd)
+	var spin_dx: float = absf(b_rust.pos.x - b_gd.pos.x)
+	var spin_spd_ok: bool = absf(b_rust.vel.length() - 28.0) < 0.25 and absf(b_gd.vel.length() - 28.0) < 0.25
+	_assert(
+		b_rust.pos.x > 0.20 and b_gd.pos.x > 0.20 and spin_dx < 0.05 and spin_spd_ok,
+		"M10 Magnus Curveball Rust-vs-GDScript Parity: rust_x=%.3f gd_x=%.3f diff=%.4f spd=%.2f"
+		% [b_rust.pos.x, b_gd.pos.x, spin_dx, b_rust.vel.length()]
+	)
+
+	# 4) SPEED_ARMOR (MAT=50) & RESONANCE_CRYSTAL (MAT=51) Rust + GDScript Dual-Path Behavior
+	var dual_ok: bool = true
+	var dual_detail: String = ""
+	for use_rust: bool in [true, false]:
+		var gt := VoxelGrid.new()
+		gt.set_plot_tier(0)
+		gt.clear()
+		gt.fill_box(0, 0, 0, gt.width - 1, 0, gt.depth - 1, VoxelPalettes.MAT_BEDROCK)
+		# Place SPEED_ARMOR block at (24, 6, 40) and RESONANCE_CRYSTAL cluster at (40, 6, 40)
+		gt.set_voxel(24, 6, 40, VoxelPalettes.MAT_SPEED_ARMOR)
+		gt.fill_box(38, 4, 38, 42, 8, 42, VoxelPalettes.MAT_BRICK_RED)
+		gt.set_voxel(40, 6, 42, VoxelPalettes.MAT_RESONANCE_CRYSTAL)
+
+		# 4a) Slow ball (< 34 u/s) hits SPEED_ARMOR -> deflects without breaking
+		var b_sa_slow := VoxelTypes.BallState.new()
+		b_sa_slow.active = true
+		var sa_w: Vector3 = gt.cell_to_world_center(Vector3i(24, 6, 40))
+		b_sa_slow.pos = sa_w + Vector3(0.0, 0.0, 1.4)
+		b_sa_slow.prev_pos = b_sa_slow.pos
+		b_sa_slow.speed = 24.0
+		b_sa_slow.vel = Vector3(0.0, 0.0, -24.0)
+		var saw_deflect: bool = false
+		var b_sa_arr: Array[VoxelTypes.BallState] = [b_sa_slow]
+		for _t: int in range(18):
+			var evs: Array[Dictionary] = (
+				SweptPhysics.step_balls(b_sa_arr, gt, DT, p_ref, null, empty_gates)
+				if use_rust else
+				SweptPhysics.step_ball(b_sa_slow, gt, DT, p_ref, null, empty_gates, b_sa_arr)
+			)
+			for ev: Dictionary in evs:
+				if str(ev.get("type", "")) == "speed_armor_deflect":
+					saw_deflect = true
+		var sa_intact: bool = gt.get_mat(24, 6, 40) == VoxelPalettes.MAT_SPEED_ARMOR
+
+		# 4b) Fast ball (>= 34 u/s) hits SPEED_ARMOR -> breaks/damages
+		var b_sa_fast := VoxelTypes.BallState.new()
+		b_sa_fast.active = true
+		b_sa_fast.pos = sa_w + Vector3(0.0, 0.0, 1.4)
+		b_sa_fast.prev_pos = b_sa_fast.pos
+		b_sa_fast.speed = 40.0
+		b_sa_fast.vel = Vector3(0.0, 0.0, -40.0)
+		b_sa_fast.dmg_mult = 20.0
+		var b_saf_arr: Array[VoxelTypes.BallState] = [b_sa_fast]
+		for _t: int in range(15):
+			if use_rust:
+				SweptPhysics.step_balls(b_saf_arr, gt, DT, p_ref, null, empty_gates)
+			else:
+				SweptPhysics.step_ball(b_sa_fast, gt, DT, p_ref, null, empty_gates, b_saf_arr)
+		var sa_broken: bool = gt.get_mat(24, 6, 40) == 0
+
+		# 4c) Fast ball (> 22 u/s) hits RESONANCE_CRYSTAL -> chimes harmlessly
+		var rc_w: Vector3 = gt.cell_to_world_center(Vector3i(40, 6, 42))
+		var b_rc_fast := VoxelTypes.BallState.new()
+		b_rc_fast.active = true
+		b_rc_fast.pos = rc_w + Vector3(0.0, 0.0, 1.4)
+		b_rc_fast.prev_pos = b_rc_fast.pos
+		b_rc_fast.speed = 32.0
+		b_rc_fast.vel = Vector3(0.0, 0.0, -32.0)
+		var saw_chime: bool = false
+		var b_rcf_arr: Array[VoxelTypes.BallState] = [b_rc_fast]
+		for _t: int in range(15):
+			var evs: Array[Dictionary] = (
+				SweptPhysics.step_balls(b_rcf_arr, gt, DT, p_ref, null, empty_gates)
+				if use_rust else
+				SweptPhysics.step_ball(b_rc_fast, gt, DT, p_ref, null, empty_gates, b_rcf_arr)
+			)
+			for ev: Dictionary in evs:
+				if str(ev.get("type", "")) == "resonance_chime":
+					saw_chime = true
+		var rc_intact: bool = gt.get_mat(40, 6, 42) == VoxelPalettes.MAT_RESONANCE_CRYSTAL
+		var rem_before_shatter: int = gt.remaining_destructible
+
+		# 4d) Slow/bunted ball (<= 22 u/s) hits RESONANCE_CRYSTAL -> 4.5-vox harmonic shatter!
+		var b_rc_slow := VoxelTypes.BallState.new()
+		b_rc_slow.active = true
+		b_rc_slow.pos = rc_w + Vector3(0.0, 0.0, 1.4)
+		b_rc_slow.prev_pos = b_rc_slow.pos
+		b_rc_slow.speed = 16.0
+		b_rc_slow.vel = Vector3(0.0, 0.0, -16.0)
+		var saw_shatter: bool = false
+		var b_rcs_arr: Array[VoxelTypes.BallState] = [b_rc_slow]
+		for _t: int in range(25):
+			var evs: Array[Dictionary] = (
+				SweptPhysics.step_balls(b_rcs_arr, gt, DT, p_ref, null, empty_gates)
+				if use_rust else
+				SweptPhysics.step_ball(b_rc_slow, gt, DT, p_ref, null, empty_gates, b_rcs_arr)
+			)
+			for ev: Dictionary in evs:
+				if str(ev.get("type", "")) == "resonance_shatter":
+					saw_shatter = true
+		var shattered_cnt: int = rem_before_shatter - gt.remaining_destructible
+		var path_ok: bool = saw_deflect and sa_intact and sa_broken and saw_chime and rc_intact and saw_shatter and shattered_cnt >= 20
+		if not path_ok:
+			dual_ok = false
+		dual_detail += "%s(def=%s,brk=%s,chime=%s,shat=%s/%dvox) " % [
+			"Rust" if use_rust else "GD", str(saw_deflect and sa_intact), str(sa_broken), str(saw_chime and rc_intact), str(saw_shatter), shattered_cnt
+		]
+	_assert(dual_ok, "M10 SPEED_ARMOR & RESONANCE_CRYSTAL Dual-Path Parity: %s" % dual_detail.strip_edges())
+
+	# 5) CorridorPowerupSystem (all 5 gates + all 3 parachute crates) + CorridorPowerupView zero-leak check
+	var sim_cp := GameSim.new()
+	sim_cp.load_incremental_stage(0, 0, 1, false)
+	sim_cp.phase = VoxelTypes.GamePhase.PLAYING
+	sim_cp.corridor.clear()
+	var gate_kinds: Array[int] = [
+		VoxelTypes.CorridorGateKind.HOOP_DAMAGE_2X,
+		VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X,
+		VoxelTypes.CorridorGateKind.GATE_SPEED_BOOST,
+		VoxelTypes.CorridorGateKind.GATE_CHRONO_BRAKE,
+		VoxelTypes.CorridorGateKind.RING_ELEM_INFUSE,
+	]
+	var gates_ok: bool = true
+	for gk: int in gate_kinds:
+		sim_cp.corridor.clear()
+		var elem_arg: int = VoxelTypes.Element.FROST if gk == VoxelTypes.CorridorGateKind.RING_ELEM_INFUSE else VoxelTypes.Element.NONE
+		sim_cp.corridor.spawn_gate(gk, Vector3(0.0, 5.0, -4.0), 2.1, elem_arg, 12.0)
+		var bg: VoxelTypes.BallState = sim_cp.balls[0]
+		bg.active = true
+		bg.corridor_dmg_mult = 1.0
+		bg.corridor_gate_mask = 0
+		bg.element = VoxelTypes.Element.NONE
+		bg.pos = Vector3(0.0, 5.0, -2.5)
+		bg.prev_pos = bg.pos
+		bg.speed = 26.0
+		bg.vel = Vector3(0.0, 0.0, -26.0)
+		var trig: bool = false
+		for _t: int in range(20):
+			for ev: Dictionary in sim_cp.step(DT):
+				if str(ev.get("type", "")) == "corridor_gate_triggered" and int(ev.get("kind", -1)) == gk:
+					trig = true
+			if trig:
+				break
+		if not trig:
+			gates_ok = false
+		elif gk == VoxelTypes.CorridorGateKind.HOOP_DAMAGE_2X and bg.corridor_dmg_mult < 1.99:
+			gates_ok = false
+		elif gk == VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X and bg.corridor_dmg_mult < 3.99:
+			gates_ok = false
+		elif gk == VoxelTypes.CorridorGateKind.GATE_SPEED_BOOST and bg.speed < 35.5:
+			gates_ok = false
+		elif gk == VoxelTypes.CorridorGateKind.GATE_CHRONO_BRAKE and bg.speed > 19.5:
+			gates_ok = false
+		elif gk == VoxelTypes.CorridorGateKind.RING_ELEM_INFUSE and bg.element != VoxelTypes.Element.FROST:
+			gates_ok = false
+
+	var crates_ok: bool = true
+	for ck: int in [
+		VoxelTypes.ParachuteCrateKind.CRATE_SCRAP_BURST,
+		VoxelTypes.ParachuteCrateKind.CRATE_ELEM_REFILL,
+		VoxelTypes.ParachuteCrateKind.CRATE_SUPER_REACH,
+	]:
+		sim_cp.corridor.clear()
+		var p_before: float = sim_cp.economy.scrap
+		sim_cp.player.state.bat_element = VoxelTypes.Element.NONE
+		sim_cp.player.state.bat_elem_swings = 0
+		var spawn_evs: Array[Dictionary] = []
+		sim_cp.corridor.spawn_crate(ck, sim_cp.player.state.pos + Vector3(0.0, 1.0, 0.0), 12.0, spawn_evs)
+		var got_c: bool = false
+		for ev: Dictionary in sim_cp.step(DT):
+			if str(ev.get("type", "")) == "parachute_crate_collected" and int(ev.get("kind", -1)) == ck:
+				got_c = true
+		if not got_c:
+			crates_ok = false
+		elif ck == VoxelTypes.ParachuteCrateKind.CRATE_SCRAP_BURST and sim_cp.economy.scrap <= p_before:
+			crates_ok = false
+		elif ck == VoxelTypes.ParachuteCrateKind.CRATE_ELEM_REFILL and sim_cp.player.state.bat_elem_swings < 6:
+			crates_ok = false
+		elif ck == VoxelTypes.ParachuteCrateKind.CRATE_SUPER_REACH and sim_cp.corridor.get_super_reach_bonus() <= 0.0:
+			crates_ok = false
+
+	# CorridorPowerupView snapshot sync & clean free
+	sim_cp.corridor.clear()
+	sim_cp.corridor.spawn_gate(VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X, Vector3(-2.0, 5.0, -5.0))
+	sim_cp.corridor.spawn_gate(VoxelTypes.CorridorGateKind.RING_ELEM_INFUSE, Vector3(2.0, 5.0, -6.0), 2.0, VoxelTypes.Element.LIGHTNING)
+	var dummy_evs: Array[Dictionary] = []
+	sim_cp.corridor.spawn_crate(VoxelTypes.ParachuteCrateKind.CRATE_SUPER_REACH, Vector3(0.0, 8.0, 2.0), 10.0, dummy_evs)
+	var cp_view: Node3D = CorridorPowerupViewScript.new()
+	cp_view.sync_from_snapshot(sim_cp.corridor.get_snapshot(), 0.016)
+	var view_ok: bool = cp_view.get_active_gate_count() == 2 and cp_view.get_active_crate_count() == 1
+	cp_view.clear()
+	view_ok = view_ok and cp_view.get_active_gate_count() == 0 and cp_view.get_active_crate_count() == 0
+	cp_view.free()
+	_assert(
+		gates_ok and crates_ok and view_ok,
+		"M10 CorridorPowerupSystem & View: all 5 gates=%s, all 3 parachute crates=%s, CorridorPowerupView sync/clear=%s"
+		% [str(gates_ok), str(crates_ok), str(view_ok)]
+	)
+
+	# 6) M10 Stage Tactical Brick Placement (Stages 2..6, Procedural SHA-256 parity & Boss flanks)
+	var stages_tac_ok: bool = true
+	var g_st := VoxelGrid.new()
+	var stage_tier_pairs: Array[Array] = [[2, 1], [3, 1], [4, 2], [5, 2], [6, 3]]
+	for pair: Array in stage_tier_pairs:
+		var s_idx: int = int(pair[0])
+		var tier_s: int = int(pair[1])
+		g_st.set_plot_tier(tier_s)
+		StageBuilder.build_incremental_stage(s_idx, tier_s, 1, g_st)
+		var sa_cnt: int = 0
+		var rc_cnt: int = 0
+		for mi: int in range(g_st.materials.size()):
+			var mat: int = g_st.materials[mi]
+			if mat == VoxelPalettes.MAT_SPEED_ARMOR:
+				sa_cnt += 1
+			elif mat == VoxelPalettes.MAT_RESONANCE_CRYSTAL:
+				rc_cnt += 1
+		if sa_cnt < 4 or rc_cnt < 4 or g_st.remaining_cores < 1:
+			stages_tac_ok = false
+
+	# Procedural determinism + tactical bricks
+	var g_p1 := VoxelGrid.new()
+	var g_p2 := VoxelGrid.new()
+	g_p1.set_plot_tier(1)
+	g_p2.set_plot_tier(1)
+	ProceduralStageBuilderScript.build_procedural_stage(g_p1, 20261223, 1, 2)
+	ProceduralStageBuilderScript.build_procedural_stage(g_p2, 20261223, 1, 2)
+	var proc_sa: int = 0
+	var proc_rc: int = 0
+	for mi: int in range(g_p1.materials.size()):
+		var mat: int = g_p1.materials[mi]
+		if mat == VoxelPalettes.MAT_SPEED_ARMOR:
+			proc_sa += 1
+		elif mat == VoxelPalettes.MAT_RESONANCE_CRYSTAL:
+			proc_rc += 1
+	var proc_det_ok: bool = (
+		g_p1.materials == g_p2.materials
+		and proc_sa >= 4 and proc_rc >= 4 and g_p1.remaining_cores >= 1
+	)
+
+	# Boss Megastructure tactical flanks
+	var g_boss := VoxelGrid.new()
+	g_boss.set_plot_tier(2)
+	BossStageBuilderScript.build_boss_stage(g_boss, "iron_cathedral", 2, 2)
+	var boss_sa: int = 0
+	var boss_rc: int = 0
+	for mi: int in range(g_boss.materials.size()):
+		var mat: int = g_boss.materials[mi]
+		if mat == VoxelPalettes.MAT_SPEED_ARMOR:
+			boss_sa += 1
+		elif mat == VoxelPalettes.MAT_RESONANCE_CRYSTAL:
+			boss_rc += 1
+	var boss_tac_ok: bool = boss_sa >= 4 and boss_rc >= 4 and g_boss.remaining_cores >= 1
+	_assert(
+		stages_tac_ok and proc_det_ok and boss_tac_ok,
+		"M10 Stage Tactical Clusters: stages 2..6=%s, procedural det/clusters=%s (SA=%d RC=%d), boss flanks=%s (SA=%d RC=%d)"
+		% [str(stages_tac_ok), str(proc_det_ok), proc_sa, proc_rc, str(boss_tac_ok), boss_sa, boss_rc]
 	)
 
 

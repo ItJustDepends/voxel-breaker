@@ -578,6 +578,21 @@ func _on_unequip_slot_requested(slot: String) -> void:
 	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
 
 
+func _on_character_unlock_requested(char_id: String) -> void:
+	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.try_unlock_character(char_id): return
+	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
+	_steam_rumble(0.48, 0.85, 0.20, 3)
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
+
+
+func _on_character_select_requested(char_id: String) -> void:
+	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.select_character(char_id): return
+	_steam_rumble(0.22, 0.35, 0.08, 2)
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	panel_deck.refresh_shop_drawer(sim); _save_incremental_state()
+
+
 func _on_play_sample_vox_requested() -> void:
 	if sim != null:
 		_apply_custom_vox_load_result(mode_ctrl.enter_custom_vox_bytes(sim, CustomStageLoaderScript.create_sample_custom_vox_bytes(), "Workshop Sample Fortress"))

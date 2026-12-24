@@ -44,6 +44,8 @@ var input_buffer_timer: float = 0.0
 var coyote_timer: float = 0.0
 var bunt_held: bool = false
 var has_hit_this_swing: bool = false
+var _hits_this_swing: int = 0
+var _alchemist_primer_idx: int = 0
 var _bunt_cooldown: float = 0.0
 
 # Hold-to-Charge Swing state (0.0..1.0, tiers 0..3)
@@ -75,6 +77,16 @@ func set_tempo(p_tempo: VoxelTypes.TempoConfig) -> void:
 	apply_tempo(p_tempo)
 
 
+func apply_character_spec(spec: Dictionary) -> void:
+	config = VoxelTypes.WeaponConfig.from_character_spec(spec)
+	apply_tempo(tempo)
+
+
+func apply_character_archetype(archetype: int) -> void:
+	config = VoxelTypes.WeaponConfig.for_archetype(archetype)
+	apply_tempo(tempo)
+
+
 func reset() -> void:
 	swing_phase = VoxelTypes.SwingPhase.IDLE
 	phase_timer = 0.0
@@ -82,6 +94,7 @@ func reset() -> void:
 	input_buffer_timer = 0.0
 	coyote_timer = 0.0
 	has_hit_this_swing = false
+	_hits_this_swing = 0
 	_bunt_cooldown = 0.0
 	charge_held = false
 	charge_time = 0.0
@@ -156,6 +169,7 @@ func set_charge_held(
 					"meteor_ready": meteor_active,
 					"air_slam": player.state.air_slam,
 					"charge_tier": _released_charge_tier,
+					"archetype": config.archetype,
 				}
 			return {}
 		# Quick tap release -> snappy 18 ms windup so release-batting feels razor-responsive!
@@ -168,6 +182,7 @@ func set_charge_held(
 				"meteor_ready": meteor_active,
 				"air_slam": player.state.air_slam,
 				"charge_tier": _released_charge_tier,
+				"archetype": config.archetype,
 			}
 		return {}
 	return {}
@@ -189,6 +204,7 @@ func trigger_swing_3d(
 			"meteor_ready": meteor_ready,
 			"air_slam": player.state.air_slam,
 			"charge_tier": _released_charge_tier,
+			"archetype": config.archetype,
 		}
 	return {}
 
@@ -227,7 +243,8 @@ func step_3d(
 	golden_pinata: VoxelTypes.GoldenPinataState = null,
 	player_power_mult: float = 1.0,
 	slugger_fever: bool = false,
-	active_evolutions: Dictionary = {}
+	active_evolutions: Dictionary = {},
+	extra_reach_bonus: float = 0.0
 ) -> Array[Dictionary]:
 	var out_events: Array[Dictionary] = []
 
@@ -242,26 +259,10 @@ func step_3d(
 	if _bunt_cooldown > 0.0:
 		_bunt_cooldown = maxf(0.0, _bunt_cooldown - dt)
 
-	# Advance Hold-to-Charge Cataclysm Swing meter
-	if charge_held:
-		charge_time += dt
-		if slugger_fever:
-			charge_ratio = 1.0
-		elif charge_time <= CHARGE_MIN_HOLD:
-			charge_ratio = 0.0
-		else:
-			charge_ratio = clampf((charge_time - CHARGE_MIN_HOLD) / (CHARGE_MAX_HOLD - CHARGE_MIN_HOLD), 0.0, 1.0)
-		var new_tier: int = 3 if charge_ratio >= 0.95 else (2 if charge_ratio >= 0.55 else (1 if charge_ratio >= 0.15 else 0))
-		if new_tier > charge_tier:
-			charge_tier = new_tier
-			out_events.append({
-				"type": "charge_ready",
-				"tier": charge_tier,
-			})
+	_advance_charge_meter(dt, slugger_fever, out_events)
 
 	var prev_phase: int = swing_phase
 	_advance_swing_state(dt)
-	# If a buffered swing just started transitioning IDLE/RECOVERY -> WINDUP, engage 3D mechanics
 	if prev_phase != VoxelTypes.SwingPhase.WINDUP and swing_phase == VoxelTypes.SwingPhase.WINDUP:
 		_activate_3d_swing_mechanics(player, balls, hazards)
 		out_events.append({
@@ -269,6 +270,7 @@ func step_3d(
 			"meteor_ready": meteor_active,
 			"air_slam": player.state.air_slam,
 			"charge_tier": _released_charge_tier,
+			"archetype": config.archetype,
 		})
 	elif prev_phase != VoxelTypes.SwingPhase.IDLE and swing_phase == VoxelTypes.SwingPhase.IDLE:
 		_released_charge_ratio = 0.0
@@ -279,101 +281,133 @@ func step_3d(
 		(swing_phase == VoxelTypes.SwingPhase.ACTIVE or coyote_timer > 0.0)
 		and not has_hit_this_swing
 	)
-
 	if can_active_hit:
-		var reach_xz: float = maxf(config.swing_reach_xz, SWING_REACH_XZ) + (config.dash_reach_bonus if player.state.dashing else 0.0)
-		var reach_y: float = maxf(config.swing_reach_y, SWING_REACH_Y) + (config.air_slam_reach_bonus if player.state.air_slam else 0.0)
-		var extents := Vector3(reach_xz, reach_y, reach_xz)
-
-		# 0. Player-Only Golden Voxel Piñata direct bat smash!
-		if golden_pinata != null and golden_pinata.active:
-			var pinata_ext: Vector3 = extents * 1.25
-			if _segment_in_box(golden_pinata.pos, golden_pinata.pos, golden_pinata.radius, strike_center, pinata_ext):
-				golden_pinata.active = false
-				out_events.append({
-					"type": "golden_pinata_smashed",
-					"pos": golden_pinata.pos,
-					"source": "bat",
-					"hitstop": 0.065,
-				})
-
-		# 1. Check all incoming Adversarial Turret HazardOrbs for explosive counter-parries
-		for h: VoxelTypes.HazardOrbState in hazards:
-			if not h.active or h.parried:
-				continue
-			if _segment_in_box(h.prev_pos, h.pos, h.radius, strike_center, extents):
-				var parry_dir: Vector3 = _crosshair_dir_from(player, h.pos)
-				h.parried = true
-				h.vel = parry_dir * PARRY_HAZARD_SPEED
-				h.life = 4.0
-				out_events.append({
-					"type": "hazard_parried",
-					"source": "player",
-					"pos": h.pos,
-					"dir": parry_dir,
-					"hitstop": 0.045,
-				})
-
-		# 2. Check all active returning balls inside the 3D swing arc
-		var connected_ball: bool = false
-		for ball: VoxelTypes.BallState in balls:
-			if not ball.active or ball.vel.z <= 0.0:
-				continue
-			var hit_ev: Dictionary = _try_resolve_swing_hit_3d(
-				ball,
-				player,
-				strike_center,
-				extents,
-				core_positions,
-				meteor_active,
-				player_power_mult,
-				slugger_fever,
-				active_evolutions
-			)
-			if not hit_ev.is_empty():
-				connected_ball = true
-				out_events.append(hit_ev)
-
-		if connected_ball:
-			has_hit_this_swing = true
-			coyote_timer = 0.0
-			_released_charge_ratio = 0.0
-			_released_charge_tier = 0
+		if _step_active_swing_3d(
+			player, balls, hazards, core_positions, meteor_active, golden_pinata,
+			player_power_mult, slugger_fever, active_evolutions, strike_center, extra_reach_bonus, out_events
+		):
 			return out_events
 
-	# 3. Passive Bunt / Guard stance (cushions returning balls & deflects turret hazards)
 	if bunt_held and swing_phase == VoxelTypes.SwingPhase.IDLE and _bunt_cooldown <= 0.0:
-		var bunt_xz: float = maxf(config.bunt_reach, BUNT_REACH_XZ)
-		var bunt_extents := Vector3(bunt_xz, BUNT_REACH_Y, bunt_xz)
-		for h: VoxelTypes.HazardOrbState in hazards:
-			if not h.active or h.parried:
-				continue
-			if _segment_in_box(h.prev_pos, h.pos, h.radius, strike_center, bunt_extents):
-				var deflect_dir: Vector3 = _crosshair_dir_from(player, h.pos)
-				h.parried = true
-				h.vel = deflect_dir * 22.0
-				h.life = 3.5
-				_bunt_cooldown = 0.16
-				out_events.append({
-					"type": "hazard_parried",
-					"source": "player",
-					"pos": h.pos,
-					"dir": deflect_dir,
-					"hitstop": 0.025,
-				})
-
-		var bunted: bool = false
-		for ball: VoxelTypes.BallState in balls:
-			if not ball.active or ball.vel.z <= 0.0:
-				continue
-			var bunt_ev: Dictionary = _try_resolve_bunt_hit_3d(ball, player, strike_center, bunt_extents, active_evolutions)
-			if not bunt_ev.is_empty():
-				bunted = true
-				out_events.append(bunt_ev)
-		if bunted:
-			_bunt_cooldown = 0.16
-
+		_step_bunt_stance_3d(player, balls, hazards, active_evolutions, strike_center, extra_reach_bonus, out_events)
 	return out_events
+
+
+func _advance_charge_meter(dt: float, slugger_fever: bool, out_events: Array[Dictionary]) -> void:
+	if not charge_held:
+		return
+	charge_time += dt
+	if slugger_fever:
+		charge_ratio = 1.0
+	elif charge_time <= CHARGE_MIN_HOLD:
+		charge_ratio = 0.0
+	else:
+		charge_ratio = clampf((charge_time - CHARGE_MIN_HOLD) / (CHARGE_MAX_HOLD - CHARGE_MIN_HOLD), 0.0, 1.0)
+	var new_tier: int = 3 if charge_ratio >= 0.95 else (2 if charge_ratio >= 0.55 else (1 if charge_ratio >= 0.15 else 0))
+	if new_tier > charge_tier:
+		charge_tier = new_tier
+		out_events.append({"type": "charge_ready", "tier": charge_tier})
+
+
+func _step_active_swing_3d(
+	player: PlayerController,
+	balls: Array[VoxelTypes.BallState],
+	hazards: Array[VoxelTypes.HazardOrbState],
+	core_positions: Array[Vector3],
+	meteor_active: bool,
+	golden_pinata: VoxelTypes.GoldenPinataState,
+	player_power_mult: float,
+	slugger_fever: bool,
+	active_evolutions: Dictionary,
+	strike_center: Vector3,
+	extra_reach_bonus: float,
+	out_events: Array[Dictionary]
+) -> bool:
+	var reach_xz: float = maxf(config.swing_reach_xz, SWING_REACH_XZ) + extra_reach_bonus + (config.dash_reach_bonus if player.state.dashing else 0.0)
+	var reach_y: float = maxf(config.swing_reach_y, SWING_REACH_Y) + extra_reach_bonus * 0.65 + (config.air_slam_reach_bonus if player.state.air_slam else 0.0)
+	var extents := Vector3(reach_xz, reach_y, reach_xz)
+
+	if golden_pinata != null and golden_pinata.active:
+		if _segment_in_box(golden_pinata.pos, golden_pinata.pos, golden_pinata.radius, strike_center, extents * 1.25):
+			golden_pinata.active = false
+			out_events.append({"type": "golden_pinata_smashed", "pos": golden_pinata.pos, "source": "bat", "hitstop": 0.065})
+
+	var haz_extents: Vector3 = extents * (1.65 if config.aoe_turret_deflect else 1.0)
+	for h: VoxelTypes.HazardOrbState in hazards:
+		if not h.active or h.parried:
+			continue
+		if _segment_in_box(h.prev_pos, h.pos, h.radius, strike_center, haz_extents):
+			var parry_dir: Vector3 = _crosshair_dir_from(player, h.pos)
+			h.parried = true
+			h.vel = parry_dir * PARRY_HAZARD_SPEED
+			h.life = 4.0
+			out_events.append({
+				"type": "hazard_parried",
+				"source": "player",
+				"pos": h.pos,
+				"dir": parry_dir,
+				"hitstop": 0.045,
+				"aoe_deflect": config.aoe_turret_deflect,
+			})
+
+	var hit_cap: int = maxi(1, config.multi_hit_cap)
+	var connected_ball: bool = false
+	for ball: VoxelTypes.BallState in balls:
+		if _hits_this_swing >= hit_cap:
+			break
+		if not ball.active or ball.vel.z <= 0.0:
+			continue
+		var hit_ev: Dictionary = _try_resolve_swing_hit_3d(
+			ball, player, strike_center, extents, core_positions,
+			meteor_active, player_power_mult, slugger_fever, active_evolutions
+		)
+		if not hit_ev.is_empty():
+			connected_ball = true
+			_hits_this_swing += 1
+			out_events.append(hit_ev)
+
+	if connected_ball:
+		if _hits_this_swing >= hit_cap:
+			has_hit_this_swing = true
+			coyote_timer = 0.0
+		_released_charge_ratio = 0.0
+		_released_charge_tier = 0
+		return true
+	return false
+
+
+func _step_bunt_stance_3d(
+	player: PlayerController,
+	balls: Array[VoxelTypes.BallState],
+	hazards: Array[VoxelTypes.HazardOrbState],
+	active_evolutions: Dictionary,
+	strike_center: Vector3,
+	extra_reach_bonus: float,
+	out_events: Array[Dictionary]
+) -> void:
+	var bunt_xz: float = maxf(config.bunt_reach, BUNT_REACH_XZ) + extra_reach_bonus * 0.75
+	var bunt_extents := Vector3(bunt_xz, BUNT_REACH_Y + extra_reach_bonus * 0.5, bunt_xz)
+	for h: VoxelTypes.HazardOrbState in hazards:
+		if not h.active or h.parried:
+			continue
+		if _segment_in_box(h.prev_pos, h.pos, h.radius, strike_center, bunt_extents):
+			var deflect_dir: Vector3 = _crosshair_dir_from(player, h.pos)
+			h.parried = true
+			h.vel = deflect_dir * 22.0
+			h.life = 3.5
+			_bunt_cooldown = 0.16
+			out_events.append({"type": "hazard_parried", "source": "player", "pos": h.pos, "dir": deflect_dir, "hitstop": 0.025})
+
+	var bunted: bool = false
+	for ball: VoxelTypes.BallState in balls:
+		if not ball.active or ball.vel.z <= 0.0:
+			continue
+		var bunt_ev: Dictionary = _try_resolve_bunt_hit_3d(ball, player, strike_center, bunt_extents, active_evolutions)
+		if not bunt_ev.is_empty():
+			bunted = true
+			out_events.append(bunt_ev)
+	if bunted:
+		_bunt_cooldown = 0.16
 
 
 ## Legacy single-ball fixed-plane step preserved for backward-compatible unit tests.
@@ -468,6 +502,7 @@ func _begin_windup(custom_windup: float = -1.0) -> void:
 	input_buffer_timer = 0.0
 	coyote_timer = 0.0
 	has_hit_this_swing = false
+	_hits_this_swing = 0
 	swing_phase = VoxelTypes.SwingPhase.WINDUP
 	phase_timer = custom_windup if custom_windup >= 0.0 else config.windup_time
 	swing_progress = 0.0
@@ -477,6 +512,7 @@ func _begin_active_immediate() -> void:
 	input_buffer_timer = 0.0
 	coyote_timer = 0.0
 	has_hit_this_swing = false
+	_hits_this_swing = 0
 	swing_phase = VoxelTypes.SwingPhase.ACTIVE
 	phase_timer = config.active_time
 	swing_progress = 0.0
@@ -717,19 +753,9 @@ func _try_resolve_swing_hit_3d(
 		out_speed *= config.air_slam_speed_mult
 		hitstop += 0.015
 
-	# Transfer player's infused bat element to struck ball & apply Sweet-Spot Overcharge
-	if player.state.bat_element != VoxelTypes.Element.NONE and player.state.bat_elem_swings > 0:
-		ball.element = player.state.bat_element
-		ball.elem_charges = maxi(ball.elem_charges, 4)
-		player.state.bat_elem_swings -= 1
-		if player.state.bat_elem_swings <= 0:
-			player.state.bat_element = VoxelTypes.Element.NONE
-
-	if grade == VoxelTypes.HitGrade.SWEET_SPOT and ball.element != VoxelTypes.Element.NONE:
-		ball.overcharged = true
-		ball.elem_charges += 2
-	else:
-		ball.overcharged = false
+	var primer_elem: int = _apply_archetype_and_element_effects(ball, player, grade, rel_x, active_evolutions)
+	if grade == VoxelTypes.HitGrade.SWEET_SPOT:
+		charge_dmg_mult *= maxf(1.0, config.sweet_spot_dmg_mult)
 
 	var speed_cap: float = minf(max_out_spd * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
 	ball.forecourt_bounces = 0
@@ -738,9 +764,12 @@ func _try_resolve_swing_hit_3d(
 	ball.missed_by_player = false
 	ball.flyby_cooldown = 0.0
 	ball.impact_tier = resolved_tier
-	ball.evolution_id = str(active_evolutions.get(str(ball.element), ""))
 	ball.reserved_for_player = false
 	ball.split_gen = 0
+	ball.corridor_dmg_mult = 1.0
+	ball.corridor_gate_mask = 0
+	ball.crater_bonus = config.crater_bonus
+	ball.armor_pen_mult = config.armor_pen_mult
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, strike_z - 0.05))
@@ -766,7 +795,56 @@ func _try_resolve_swing_hit_3d(
 		"evolution_id": ball.evolution_id,
 		"cataclysm": charge_t >= 3,
 		"dmg_mult": ball.dmg_mult,
+		"archetype": config.archetype,
+		"spin_y": ball.spin_y,
+		"primer_element": primer_elem,
 	}
+
+
+func _apply_archetype_and_element_effects(
+	ball: VoxelTypes.BallState,
+	player: PlayerController,
+	grade: int,
+	rel_x: float,
+	active_evolutions: Dictionary
+) -> int:
+	if player.state.bat_element != VoxelTypes.Element.NONE and player.state.bat_elem_swings > 0:
+		ball.element = player.state.bat_element
+		ball.elem_charges = maxi(ball.elem_charges, 4)
+		player.state.bat_elem_swings -= 1
+		if player.state.bat_elem_swings <= 0:
+			player.state.bat_element = VoxelTypes.Element.NONE
+
+	var primer_elem: int = VoxelTypes.Element.NONE
+	if config.dual_elem_primer:
+		var cycle: Array[int] = [VoxelTypes.Element.FIRE, VoxelTypes.Element.FROST, VoxelTypes.Element.LIGHTNING]
+		if ball.element == VoxelTypes.Element.NONE:
+			ball.element = cycle[_alchemist_primer_idx % 3]
+			ball.elem_charges = maxi(ball.elem_charges, 4)
+			_alchemist_primer_idx = (_alchemist_primer_idx + 1) % 3
+		var cur_idx: int = cycle.find(ball.element)
+		primer_elem = cycle[(cur_idx + 1) % 3] if cur_idx >= 0 else cycle[_alchemist_primer_idx % 3]
+		if player.state.bat_elem_swings <= 0:
+			player.state.bat_element = primer_elem
+			player.state.bat_elem_swings = 2
+
+	if grade == VoxelTypes.HitGrade.SWEET_SPOT and ball.element != VoxelTypes.Element.NONE:
+		ball.overcharged = true
+		ball.elem_charges += 2
+	else:
+		ball.overcharged = false
+
+	ball.evolution_id = str(active_evolutions.get(str(ball.element), ""))
+	if config.magnus_spin:
+		var raw_spin: float = rel_x * 11.0 + clampf(player.state.vel.x * 0.45, -5.0, 5.0)
+		if absf(raw_spin) < 2.0:
+			raw_spin = clampf(-player.state.aim_yaw * 9.0, -9.0, 9.0)
+			if absf(raw_spin) < 1.5:
+				raw_spin = 6.5 if (ball.id % 2 == 0) else -6.5
+		ball.spin_y = clampf(raw_spin, -14.0, 14.0)
+	else:
+		ball.spin_y = 0.0
+	return primer_elem
 
 
 func _try_resolve_bunt_hit_3d(
@@ -795,6 +873,11 @@ func _try_resolve_bunt_hit_3d(
 	ball.evolution_id = str(active_evolutions.get(str(ball.element), ""))
 	ball.reserved_for_player = false
 	ball.split_gen = 0
+	ball.corridor_dmg_mult = 1.0
+	ball.corridor_gate_mask = 0
+	ball.crater_bonus = 0.0
+	ball.armor_pen_mult = 1.0
+	ball.spin_y = 0.0
 	ball.dmg_mult = 2.0
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
 	ball.pos.z = minf(ball.pos.z, strike_center.z - 0.05)

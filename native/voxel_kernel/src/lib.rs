@@ -46,6 +46,7 @@ pub struct VoxelKernel {
     world_court_min: Vector3,
     world_court_max: Vector3,
     flyby_cooldowns: [f32; FLYBY_COOLDOWN_SLOTS],
+    ball_spins: Vec<f32>,
 }
 
 #[godot_api]
@@ -69,6 +70,7 @@ impl IRefCounted for VoxelKernel {
             world_court_min: Vector3::new(-15.0, 0.0, -48.0),
             world_court_max: Vector3::new(15.0, 20.0, 10.0),
             flyby_cooldowns: [0.0; FLYBY_COOLDOWN_SLOTS],
+            ball_spins: Vec::new(),
         }
     }
 }
@@ -144,6 +146,7 @@ impl VoxelKernel {
         self.active_min_cell = Vector3i::new(0, 0, 0);
         self.active_max_cell = Vector3i::new(cw - 1, ch - 1, cd - 1);
         self.flyby_cooldowns.fill(0.0);
+        self.ball_spins.clear();
     }
 
     /// Configures active plot sub-window inside the backing grid (`min_c..=max_c`).
@@ -194,6 +197,7 @@ impl VoxelKernel {
         self.world_court_min = court_min;
         self.world_court_max = court_max;
         self.flyby_cooldowns.fill(0.0);
+        self.ball_spins.clear();
     }
 
     /// Returns currently configured world scale & bounds.
@@ -565,6 +569,13 @@ impl VoxelKernel {
         dict
     }
 
+    /// Sets per-ball Magnus curveball spin (`spin_y`) for `step_balls_batch` (defaults to 0.0).
+    #[func]
+    fn set_ball_spins(&mut self, spins: PackedFloat32Array) {
+        self.ball_spins.clear();
+        self.ball_spins.extend_from_slice(spins.as_slice());
+    }
+
     /// 120 Hz batched swept-sphere DDA, return corridor, and split-gate solver.
     #[allow(clippy::too_many_arguments)]
     #[func]
@@ -631,6 +642,7 @@ impl VoxelKernel {
             flags_grid.as_slice(),
             split_gates.as_slice(),
             &mut self.flyby_cooldowns,
+            &self.ball_spins,
         );
 
         dict.set("pos", &pos.to_variant());

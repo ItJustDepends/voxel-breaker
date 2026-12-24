@@ -17,6 +17,7 @@ const VoidWells := preload("res://scripts/sim/void_well_system.gd")
 const XrayView := preload("res://scripts/view/structural_xray_view.gd")
 const TrophyShelf := preload("res://scripts/view/trophy_shelf_view.gd")
 const BossRig := preload("res://scripts/view/boss_rig_overlay.gd")
+const CorridorView := preload("res://scripts/view/corridor_powerup_view.gd")
 
 const VOID_SWIRL_INTERVAL: float = 0.06
 const VOID_RUBBLE_RADIUS_MULT: float = 1.25
@@ -65,6 +66,7 @@ var _fallback_apron: MeshInstance3D
 var _xray_view: XrayView
 var _trophy_shelf: TrophyShelf
 var _boss_rig: BossRig
+var _corridor_view: CorridorView
 var _last_grid: VoxelGrid
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
@@ -104,6 +106,7 @@ func _resolve_nodes() -> void:
 	_trophy_shelf = _cn(null, "ClubhouseTrophyShelf", TrophyShelf.new)
 	if _trophy_shelf != null: _trophy_shelf.setup(_current_plot_tier)
 	_boss_rig = _cn(null, "BossRigOverlay", BossRig.new)
+	_corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
 
 
 func _cn(existing: Node, node_name: String, factory: Callable) -> Variant:
@@ -162,6 +165,7 @@ func set_xray_mode(enabled: bool) -> void: _ensure_built(); if _xray_view != nul
 func is_xray_mode() -> bool: return _xray_view != null and _xray_view.is_enabled()
 func get_trophy_shelf() -> TrophyShelf: _ensure_built(); return _trophy_shelf
 func get_boss_rig_overlay() -> BossRig: _ensure_built(); return _boss_rig
+func get_corridor_view() -> CorridorView: _ensure_built(); return _corridor_view
 
 
 func _apply_shadow_distance_for_tier() -> void:
@@ -224,7 +228,9 @@ func setup_from_sim(sim: GameSim) -> void:
 	_tier_cache.fill(-1); _sync_tiers(sim, false)
 	if _trophy_shelf != null and sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
 	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, 0.0)
-	if _player_rig != null and sim.player != null and sim.player.state != null: _player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
+	if _corridor_view != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot() if sim.corridor != null else {}, 0.0)
+	if _player_rig != null and sim.player != null and sim.player.state != null:
+		_player_rig.sync_archetype_from_sim(sim); _player_rig.reset_pose(sim.player.state.pos, sim.player.state.aim_yaw)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed); _ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
 	_sync_swarm_and_cam(sim, 0.016, false)
 	if _worker_pool != null: _worker_pool.sync_from_sim(sim, 0.016); _worker_pool.sync_echo_clones(sim.get_echo_clone_state(), 0.016)
@@ -252,7 +258,10 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 		_chunk_view.sync_dirty_chunks(sim.grid)
 	if _xray_view != null: _xray_view.tick(sim.grid, dt)
 	if not events.is_empty(): _process_events(sim, events)
-	if _chunk_view != null: _chunk_view.tick_flashes(dt); _chunk_view.tick_emergence(dt)
+	if _chunk_view != null:
+		_chunk_view.tick_flashes(dt)
+		_chunk_view.tick_emergence(dt)
+		_chunk_view.sync_machinery(sim, _time_elapsed, is_xray_mode())
 	if _falling_pool != null: var fe: Array[Dictionary] = _falling_pool.step(sim.grid, dt); if not fe.is_empty(): _handle_falling_events(fe)
 	if _rubble_sim != null: _apply_void_wells_to_view(sim, dt); var be: Array[Dictionary] = _rubble_sim.step_and_upload(sim.grid, dt); if not be.is_empty(): _handle_rubble_bounces(be)
 	if _player_rig != null: _player_rig.set_charge_ratio(sim.charge_ratio); _player_rig.sync_from_sim(sim, dt, _debris_vfx); _debris_vfx.set_player_guard_pos(_player_rig.global_position + Vector3(0, 1.3, 0))
@@ -261,6 +270,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 		if sim.economy != null: _trophy_shelf.sync_unlocked_bosses(sim.economy.bosses_defeated)
 		_trophy_shelf.tick(dt)
 	if _boss_rig != null: _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
+	if _corridor_view != null and sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
 	_debris_vfx.tick(dt)
 	if _audio != null: _audio.flush_frame_destruction(); _audio.tick(dt)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed)
@@ -315,10 +325,12 @@ func _sync_tiers(sim: GameSim, announce: bool) -> void:
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 	var caps := PackedInt32Array([0, 0, 0, 0]) # [0]=corrode, [1]=splash, [2]=void_crush, [3]=evo_impact
 	var is_farm: bool = (sim.economy != null and sim.stage_number <= sim.economy.highest_stage_cleared)
+	var ppos: Vector3 = _player_rig.global_position if _player_rig != null else Vector3.ZERO
 	for ev: Dictionary in events:
 		var ev_type: String = str(ev.get("type", ""))
 		if _handle_impact_event(sim, ev, ev_type, is_farm, caps): continue
 		if _handle_element_event(ev, ev_type, caps): continue
+		if _corridor_view != null and _corridor_view.handle_m10_event(ev, ev_type, ppos, _debris_vfx, _audio, _cam_ctrl, _cinematics): continue
 		_handle_stage_event(ev, ev_type, is_farm)
 
 
@@ -372,6 +384,7 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 			var grade: int = int(ev.get("grade", VoxelTypes.HitGrade.GOOD)); var meteor: bool = bool(ev.get("meteor", false))
 			vfx.spawn_bat_hit(pos, grade, meteor, int(ev.get("element", 0)))
 			aud.play_bat_hit(grade, meteor, sim.sweet_spot_streak); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 1.0)
+			if _corridor_view != null: _corridor_view.play_archetype_bat_hit(int(ev.get("archetype", _player_rig.get_weapon_archetype() if _player_rig != null else 0)), pos, vfx, aud)
 			if meteor: cam.add_trauma(0.44); cam.add_fov_punch(1.85); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.14); if _cinematics != null: _cinematics.trigger_hitstop(0.04, is_farm)
 			elif grade == VoxelTypes.HitGrade.SWEET_SPOT: cam.add_trauma(0.32); cam.add_fov_punch(1.45); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.1); if _cinematics != null: _cinematics.trigger_hitstop(0.026, is_farm)
 			elif grade == VoxelTypes.HitGrade.BUNT: cam.add_trauma(0.08)
@@ -465,30 +478,6 @@ func _handle_stage_event(ev: Dictionary, ev_type: String, is_farm: bool) -> void
 		"tier_evolution", "tier_evolved":
 			var ev_tier: int = int(ev.get("tier", 1)); vfx.spawn_tier_evolution_burst(ev.get("pos", ppos), ev_tier); aud.play_tier_evolution(ev_tier)
 		"evolution_unlocked": vfx.spawn_tier_evolution_burst(ev.get("pos", ppos), clampi(int(ev.get("tier", 1)) + 1, 1, 5)); aud.play_evolution_unlock(); cam.add_trauma(0.16)
-		"boss_intro": aud.play_boss_intro(); cam.add_trauma(0.34); cam.add_fov_punch(1.4)
-		"boss_component_broken":
-			var bp: Vector3 = ev.get("world_pos", pos)
-			vfx.spawn_shockwave_ripple(bp, 7.5); vfx.spawn_collapse_dust_vents(bp, 5.5, 180); aud.play_cascade_bass(180, bp); cam.add_trauma(0.36); cam.add_fov_punch(1.35)
-		"boss_phase_shift":
-			var pp: Vector3 = ev.get("pos", Vector3(0, 6, -26))
-			vfx.spawn_boss_phase_burst(pp); aud.play_boss_phase_shift(); cam.add_trauma(0.45); cam.add_fov_punch(1.65)
-		"boss_defeated":
-			var dp: Vector3 = ev.get("pos", Vector3(0, 6, -26))
-			if _cinematics != null: _cinematics.trigger_collapse(420, false)
-			vfx.spawn_boss_defeat_burst(dp); aud.play_boss_defeat(); cam.add_trauma(0.55); cam.add_fov_punch(1.95)
-		"earthquake_tremor":
-			vfx.spawn_collapse_dust_vents(ev.get("pos", Vector3(0, 1.5, -24)), 12.0, 160); aud.play_earthquake_tremor(); cam.add_trauma(0.32)
-		"legendary_demo_order":
-			vfx.spawn_legendary_demo_order(pos); aud.play_explosion_ext(pos, 1, 36); cam.add_trauma(0.32); cam.add_fov_punch(1.25)
-		"legendary_thunderclap":
-			vfx.spawn_legendary_thunderclap(ev.get("from", pos), ev.get("points", ev.get("targets", null)))
-			aud.play_element_fx(VoxelTypes.Element.LIGHTNING, "arc", pos, 1.3, 4); cam.add_trauma(0.24)
-		"legendary_aftershock":
-			var ap: Vector3 = ev.get("pos", ppos)
-			vfx.spawn_legendary_aftershock(ap); aud.play_shockwave_ripple(1.2, ap); cam.add_trauma(0.28)
-		"equipment_dropped":
-			vfx.spawn_equipment_drop_burst(ev.get("pos", ppos + Vector3(0, 1.8, 0)), str(ev.get("rarity", "legendary")))
-			aud.play_evolution_unlock(); cam.add_trauma(0.22)
 
 
 func _apply_void_wells_to_view(sim: GameSim, dt: float) -> void:

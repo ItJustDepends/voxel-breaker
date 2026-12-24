@@ -824,6 +824,99 @@ func _run_all() -> void:
 		rig_ok = rig_ok and p3_rings_vis == 1 and not rig_ov.visible and int(rig_ov.call("get_visible_group_count")) == 0
 	_check(rig_ok, "Wave1 BossRigOverlay: All 5 bosses render, Clockwork aperture & Worldbreaker P3 ring shatter, hidden on non-boss")
 
+	# ==========================================================================
+	# Milestone 10: MuseumPanel ROSTER UI Picker (1280x800), PlayerRig 4 Silhouettes,
+	# CorridorPowerupView, M10 Audio & M10 HudNotifications
+	# ==========================================================================
+	var prev_vp_m10: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	await process_frame
+
+	main.sim.economy.highest_stage_cleared = maxi(main.sim.economy.highest_stage_cleared, 10)
+	main.sim.economy.total_ascensions = maxi(main.sim.economy.total_ascensions, 1)
+	main.sim.economy.ledger.grant_raw("relics", 300.0, "smoke_m10")
+	main.museum_panel.open_panel(main.sim.economy, 3)
+	await process_frame
+	var m10_rect: Rect2 = main.museum_panel._panel.get_global_rect()
+	var m10_bounds_ok: bool = (
+		main.museum_panel.is_open()
+		and main.museum_panel._active_subtab == 3
+		and main.museum_panel._char_cards.size() == 4
+		and m10_rect.position.x >= -1.0 and m10_rect.position.y >= -1.0
+		and m10_rect.end.x <= 1281.0 and m10_rect.end.y <= 801.0
+	)
+	# Live unlock Bulldozer + Ace via MainController signal handlers -> PlayerRig syncs silhouettes
+	var slug_spd: float = main.sim.player.move_speed_mult
+	main.call("_on_character_unlock_requested", "bulldozer")
+	main.arena._player_rig.sync_archetype_from_sim(main.sim)
+	var bull_spd: float = main.sim.player.move_speed_mult
+	var bull_ui_ok: bool = (
+		main.sim.economy.active_character_id == "bulldozer"
+		and main.sim.weapon.archetype == VoxelTypes.WeaponArchetype.SLEDGE
+		and is_equal_approx(bull_spd, main.sim.economy.cached_move_speed_mult)
+		and bull_spd < slug_spd
+	)
+	main.call("_on_character_unlock_requested", "ace")
+	main.arena._player_rig.sync_archetype_from_sim(main.sim)
+	var ace_spd: float = main.sim.player.move_speed_mult
+	var ace_ui_ok: bool = (
+		main.sim.economy.active_character_id == "ace"
+		and main.sim.weapon.archetype == VoxelTypes.WeaponArchetype.RACKET
+		and ace_spd > slug_spd
+	)
+	main.call("_on_character_select_requested", "slugger")
+	main.arena._player_rig.sync_archetype_from_sim(main.sim)
+	var slug_reselect_ok: bool = main.sim.economy.active_character_id == "slugger"
+
+	# Temporary Daily Challenge mode must block character unlock/select via UI handlers
+	main.mode_ctrl.enter_daily(main.sim, "2026-12-23")
+	var daily_char_blocked: bool = not main.mode_ctrl.can_modify_career_loadout()
+	main.call("_on_character_unlock_requested", "alchemist")
+	daily_char_blocked = daily_char_blocked and not main.sim.economy.is_character_unlocked("alchemist")
+	main.mode_ctrl.exit_to_career(main.sim)
+	main.museum_panel.close_panel()
+	root.size = prev_vp_m10
+	_check(
+		m10_bounds_ok and bull_ui_ok and ace_ui_ok and slug_reselect_ok and daily_char_blocked,
+		"M10 MuseumPanel ROSTER (1280x800): bounds=%s bull=%s(%.2fx) ace=%s(%.2fx) resel=%s dailyBlk=%s"
+		% [str(m10_bounds_ok), str(bull_ui_ok), bull_spd, str(ace_ui_ok), ace_spd, str(slug_reselect_ok), str(daily_char_blocked)]
+	)
+
+	# M10 CorridorPowerupView live mount, M10 Audio (7 SFX) & M10 HudNotifications callouts
+	var cp_view_live: Node3D = main.arena.get_corridor_view()
+	var cp_live_ok: bool = cp_view_live != null
+	if cp_live_ok:
+		main.sim.corridor.clear()
+		main.sim.corridor.spawn_gate(VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X, Vector3(0.0, 5.0, -5.0))
+		var dummy_c_evs: Array[Dictionary] = []
+		main.sim.corridor.spawn_crate(VoxelTypes.ParachuteCrateKind.CRATE_SCRAP_BURST, Vector3(0.0, 8.0, 2.0), 10.0, dummy_c_evs)
+		cp_view_live.sync_from_snapshot(main.sim.corridor.get_snapshot(), 0.016)
+		cp_live_ok = cp_view_live.get_active_gate_count() == 1 and cp_view_live.get_active_crate_count() == 1
+		# Exercise all 7 M10 AudioManager methods + M10 HudNotifications callouts
+		main.arena.audio.play_sledge_slam(Vector3.ZERO)
+		main.arena.audio.play_racket_volley(Vector3.ZERO)
+		main.arena.audio.play_gauntlet_strike(Vector3.ZERO)
+		main.arena.audio.play_corridor_boost(false, Vector3.ZERO)
+		main.arena.audio.play_corridor_boost(true, Vector3.ZERO)
+		main.arena.audio.play_crate_pickup(Vector3.ZERO)
+		main.arena.audio.play_speed_deflect(Vector3.ZERO)
+		main.arena.audio.play_resonance_shatter(Vector3.ZERO)
+		var m10_evs: Array[Dictionary] = [
+			{"type": "corridor_gate_triggered", "kind": VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X, "pos": Vector3(0.0, 5.0, -5.0)},
+			{"type": "parachute_crate_collected", "kind": VoxelTypes.ParachuteCrateKind.CRATE_SUPER_REACH, "pos": Vector3.ZERO, "duration": 8.0},
+			{"type": "speed_armor_deflect", "pos": Vector3(0.0, 5.0, -14.0), "speed": 22.0, "min_speed": 34.0},
+			{"type": "resonance_shatter", "pos": Vector3(0.0, 5.0, -14.0), "voxels_broken": 88, "radius": 4.5},
+			{"type": "character_unlocked", "character_id": "bulldozer"},
+		]
+		main.hud.update_from_sim(main.sim, m10_evs)
+		await process_frame
+		main.sim.corridor.clear()
+		cp_view_live.clear()
+	_check(
+		cp_live_ok,
+		"M10 Live Integration: CorridorPowerupView mount/sync, all 7 M10 AudioManager SFX & 5 M10 HudNotifications callouts verified"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

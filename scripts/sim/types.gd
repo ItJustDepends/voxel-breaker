@@ -18,6 +18,29 @@ enum BrickKind {
 	BUMPER = 13,
 	TURRET = 14,
 	MAGMA_SLAG = 15,
+	SPEED_ARMOR = 16,
+	RESONANCE_CRYSTAL = 17,
+}
+
+enum WeaponArchetype {
+	BAT = 0,
+	SLEDGE = 1,
+	RACKET = 2,
+	GAUNTLETS = 3,
+}
+
+enum CorridorGateKind {
+	HOOP_DAMAGE_2X = 0,
+	HOOP_DAMAGE_4X = 1,
+	GATE_SPEED_BOOST = 2,
+	GATE_CHRONO_BRAKE = 3,
+	RING_ELEM_INFUSE = 4,
+}
+
+enum ParachuteCrateKind {
+	CRATE_SCRAP_BURST = 0,
+	CRATE_ELEM_REFILL = 1,
+	CRATE_SUPER_REACH = 2,
 }
 
 enum Element {
@@ -152,6 +175,10 @@ const MAX_DRONES_VISUAL: int = 2
 const CREW_UNIT_COUNT: int = 10
 const MAX_ORBS: int = 4
 const MAX_HAZARDS: int = 6
+const MAX_CORRIDOR_GATES: int = 4
+const MAX_PARACHUTE_CRATES: int = 2
+const SPEED_ARMOR_MIN_SPEED: float = 34.0
+const RESONANCE_CRYSTAL_MAX_SPEED: float = 22.0
 
 # Aiming Arc Limits
 const AIM_YAW_MAX_DEG: float = 55.0
@@ -391,6 +418,7 @@ class MaterialDef extends RefCounted:
 class WeaponConfig extends RefCounted:
 	var weapon_id: String = "slugger_bat"
 	var name: String = "Slugger Bat"
+	var archetype: int = WeaponArchetype.BAT
 	var half_extents: Vector3 = Vector3(2.45, 2.10, 1.50)
 	var swing_reach_xz: float = 2.45
 	var swing_reach_y: float = 2.10
@@ -405,17 +433,25 @@ class WeaponConfig extends RefCounted:
 	var good_window: float = 0.115
 	var base_speed: float = 24.0
 	var sweet_speed_mult: float = 1.35
+	var sweet_spot_dmg_mult: float = 1.20
 	var bunt_speed: float = 16.5
 	var hitstop_sweet: float = 0.070
 	var hitstop_good: float = 0.032
 	var hitstop_early_late: float = 0.024
 	var aim_assist_deg: float = 3.0
 	var serve_aim_assist_deg: float = 0.0
+	var multi_hit_cap: int = 1
+	var crater_bonus: float = 0.0
+	var armor_pen_mult: float = 1.0
+	var aoe_turret_deflect: bool = false
+	var magnus_spin: bool = false
+	var dual_elem_primer: bool = false
 
 	static func slugger_bat() -> WeaponConfig:
 		var cfg := WeaponConfig.new()
 		cfg.weapon_id = "slugger_bat"
-		cfg.name = "Slugger Bat"
+		cfg.name = "Demolition Bat"
+		cfg.archetype = WeaponArchetype.BAT
 		cfg.half_extents = Vector3(2.45, 2.10, 1.50)
 		cfg.swing_reach_xz = 2.45
 		cfg.swing_reach_y = 2.10
@@ -430,12 +466,93 @@ class WeaponConfig extends RefCounted:
 		cfg.good_window = 0.115
 		cfg.base_speed = 24.0
 		cfg.sweet_speed_mult = 1.35
+		cfg.sweet_spot_dmg_mult = 1.20
 		cfg.bunt_speed = 16.5
 		cfg.hitstop_sweet = 0.070
 		cfg.hitstop_good = 0.032
 		cfg.hitstop_early_late = 0.024
 		cfg.aim_assist_deg = 3.0
 		cfg.serve_aim_assist_deg = 0.0
+		cfg.multi_hit_cap = 1
+		cfg.crater_bonus = 0.0
+		cfg.armor_pen_mult = 1.0
+		cfg.aoe_turret_deflect = false
+		cfg.magnus_spin = false
+		cfg.dual_elem_primer = false
+		return cfg
+
+	static func bulldozer_sledge() -> WeaponConfig:
+		var cfg := slugger_bat()
+		cfg.weapon_id = "bulldozer_sledge"
+		cfg.name = "Demolition Sledge"
+		cfg.archetype = WeaponArchetype.SLEDGE
+		cfg.half_extents = Vector3(3.30, 2.84, 2.02)
+		cfg.swing_reach_xz = 3.58
+		cfg.swing_reach_y = 3.04
+		cfg.bunt_reach = 2.90
+		cfg.recovery_time = 0.138
+		cfg.sweet_spot_dmg_mult = 1.0
+		cfg.crater_bonus = 2.0
+		cfg.armor_pen_mult = 1.30
+		cfg.aoe_turret_deflect = true
+		cfg.hitstop_sweet = 0.082
+		return cfg
+
+	static func ace_racket() -> WeaponConfig:
+		var cfg := slugger_bat()
+		cfg.weapon_id = "ace_racket"
+		cfg.name = "Power Racket"
+		cfg.archetype = WeaponArchetype.RACKET
+		cfg.half_extents = Vector3(2.58, 2.20, 1.58)
+		cfg.swing_reach_xz = 2.78
+		cfg.swing_reach_y = 2.36
+		cfg.recovery_time = 0.066
+		cfg.sweet_spot_dmg_mult = 1.0
+		cfg.multi_hit_cap = 3
+		cfg.magnus_spin = true
+		cfg.hitstop_sweet = 0.056
+		return cfg
+
+	static func alchemist_gauntlets() -> WeaponConfig:
+		var cfg := slugger_bat()
+		cfg.weapon_id = "alchemist_gauntlets"
+		cfg.name = "Reactor Gauntlets"
+		cfg.archetype = WeaponArchetype.GAUNTLETS
+		cfg.recovery_time = 0.114
+		cfg.sweet_spot_dmg_mult = 1.0
+		cfg.dual_elem_primer = true
+		return cfg
+
+	static func for_archetype(arch: int) -> WeaponConfig:
+		match arch:
+			WeaponArchetype.SLEDGE:
+				return bulldozer_sledge()
+			WeaponArchetype.RACKET:
+				return ace_racket()
+			WeaponArchetype.GAUNTLETS:
+				return alchemist_gauntlets()
+			_:
+				return slugger_bat()
+
+	static func from_character_spec(spec: Dictionary) -> WeaponConfig:
+		var arch: int = int(spec.get("archetype", WeaponArchetype.BAT))
+		var cfg := for_archetype(arch)
+		if not spec.is_empty():
+			var wname: String = str(spec.get("weapon_name", cfg.name))
+			if not wname.is_empty():
+				cfg.name = wname
+			var reach_m: float = clampf(float(spec.get("reach_mult", 1.0)), 0.7, 2.0)
+			cfg.swing_reach_xz = 2.65 * reach_m
+			cfg.swing_reach_y = 2.25 * reach_m
+			cfg.half_extents = Vector3(2.45 * reach_m, 2.10 * reach_m, 1.50 * reach_m)
+			cfg.recovery_time = 0.12 * clampf(float(spec.get("recovery_mult", 1.0)), 0.35, 2.0)
+			cfg.sweet_spot_dmg_mult = maxf(0.5, float(spec.get("sweet_spot_mult", cfg.sweet_spot_dmg_mult)))
+			cfg.crater_bonus = maxf(0.0, float(spec.get("crater_bonus", cfg.crater_bonus)))
+			cfg.armor_pen_mult = maxf(1.0, float(spec.get("armor_pen_mult", cfg.armor_pen_mult)))
+			cfg.multi_hit_cap = maxi(1, int(spec.get("multi_hit_cap", cfg.multi_hit_cap)))
+			cfg.magnus_spin = bool(spec.get("magnus_spin", cfg.magnus_spin))
+			cfg.aoe_turret_deflect = bool(spec.get("aoe_turret_deflect", cfg.aoe_turret_deflect))
+			cfg.dual_elem_primer = bool(spec.get("dual_elem_primer", cfg.dual_elem_primer))
 		return cfg
 
 
@@ -467,6 +584,11 @@ class BallState extends RefCounted:
 	var flyby_cooldown: float = 0.0
 	var impact_tier: int = 0 # 0=Standard, 1=Charged, 2=Perfect, 3=Meteor, 4=Cataclysm
 	var evolution_id: String = ""
+	var spin_y: float = 0.0 # Magnus lateral curveball spin (Ace Racket)
+	var corridor_dmg_mult: float = 1.0 # Multiplier from Corridor Power-Up Hoops
+	var corridor_gate_mask: int = 0 # Bitmask of triggered corridor gates per outbound flight
+	var crater_bonus: float = 0.0 # Additive voxel crater bonus (e.g. Bulldozer Sledge +2.0)
+	var armor_pen_mult: float = 1.0 # Armored target multiplier (e.g. Bulldozer Sledge 1.30)
 
 
 class GoldenPinataState extends RefCounted:
@@ -539,7 +661,7 @@ class PlayerState extends RefCounted:
 	var bunt_held: bool = false
 	var bat_element: int = Element.NONE
 	var bat_elem_swings: int = 0
-	var character_id: String = "slugger_default"
+	var character_id: String = "slugger"
 
 
 class StageMetadata extends RefCounted:

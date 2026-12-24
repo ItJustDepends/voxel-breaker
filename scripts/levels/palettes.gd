@@ -62,6 +62,8 @@ const MAT_MAGMA_SLAG: int = 46
 const MAT_WOOD_CRATE: int = 47
 const MAT_HAZARD_CURB: int = 48
 const MAT_BRICK_TAN: int = 49
+const MAT_SPEED_ARMOR: int = 50
+const MAT_RESONANCE_CRYSTAL: int = 51
 
 # Shader v_style constants (exact 1:1 match with shaders/voxel_teardown.gdshader)
 const STYLE_STONE: int = 0
@@ -199,8 +201,15 @@ static func _ensure_init() -> void:
 		Color("#3A733E"), 0.0, 0.92, 0.0, 1, true, false, true, EL.NONE, AM.WOOD, STYLE_TERRAIN_SOFT))
 	_register(_make_mat(MAT_INDUSTRIAL_PIPE, BK.STANDARD, 2, 75, 0,
 		Color("#D69B2E"), 0.0, 0.34, 0.78, 5, false, true, false, EL.NONE, AM.METAL, STYLE_METAL))
+	_register_tactical_materials()
 
-	# === TACTICAL, ARMORED, EXPLOSIVE, ELEMENTAL, ADVERSARIAL & CORES (25..49) ===
+
+static func _register_tactical_materials() -> void:
+	var BK := VoxelTypes.BrickKind
+	var EL := VoxelTypes.Element
+	var AM := VoxelTypes.AudioMaterial
+
+	# === TACTICAL, ARMORED, EXPLOSIVE, ELEMENTAL, ADVERSARIAL & CORES (25..51) ===
 	_register(_make_mat(MAT_ARMORED_STEEL, BK.ARMORED, 3, 150, 0,
 		Color("#8593A6"), 0.0, 0.28, 0.88, 9, false, true, false, EL.NONE, AM.METAL, STYLE_METAL))
 	_register(_make_mat(MAT_REINFORCED, BK.REINFORCED, 5, 250, 0,
@@ -251,6 +260,10 @@ static func _ensure_init() -> void:
 		Color("#DFB230"), 0.0, 0.80, 0.05, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_BRICK_TAN, BK.STANDARD, 1, 40, 0,
 		Color("#C7956B"), 0.0, 0.82, 0.02, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
+	_register(_make_mat(MAT_SPEED_ARMOR, BK.SPEED_ARMOR, 2, 260, 0,
+		Color("#4E6888"), 0.35, 0.22, 0.92, 10, false, true, false, EL.NONE, AM.METAL, STYLE_REINFORCED))
+	_register(_make_mat(MAT_RESONANCE_CRYSTAL, BK.RESONANCE_CRYSTAL, 1, 320, 0,
+		Color("#52F5E8"), 2.40, 0.08, 0.18, 2, false, false, false, EL.NONE, AM.GLASS, STYLE_GLASS_ICE))
 
 
 static func _make_mat(

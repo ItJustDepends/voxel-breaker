@@ -28,6 +28,8 @@ extends SceneTree
 ##      (foreman_config) persistence, pre-M7 backward compatibility, and sanitization
 ##  (n) Milestone 8 Boss Equipment (equipment_owned & equipped_gear) & Collection Museum
 ##      persistence, pre-M8 backward compatibility, and unowned/cross-slot sanitization.
+##  (o) Milestone 10 Playable Characters (characters_unlocked & active_character_id)
+##      persistence, Ascension retention, pre-M10 backward compatibility, and toxic sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -93,6 +95,7 @@ func _run_all() -> void:
 	_test_l_milestone6_bosses_save_hardening()
 	_test_m_milestone7_prestige_and_foreman_save_hardening()
 	_test_n_milestone8_equipment_and_collection_save_hardening()
+	_test_o_milestone10_characters_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2169,6 +2172,103 @@ func _test_n_milestone8_equipment_and_collection_save_hardening() -> void:
 		and int(tm8_col.get("largest_collapse_voxels", -1)) == 0
 		and int(tm8_col.get("highest_combo", -1)) == 0,
 		"(n3b) Toxic gear/collection allowlisted & deduplicated; unowned/cross-slot gear & NaN/negative counts sanitized"
+	)
+
+
+# ==============================================================================
+# (o) Milestone 10: Playable Characters Persistence, Pre-M10 Compat & Sanitization
+# ==============================================================================
+func _test_o_milestone10_characters_save_hardening() -> void:
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (o1) Round-trip save/load & Ascension persistence for characters_unlocked + active_character_id ---
+	_reset_isolated()
+	var sim_m10 := MockSim.new()
+	sim_m10.stage_number = 12
+	sim_m10.economy.highest_stage_cleared = 12
+	sim_m10.economy.scrap = 500000.0
+	sim_m10.economy.run_scrap = 500000.0
+	sim_m10.economy.lifetime_scrap = 5000000.0
+	sim_m10.economy.ledger.grant_raw("relics", 250.0, "test")
+	var u_bull: bool = sim_m10.economy.try_unlock_character("bulldozer")
+	var u_ace: bool = sim_m10.economy.try_unlock_character("ace")
+	var sel_bull: bool = sim_m10.economy.select_character("bulldozer")
+	SaveManagerScript.save_game(sim_m10, null)
+
+	var sim_m10_re := MockSim.new()
+	var load_res: Dictionary = SaveManagerScript.load_game(sim_m10_re, null)
+	# Also verify Ascension retains unlocked characters and active selection
+	sim_m10_re.economy.lifetime_scrap = 1e9
+	sim_m10_re.economy.run_scrap = 1e9
+	var asc_res: Dictionary = sim_m10_re.economy.perform_ascension()
+	_assert(
+		bool(load_res.get("loaded", false))
+		and u_bull and u_ace and sel_bull
+		and sim_m10_re.economy.is_character_unlocked("slugger")
+		and sim_m10_re.economy.is_character_unlocked("bulldozer")
+		and sim_m10_re.economy.is_character_unlocked("ace")
+		and not sim_m10_re.economy.is_character_unlocked("alchemist")
+		and sim_m10_re.economy.active_character_id == "bulldozer"
+		and bool(asc_res.get("ok", false))
+		and sim_m10_re.economy.is_character_unlocked("ace")
+		and sim_m10_re.economy.active_character_id == "bulldozer",
+		"(o1) M10 characters_unlocked & active_character_id persist across save/load and survive Ascension"
+	)
+
+	# --- (o2) Pre-M10 v2 save (omitting character keys) loads cleanly with starter slugger ---
+	_reset_isolated()
+	var pre_m10_econ: Dictionary = sim_m10.economy.to_dict()
+	pre_m10_econ.erase("characters_unlocked")
+	pre_m10_econ.erase("active_character_id")
+	var pre_m10_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 6,
+		"material_tier": 2,
+		"high_score": 45000,
+		"economy": pre_m10_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m10_payload, now_i), "", true))
+	var sim_pre_m10 := MockSim.new()
+	var pre_res: Dictionary = SaveManagerScript.load_game(sim_pre_m10, null)
+	_assert(
+		bool(pre_res.get("loaded", false))
+		and sim_pre_m10.economy.characters_unlocked == ["slugger"]
+		and sim_pre_m10.economy.active_character_id == "slugger",
+		"(o2) Pre-M10 v2 save (omitting character keys) defaults cleanly to ['slugger'] & 'slugger'"
+	)
+
+	# --- (o3a) Wrong-type character fields sanitize safely ---
+	var wt_econ: Dictionary = pre_m10_econ.duplicate(true)
+	wt_econ["characters_unlocked"] = "NOT_AN_ARRAY"
+	wt_econ["active_character_id"] = 99999
+	var wt_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": wt_econ})
+	)
+	var wt_e: Dictionary = (wt_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_val.get("valid", false))
+		and (wt_e.get("characters_unlocked", []) as Array) == ["slugger"]
+		and str(wt_e.get("active_character_id", "")) == "slugger",
+		"(o3a) Wrong-type characters_unlocked / active_character_id sanitize safely to starter defaults"
+	)
+
+	# --- (o3b) Toxic / unknown / duplicate / locked active_character_id sanitization ---
+	var tox_econ: Dictionary = pre_m10_econ.duplicate(true)
+	tox_econ["characters_unlocked"] = [" ACE ", "ace", "hacked_god", "", null, 42]
+	tox_econ["active_character_id"] = "alchemist" # NOT in unlocked list -> must fall back to "slugger"!
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_econ})
+	)
+	var tox_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var tox_list: Array = tox_e.get("characters_unlocked", []) as Array
+	_assert(
+		bool(tox_val.get("valid", false))
+		and tox_list.has("slugger")
+		and tox_list.has("ace")
+		and tox_list.size() == 2
+		and str(tox_e.get("active_character_id", "")) == "slugger",
+		"(o3b) Toxic characters_unlocked allowlisted/deduped with mandatory 'slugger'; locked active_character_id falls back to 'slugger'"
 	)
 
 

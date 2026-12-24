@@ -1,15 +1,17 @@
 class_name MuseumPanel
 extends CanvasLayer
 
-## Non-pausing Milestone 8 & F6 Equipment, Trophy Museum, and Custom .vox Workshop overlay (F9).
+## Non-pausing Milestone 8, 10 & F6 Equipment, Trophy Museum, .vox Workshop & Roster overlay (F9).
 ## Sub-tab 0: 5-Slot Equipment loadout (Bat/Gloves/Helmet/Boots/Backpack) with 1-click Equip/Unequip.
 ## Sub-tab 1: Trophy Clubhouse Museum (Completion %, Projectiles, Reactions, Bosses, Materials, Gear, Trails, Records).
 ## Sub-tab 2: Custom .vox Stage Workshop (Play Sample .vox, local/Steam Workshop list, Material-Tag Legend).
-## Crisp at 1280x800; every function <= 150 lines; zero first-party has_method().
+## Sub-tab 3: Playable Character & Weapon Archetype Roster (Slugger, Bulldozer, Ace, Alchemist).
+## Crisp at 1280x800; every function <= 150 lines; zero dynamic dispatch.
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
@@ -18,6 +20,8 @@ signal equip_item_requested(item_id: String)
 signal unequip_slot_requested(slot: String)
 signal play_sample_vox_requested
 signal play_custom_vox_path_requested(path: String)
+signal character_unlock_requested(char_id: String)
+signal character_select_requested(char_id: String)
 signal closed
 
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
@@ -59,6 +63,10 @@ var _ws_list_box: VBoxContainer
 var _ws_empty_lbl: Label
 var _ws_status_lbl: Label
 
+# Sub-tab 3: Roster refs
+var _char_cards: Dictionary = {} # char_id -> {"status_lbl": Label, "req_lbl": Label, "action_btn": Button}
+var _roster_relics_lbl: Label
+
 var _sb_tab_on: StyleBoxFlat
 var _sb_tab_off: StyleBoxFlat
 var _sb_btn_equip: StyleBoxFlat
@@ -89,7 +97,7 @@ func open_panel(econ: EconomyStateScript = null, tab_idx: int = -1, workshop_ent
 	if econ != null:
 		_last_econ = econ
 	_workshop_entries = workshop_entries
-	if tab_idx >= 0 and tab_idx <= 2:
+	if tab_idx >= 0 and tab_idx <= 3:
 		select_subtab(tab_idx)
 	if _root != null:
 		_root.visible = true
@@ -109,7 +117,7 @@ func close_panel() -> void:
 
 
 func select_subtab(idx: int) -> void:
-	_active_subtab = clampi(idx, 0, 2)
+	_active_subtab = clampi(idx, 0, 3)
 	for i: int in range(_pages.size()):
 		_pages[i].visible = (i == _active_subtab)
 	for i: int in range(_subtab_btns.size()):
@@ -136,6 +144,7 @@ func refresh(econ: EconomyStateScript, workshop_entries: Array[Dictionary] = [])
 	_refresh_equipment(econ)
 	_refresh_museum(econ)
 	_refresh_workshop_list()
+	_refresh_roster(econ)
 
 
 func _refresh_equipment(econ: EconomyStateScript) -> void:
@@ -188,8 +197,10 @@ func _refresh_museum(econ: EconomyStateScript) -> void:
 	var pct: float = clampf(float(summary.get("completion_pct", 0.0)), 0.0, 100.0)
 	var found_tot: int = int(summary.get("found_total", 0))
 	var cat_tot: int = maxi(1, int(summary.get("catalog_total", 65)))
-	_pct_lbl.text = "MUSEUM COMPLETION: %.1f%% (%d/%d)  ·  GEAR OWNED: %d/10" % [
-		pct, found_tot, cat_tot, econ.equipment_owned.size()
+	var active_spec: Dictionary = econ.get_active_character_spec()
+	var active_nm: String = str(active_spec.get("name", "The Slugger")).to_upper()
+	_pct_lbl.text = "ACTIVE: %s  ·  MUSEUM: %.1f%% (%d/%d)  ·  GEAR: %d/10" % [
+		active_nm, pct, found_tot, cat_tot, econ.equipment_owned.size()
 	]
 	_museum_pct_lbl.text = "CLUBHOUSE MUSEUM COMPLETION: %.1f%%  (%d / %d DISCOVERED)" % [pct, found_tot, cat_tot]
 	_museum_bar_fill.size.x = 980.0 * (pct * 0.01)
@@ -274,6 +285,7 @@ func _build_ui() -> void:
 	_pages.append(_build_equipment_page(v))
 	_pages.append(_build_museum_page(v))
 	_pages.append(_build_workshop_page(v))
+	_pages.append(_build_roster_page(v))
 	select_subtab(0)
 
 
@@ -292,7 +304,7 @@ func _build_header(parent: VBoxContainer) -> void:
 	tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tv.add_theme_constant_override("separation", 1)
 	hdr.add_child(tv)
-	tv.add_child(Club.label("EQUIPMENT, TROPHY MUSEUM  &  .VOX WORKSHOP", 18, Club.GOLD))
+	tv.add_child(Club.label("ROSTER, EQUIPMENT, MUSEUM  &  .VOX WORKSHOP", 18, Club.GOLD))
 	_pct_lbl = Club.label("MUSEUM COMPLETION: 0.0%", 12, COL_CYAN)
 	tv.add_child(_pct_lbl)
 	var close_btn := Club.button("Close [F9]", Vector2(106, 34), 13)
@@ -304,7 +316,7 @@ func _build_header(parent: VBoxContainer) -> void:
 	tab_row.add_theme_constant_override("separation", 8)
 	parent.add_child(tab_row)
 	_subtab_btns.clear()
-	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)"]
+	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)", "ROSTER (4)"]
 	for i: int in range(labels.size()):
 		var tb := Club.button(labels[i], Vector2(0, 34), 13)
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -477,3 +489,130 @@ func _build_workshop_page(parent: VBoxContainer) -> Control:
 		ll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		leg_grid.add_child(ll)
 	return box
+
+
+func _build_roster_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.visible = false
+	parent.add_child(box)
+
+	var top_p := PanelContainer.new()
+	top_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.GOLD, 12, 7, 1))
+	box.add_child(top_p)
+	_roster_relics_lbl = Club.label("RELICS AVAILABLE: 0  ·  UNLOCK CHARACTERS WITH RELICS + MILESTONES", 12, COL_GOLD)
+	_roster_relics_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	top_p.add_child(_roster_relics_lbl)
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	box.add_child(grid)
+	_char_cards.clear()
+
+	for spec: Dictionary in CharacterSystemScript.get_all_characters():
+		var cid: String = str(spec.get("id", ""))
+		var accent: Color = spec.get("accent_color", COL_GOLD) as Color
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.custom_minimum_size = Vector2(0, 178)
+		card.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 10, 1))
+		grid.add_child(card)
+
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 4)
+		card.add_child(cv)
+
+		var hdr := HBoxContainer.new()
+		hdr.add_theme_constant_override("separation", 8)
+		cv.add_child(hdr)
+		var nm_lbl := Club.label("%s  ·  %s" % [str(spec.get("name", cid)).to_upper(), str(spec.get("weapon_name", ""))], 14, accent)
+		nm_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hdr.add_child(nm_lbl)
+		var status_lbl := Club.label("LOCKED", 11, COL_MUTED)
+		hdr.add_child(status_lbl)
+
+		var desc_lbl := Club.label(str(spec.get("desc", "")), 11, Club.PAPER)
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		cv.add_child(desc_lbl)
+
+		var req_lbl := Club.label(CharacterSystemScript.get_unlock_requirement_text(cid), 11, COL_MUTED)
+		cv.add_child(req_lbl)
+
+		var btn := Button.new()
+		btn.text = "LOCKED"
+		btn.custom_minimum_size = Vector2(0, 32)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_color_override("font_color", Color.WHITE)
+		btn.pressed.connect(func() -> void: _on_character_btn_pressed(cid))
+		cv.add_child(btn)
+
+		_char_cards[cid] = {"status_lbl": status_lbl, "req_lbl": req_lbl, "action_btn": btn, "card": card}
+	return box
+
+
+func _on_character_btn_pressed(cid: String) -> void:
+	if _last_econ == null:
+		return
+	if _last_econ.is_character_unlocked(cid):
+		character_select_requested.emit(cid)
+	elif _last_econ.can_unlock_character(cid):
+		character_unlock_requested.emit(cid)
+
+
+func _refresh_roster(econ: EconomyStateScript) -> void:
+	if _roster_relics_lbl == null or econ == null:
+		return
+	var relics_bal: int = int(round(econ.ledger.get_balance("relics"))) if econ.ledger != null else 0
+	_roster_relics_lbl.text = "RELICS: %d  ·  HIGHEST STAGE: %d  ·  ASCENSIONS: %d  ·  UNLOCKED: %d/4" % [
+		relics_bal, econ.highest_stage_cleared, econ.total_ascensions, econ.characters_unlocked.size()
+	]
+	for spec: Dictionary in CharacterSystemScript.get_all_characters():
+		var cid: String = str(spec.get("id", ""))
+		if not _char_cards.has(cid):
+			continue
+		var ref: Dictionary = _char_cards[cid]
+		var st_lbl: Label = ref["status_lbl"]
+		var req_lbl: Label = ref["req_lbl"]
+		var btn: Button = ref["action_btn"]
+		var unlocked: bool = econ.is_character_unlocked(cid)
+		var active: bool = (econ.active_character_id == cid)
+		var can_buy: bool = (not unlocked) and econ.can_unlock_character(cid)
+		var cost_r: int = int(spec.get("cost_relics", 0))
+		if active:
+			st_lbl.text = "★ ACTIVE"
+			st_lbl.add_theme_color_override("font_color", COL_GOLD)
+			req_lbl.text = "Active Weapon Archetype · %s" % str(spec.get("title", ""))
+			req_lbl.add_theme_color_override("font_color", COL_GOLD)
+			btn.text = "★ EQUIPPED"
+			btn.disabled = true
+			btn.add_theme_stylebox_override("normal", _sb_btn_active)
+			btn.add_theme_stylebox_override("disabled", _sb_btn_active)
+		elif unlocked:
+			st_lbl.text = "UNLOCKED"
+			st_lbl.add_theme_color_override("font_color", COL_GREEN)
+			req_lbl.text = "Unlocked · Ready to Equip"
+			req_lbl.add_theme_color_override("font_color", COL_CYAN)
+			btn.text = "EQUIP %s" % str(spec.get("name", cid)).to_upper()
+			btn.disabled = false
+			btn.add_theme_stylebox_override("normal", _sb_btn_equip)
+		elif can_buy:
+			st_lbl.text = "READY"
+			st_lbl.add_theme_color_override("font_color", COL_CYAN)
+			req_lbl.text = "Requirement Met: %s" % CharacterSystemScript.get_unlock_requirement_text(cid)
+			req_lbl.add_theme_color_override("font_color", COL_GREEN)
+			btn.text = "UNLOCK (%d RELICS)" % cost_r
+			btn.disabled = false
+			btn.add_theme_stylebox_override("normal", _sb_btn_equip)
+		else:
+			st_lbl.text = "LOCKED"
+			st_lbl.add_theme_color_override("font_color", COL_LOCKED)
+			req_lbl.text = "Requires: %s" % CharacterSystemScript.get_unlock_requirement_text(cid)
+			req_lbl.add_theme_color_override("font_color", COL_MUTED)
+			btn.text = "LOCKED (%d RELICS)" % cost_r
+			btn.disabled = true
+			btn.add_theme_stylebox_override("normal", _sb_btn_locked)
+			btn.add_theme_stylebox_override("disabled", _sb_btn_locked)

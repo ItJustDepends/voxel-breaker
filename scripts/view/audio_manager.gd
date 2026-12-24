@@ -1,11 +1,7 @@
 class_name AudioManager
 extends Node
 
-## Teardown-grade 32 kHz procedural destruction audio engine.
-## - Bus mastering: SFX_Impact (dry) & SFX_World (3D spatial + 14% reverb) -> SFX (Comp + -1 dB Limiter).
-## - 32-voice priority-partitioned pool (10 hero dry + 10 3D primary + 12 3D granular debris).
-## - 50-ball token-bucket rate limiter & zero-alloc 48-slot granular debris-clatter scheduler.
-## - Delegates pure PCM synthesis to AudioSynthBank; headless / Dummy driver safe (0 ObjectDB leaks).
+## 32 kHz procedural destruction audio engine (AudioSynthBank PCM, 32-voice pool, 48-slot granular scheduler, headless-safe).
 
 const AudioSynthBankScript = preload("res://scripts/view/audio_synth_bank.gd")
 const MusicDirectorScript = preload("res://scripts/view/music_director.gd")
@@ -27,7 +23,8 @@ enum {
 	CD_WORKER_BAT, CD_BUMPER, CD_LIGHTNING_FLYBY, CD_POISON, CD_ECHO_DEPLOY, CD_ECHO_SWING,
 	CD_COMBO_BREAK, CD_CASCADE_BASS, CD_FINAL_SLOWMO, CD_TIER_EVO, CD_RECORD, CD_SHOCKWAVE,
 	CD_VOID, CD_EVO_IMPACT, CD_EVO_UNLOCK, CD_BOSS_INTRO, CD_BOSS_PHASE, CD_BOSS_DEFEAT,
-	CD_EARTHQUAKE, CD_COUNT
+	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
+	CD_SPEED_DEFLECT, CD_RESONANCE, CD_COUNT
 }
 
 const DEFAULT_WORLD_POS: Vector3 = Vector3(0.0, 5.0, -18.0)
@@ -274,33 +271,35 @@ func _reset_frame_aggregator() -> void:
 	_frame_source_mask = 0
 
 
-# ==============================================================================
-# PUBLIC API
-# ==============================================================================
+func _rr(lo: float, hi: float) -> float:
+	return _rng.randf_range(lo, hi)
+
+
+func _int_db(intensity: float, scale: float = 4.5, lo: float = -5.0, hi: float = 2.0) -> float:
+	return clampf((clampf(intensity, 0.25, 1.5) - 1.0) * scale, lo, hi)
+
 
 func play_swing_start(meteor_ready: bool = false) -> void:
 	if not _ready_to_play():
 		return
-	var pitch: float = _rng.randf_range(1.08, 1.18) if meteor_ready else _rng.randf_range(0.94, 1.06)
-	_play_impact(&"bat_whoosh", -4.2 if meteor_ready else -6.4, pitch)
+	_play_impact(&"bat_whoosh", -4.2 if meteor_ready else -6.4, _rr(1.08, 1.18) if meteor_ready else _rr(0.94, 1.06))
 	if meteor_ready:
-		_play_impact(&"elem_fire_crackle", -9.5, _rng.randf_range(0.95, 1.12))
+		_play_impact(&"elem_fire_crackle", -9.5, _rr(0.95, 1.12))
 
 
 func play_bat_hit(grade: int, meteor: bool, streak: int = 0) -> void:
 	if not _ready_to_play():
 		return
 	if meteor:
-		_play_impact(&"bat_meteor", -0.6, _rng.randf_range(0.98, 1.03))
+		_play_impact(&"bat_meteor", -0.6, _rr(0.98, 1.03))
 		return
 	match grade:
 		VoxelTypes.HitGrade.SWEET_SPOT:
-			var sp: float = 1.0 + clampf(float(maxi(0, streak - 1)) * 0.045, 0.0, 0.14)
-			_play_impact(&"bat_sweet", -1.0, sp * _rng.randf_range(0.985, 1.015))
+			_play_impact(&"bat_sweet", -1.0, (1.0 + clampf(float(maxi(0, streak - 1)) * 0.045, 0.0, 0.14)) * _rr(0.985, 1.015))
 		VoxelTypes.HitGrade.BUNT:
-			_play_impact(&"bat_bunt", -3.8, _rng.randf_range(0.96, 1.04))
+			_play_impact(&"bat_bunt", -3.8, _rr(0.96, 1.04))
 		_:
-			_play_impact(&"bat_good", -2.0, _rng.randf_range(0.95, 1.06))
+			_play_impact(&"bat_good", -2.0, _rr(0.95, 1.06))
 
 
 func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
@@ -308,7 +307,7 @@ func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int =
 	if duck_db < -100.0:
 		return
 	var am: int = clampi(audio_mat if audio_mat >= 0 else AudioSynthBankScript.infer_audio_mat(mat_kind), 0, AUDIO_MAT_COUNT - 1)
-	_play_world(AudioSynthBankScript.HIT_STREAM_BY_MAT[am], _world_pos(pos), AudioSynthBankScript.HIT_VOL_BY_MAT[am] + duck_db, _rng.randf_range(0.90, 1.15))
+	_play_world(AudioSynthBankScript.HIT_STREAM_BY_MAT[am], _world_pos(pos), AudioSynthBankScript.HIT_VOL_BY_MAT[am] + duck_db, _rr(0.90, 1.15))
 
 
 func play_brick_break(combo: int, kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
@@ -350,18 +349,6 @@ func queue_voxel_break(pos: Vector3, audio_mat: int = AUDIO_STONE, source: Strin
 func flush_frame_destruction() -> void:
 	if _frame_break_count <= 0:
 		return
-
-	var count: int = _frame_break_count
-	var pos_sum: Vector3 = _frame_pos_sum
-	var min_x: float = _frame_min_x
-	var max_x: float = _frame_max_x
-	var has_direct: bool = _frame_has_direct
-	var direct_pos: Vector3 = _frame_direct_pos
-	var direct_mat: int = _frame_direct_mat
-	var direct_combo: int = _frame_direct_combo
-	var has_core: bool = _frame_has_core
-	var src_mask: int = _frame_source_mask
-
 	var dom_mat: int = AUDIO_STONE
 	var dom_cnt: int = -1
 	var sec_mat: int = -1
@@ -377,40 +364,41 @@ func flush_frame_destruction() -> void:
 			sec_mat = m
 			sec_cnt = c
 
-	_reset_frame_aggregator()
 	if _is_silent_env:
+		_reset_frame_aggregator()
 		return
-	if has_core:
+	if _frame_has_core:
 		_play_impact(&"core_break", -0.8, 1.0)
 
-	if count < 4 and (src_mask & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
+	var count: int = _frame_break_count
+	if count < 4 and (_frame_source_mask & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
 		var duck_db: float = _try_ball_impact_slot(CD_SHATTER, 32)
-		if duck_db < -100.0:
-			return
-		var wpos: Vector3 = direct_pos if has_direct else (pos_sum / float(count))
-		var mat_to_play: int = direct_mat if has_direct else dom_mat
-		_play_material_break(mat_to_play, wpos, -2.8 + duck_db, _rng.randf_range(0.90, 1.12))
-		if has_direct and direct_combo > 0:
-			var semi: float = float(PENTATONIC_SEMITONES[clampi(direct_combo - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
-			_play_impact(&"combo_glint", -10.8, pow(2.0, semi / 12.0) * _rng.randf_range(0.992, 1.008))
-		for k: int in range(mini(2, count)):
-			var gp := Vector3(wpos.x + _rng.randf_range(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rng.randf_range(-0.5, 0.5))
-			_enqueue_grain(_rng.randf_range(0.18, 0.42), gp, mat_to_play, _rng.randf_range(-15.5, -12.0), _rng.randf_range(0.90, 1.28), GRAIN_DEBRIS)
+		if duck_db >= -100.0:
+			var wpos: Vector3 = _frame_direct_pos if _frame_has_direct else (_frame_pos_sum / float(count))
+			var mat_to_play: int = _frame_direct_mat if _frame_has_direct else dom_mat
+			_play_material_break(mat_to_play, wpos, -2.8 + duck_db, _rr(0.90, 1.12))
+			if _frame_has_direct and _frame_direct_combo > 0:
+				var semi: float = float(PENTATONIC_SEMITONES[clampi(_frame_direct_combo - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
+				_play_impact(&"combo_glint", -10.8, pow(2.0, semi / 12.0) * _rr(0.992, 1.008))
+			for _k: int in range(mini(2, count)):
+				var gp := Vector3(wpos.x + _rr(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rr(-0.5, 0.5))
+				_enqueue_grain(_rr(0.18, 0.42), gp, mat_to_play, _rr(-15.5, -12.0), _rr(0.90, 1.28), GRAIN_DEBRIS)
+		_reset_frame_aggregator()
 		return
 
-	var centroid: Vector3 = pos_sum / float(count)
-	var spread_x: float = maxf(1.6, max_x - min_x)
+	var centroid: Vector3 = _frame_pos_sum / float(count)
+	var spread_x: float = maxf(1.6, _frame_max_x - _frame_min_x)
 	var mass_norm: float = clampf(float(count) / 140.0, 0.0, 1.0)
 	var gain_boost: float = minf(2.6, log(float(maxi(1, count))) * 0.55)
-	var heavy_pitch: float = lerpf(1.0, 0.76, mass_norm) * _rng.randf_range(0.95, 1.05)
+	var heavy_pitch: float = lerpf(1.0, 0.76, mass_norm) * _rr(0.95, 1.05)
 
 	_play_material_break(dom_mat, centroid, -2.6 + gain_boost, heavy_pitch)
 	if sec_mat >= 0 and sec_mat != dom_mat and sec_cnt >= maxi(2, count / 4):
-		var off := centroid + Vector3(_rng.randf_range(-spread_x * 0.3, spread_x * 0.3), 0.0, 0.0)
-		_play_material_break(sec_mat, off, -5.8 + gain_boost * 0.6, heavy_pitch * _rng.randf_range(0.94, 1.08))
-	if count >= 10 or (src_mask & SRC_COLLAPSE) != 0:
+		_play_material_break(sec_mat, centroid + Vector3(_rr(-spread_x * 0.3, spread_x * 0.3), 0.0, 0.0), -5.8 + gain_boost * 0.6, heavy_pitch * _rr(0.94, 1.08))
+	if count >= 10 or (_frame_source_mask & SRC_COLLAPSE) != 0:
 		_trigger_collapse_rumble(centroid, mass_norm)
 	_schedule_debris_rain(centroid, count, dom_mat, sec_mat if sec_cnt >= maxi(2, count / 5) else dom_mat, spread_x)
+	_reset_frame_aggregator()
 
 
 func tick(dt: float) -> void:
@@ -452,8 +440,8 @@ func play_explosion_ext(pos: Vector3, chain_depth: int = 0, destroyed_count: int
 	var mass_t: float = clampf(float(maxi(1, destroyed_count)) / 80.0, 0.0, 1.0)
 	var chain_pitch: float = lerpf(1.0, 0.76, clampf(float(depth) * 0.24, 0.0, 1.0))
 	var chain_duck_db: float = -minf(5.5, float(depth) * 1.45)
-	_play_world(&"exp_crack", wpos, -1.4 + chain_duck_db * 0.65 + mass_t * 1.2, chain_pitch * _rng.randf_range(0.95, 1.07))
-	_play_world(&"exp_sub_tail", wpos, -0.8 + chain_duck_db + mass_t * 1.4, chain_pitch * lerpf(1.04, 0.86, mass_t) * _rng.randf_range(0.97, 1.03))
+	_play_world(&"exp_crack", wpos, -1.4 + chain_duck_db * 0.65 + mass_t * 1.2, chain_pitch * _rr(0.95, 1.07))
+	_play_world(&"exp_sub_tail", wpos, -0.8 + chain_duck_db + mass_t * 1.4, chain_pitch * lerpf(1.04, 0.86, mass_t) * _rr(0.97, 1.03))
 
 
 func play_collapse(pos: Vector3, count: int, dominant_mat: int = AUDIO_STONE, spread_x: float = 3.0) -> void:
@@ -472,47 +460,45 @@ func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, 
 	if not _ready_to_play():
 		return
 	var wpos: Vector3 = _world_pos(pos)
-	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.5)
+	var gain_db: float = _int_db(intensity, 4.5, -5.0, 2.5)
 	match element:
 		ELEM_FIRE:
 			if action == "crackle":
-				_play_world(&"elem_fire_crackle", wpos, -6.5 + gain_db, _rng.randf_range(0.86, 1.24))
+				_play_world(&"elem_fire_crackle", wpos, -6.5 + gain_db, _rr(0.86, 1.24))
 			else:
-				_play_world(&"elem_fire_whoosh", wpos, -2.4 + gain_db, _rng.randf_range(0.92, 1.08))
-				for k: int in range(clampi(int(roundf(2.0 + intensity * 2.5)), 2, 5)):
-					var off := Vector3(_rng.randf_range(-1.4, 1.4), _rng.randf_range(0.0, 1.2), _rng.randf_range(-1.0, 1.0))
-					_enqueue_grain(_rng.randf_range(0.05, 0.36), wpos + off, AUDIO_WOOD, _rng.randf_range(-11.5, -7.5) + gain_db * 0.5, _rng.randf_range(0.85, 1.32), GRAIN_FIRE_CRACKLE)
+				_play_world(&"elem_fire_whoosh", wpos, -2.4 + gain_db, _rr(0.92, 1.08))
+				for _k: int in range(clampi(int(roundf(2.0 + intensity * 2.5)), 2, 5)):
+					_enqueue_grain(_rr(0.05, 0.36), wpos + Vector3(_rr(-1.4, 1.4), _rr(0.0, 1.2), _rr(-1.0, 1.0)), AUDIO_WOOD, _rr(-11.5, -7.5) + gain_db * 0.5, _rr(0.85, 1.32), GRAIN_FIRE_CRACKLE)
 		ELEM_FROST:
 			if action == "shatter" or action == "thermal_shock":
-				_play_world(&"elem_frost_shatter", wpos, -1.6 + gain_db, _rng.randf_range(0.94, 1.08))
-				_play_world(&"glass_break_0", wpos, -4.5 + gain_db, _rng.randf_range(1.06, 1.24))
+				_play_world(&"elem_frost_shatter", wpos, -1.6 + gain_db, _rr(0.94, 1.08))
+				_play_world(&"glass_break_0", wpos, -4.5 + gain_db, _rr(1.06, 1.24))
 				if action == "thermal_shock":
 					_play_world(&"exp_crack", wpos, -2.2 + gain_db, 1.12)
 				_schedule_debris_rain(wpos, 18, AUDIO_GLASS, AUDIO_GLASS, 2.6)
 			else:
-				_play_world(&"elem_frost_freeze", wpos, -2.6 + gain_db, _rng.randf_range(0.95, 1.08))
+				_play_world(&"elem_frost_freeze", wpos, -2.6 + gain_db, _rr(0.95, 1.08))
 		ELEM_LIGHTNING:
-			_play_impact(&"elem_lightning_zap", -1.8 + gain_db, _rng.randf_range(0.94, 1.08))
+			_play_impact(&"elem_lightning_zap", -1.8 + gain_db, _rr(0.94, 1.08))
 			for j: int in range(clampi(jumps, 1, 6)):
-				var off := Vector3(_rng.randf_range(-2.2, 2.2), _rng.randf_range(-0.8, 1.4), _rng.randf_range(-1.5, 1.5))
-				_enqueue_grain(0.018 * float(j + 1) + _rng.randf_range(0.0, 0.012), wpos + off, AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rng.randf_range(0.92, 1.36), GRAIN_LIGHTNING_TICK)
+				_enqueue_grain(0.018 * float(j + 1) + _rr(0.0, 0.012), wpos + Vector3(_rr(-2.2, 2.2), _rr(-0.8, 1.4), _rr(-1.5, 1.5)), AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rr(0.92, 1.36), GRAIN_LIGHTNING_TICK)
 		ELEM_POISON:
 			play_poison_splash(intensity, wpos)
 		ELEM_VOID:
 			if action == "crush":
-				_play_world(&"void_well", wpos, -11.0 + gain_db, _rng.randf_range(1.35, 1.6))
+				_play_world(&"void_well", wpos, -11.0 + gain_db, _rr(1.35, 1.6))
 			else:
 				play_void_well(wpos)
 		_:
-			_play_impact(&"core_break", -2.5 + gain_db, _rng.randf_range(0.92, 1.08))
+			_play_impact(&"core_break", -2.5 + gain_db, _rr(0.92, 1.08))
 
 
 func play_turret_fire(pos: Vector3 = Vector3.ZERO) -> void:
-	_play_world_now(&"turret_fire", pos, -2.2, _rng.randf_range(0.92, 1.08))
+	_play_world_now(&"turret_fire", pos, -2.2, _rr(0.92, 1.08))
 
 
 func play_shield_deflect(pos: Vector3 = Vector3.ZERO) -> void:
-	_play_world_now(&"shield_deflect", pos, -2.8, _rng.randf_range(0.94, 1.12))
+	_play_world_now(&"shield_deflect", pos, -2.8, _rr(0.94, 1.12))
 
 
 func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
@@ -522,25 +508,21 @@ func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_prism_split(pos: Vector3 = Vector3.ZERO) -> void:
-	_play_world_now(&"prism_split", pos, -2.0, _rng.randf_range(0.97, 1.05))
+	_play_world_now(&"prism_split", pos, -2.0, _rr(0.97, 1.05))
 
 
 func play_bumper(pos: Vector3 = Vector3.ZERO) -> void:
-	var duck_db: float = _try_ball_impact_slot(CD_BUMPER, 45)
-	if duck_db >= -100.0:
-		_play_world(&"bumper_boing", _world_pos(pos), -2.4 + duck_db, _rng.randf_range(0.92, 1.16))
+	_play_world_budget(CD_BUMPER, 45, &"bumper_boing", pos, -2.4, _rr(0.92, 1.16))
 
 
 func play_worker_bat_hit(pos: Vector3 = Vector3.ZERO, is_pro: bool = false) -> void:
 	var duck_db: float = _try_ball_impact_slot(CD_WORKER_BAT, 48)
-	if duck_db < -100.0:
-		return
-	var wpos: Vector3 = pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0)
-	_play_world(&"bat_sweet" if is_pro else &"bat_good", wpos, (-5.2 if is_pro else -6.4) + duck_db, _rng.randf_range(0.92, 1.12))
+	if duck_db >= -100.0:
+		_play_world(&"bat_sweet" if is_pro else &"bat_good", pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0), (-5.2 if is_pro else -6.4) + duck_db, _rr(0.92, 1.12))
 
 
 func play_shop_buy() -> void:
-	_play_impact_cd(CD_SHOP, 45, &"shop_buy", -2.2, _rng.randf_range(0.98, 1.05))
+	_play_impact_cd(CD_SHOP, 45, &"shop_buy", -2.2, _rr(0.98, 1.05))
 
 
 func play_golden_spawn() -> void:
@@ -552,23 +534,19 @@ func play_golden_smash() -> void:
 		return
 	_play_impact(&"golden_smash", -0.6, 1.0)
 	for k: int in range(8):
-		var gpos := Vector3(_rng.randf_range(-8.0, 8.0), _rng.randf_range(2.5, 7.0), _rng.randf_range(-20.0, -6.0))
-		_enqueue_grain(0.06 + float(k) * 0.055 + _rng.randf_range(0.0, 0.025), gpos, AUDIO_GLASS, lerpf(-9.0, -15.5, float(k) / 8.0), _rng.randf_range(1.05, 1.45), GRAIN_DEBRIS)
+		_enqueue_grain(0.06 + float(k) * 0.055 + _rr(0.0, 0.025), Vector3(_rr(-8.0, 8.0), _rr(2.5, 7.0), _rr(-20.0, -6.0)), AUDIO_GLASS, lerpf(-9.0, -15.5, float(k) / 8.0), _rr(1.05, 1.45), GRAIN_DEBRIS)
 
 
 func play_split_gate(pos: Vector3 = Vector3.ZERO, mult: int = 2) -> void:
-	var duck_db: float = _try_ball_impact_slot(CD_SPLIT, 48)
-	if duck_db < -100.0:
-		return
 	var pm: float = 1.498 if mult >= 10 else (1.260 if mult >= 5 else (1.122 if mult >= 3 else 1.0))
-	_play_world(&"split_gate", _world_pos(pos), -2.2 + duck_db, pm * _rng.randf_range(0.98, 1.03))
+	_play_world_budget(CD_SPLIT, 48, &"split_gate", pos, -2.2, pm * _rr(0.98, 1.03))
 
 
 func play_orbital_beam(pos: Vector3 = Vector3.ZERO) -> void:
 	if not _ready_to_play():
 		return
 	var wpos: Vector3 = _world_pos(pos)
-	_play_world(&"orbital_beam", wpos, -0.4, _rng.randf_range(0.97, 1.03))
+	_play_world(&"orbital_beam", wpos, -0.4, _rr(0.97, 1.03))
 	_play_impact(&"exp_crack", -2.2, 0.84)
 	_trigger_collapse_rumble(wpos, 0.95)
 	_schedule_debris_rain(wpos, 96, AUDIO_STONE, AUDIO_METAL, 8.0)
@@ -611,58 +589,39 @@ func play_currency_unlock(currency_id: String = "") -> void:
 
 
 func play_refinery_transmute() -> void:
-	_play_impact_cd(CD_REFINERY, 65, &"refinery_transmute", -1.8, _rng.randf_range(0.97, 1.05))
+	_play_impact_cd(CD_REFINERY, 65, &"refinery_transmute", -1.8, _rr(0.97, 1.05))
 
 
 func play_lightning_flyby(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
-	var duck_db: float = _try_ball_impact_slot(CD_LIGHTNING_FLYBY, 42)
-	if duck_db < -100.0:
-		return
-	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.0, -4.5, 2.0)
-	_play_world(&"lightning_flyby", _world_pos(pos), -4.2 + gain_db + duck_db, _rng.randf_range(0.88, 1.24))
+	_play_world_budget(CD_LIGHTNING_FLYBY, 42, &"lightning_flyby", pos, -4.2 + _int_db(intensity, 4.0, -4.5), _rr(0.88, 1.24))
 
 
 func play_poison_splash(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
-	var duck_db: float = _try_ball_impact_slot(CD_POISON, 55)
-	if duck_db < -100.0:
-		return
-	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.0, -4.5, 2.0)
-	_play_world(&"poison_splash", _world_pos(pos), -3.2 + gain_db + duck_db, _rng.randf_range(0.90, 1.14))
+	_play_world_budget(CD_POISON, 55, &"poison_splash", pos, -3.2 + _int_db(intensity, 4.0, -4.5), _rr(0.90, 1.14))
 
 
 func play_void_well(pos: Vector3 = Vector3.ZERO) -> void:
-	if not _ready_to_play() or not _try_cooldown_slot(CD_VOID, 70):
-		return
-	_play_world(&"void_well", _world_pos(pos), -2.6, _rng.randf_range(0.94, 1.06))
+	_play_world_cd(CD_VOID, 70, &"void_well", pos, -2.6, _rr(0.94, 1.06))
 
 
 func play_void_implode(pos: Vector3 = Vector3.ZERO, intensity: float = 1.0) -> void:
 	if not _ready_to_play():
 		return
-	var gain_db: float = clampf((clampf(intensity, 0.5, 1.5) - 1.0) * 4.0, -2.5, 2.0)
-	var wpos: Vector3 = _world_pos(pos)
-	_play_world(&"void_implode", wpos, -1.2 + gain_db, _rng.randf_range(0.95, 1.05))
+	var gain_db: float = _int_db(maxf(intensity, 0.5), 4.0, -2.5)
+	_play_world(&"void_implode", _world_pos(pos), -1.2 + gain_db, _rr(0.95, 1.05))
 	_play_impact(&"exp_sub_tail", -6.5 + gain_db, 0.82)
 
 
 func play_echo_clone_deploy(pos: Vector3 = Vector3.ZERO) -> void:
-	if not _try_cooldown_slot(CD_ECHO_DEPLOY, 45):
-		return
-	_play_impact(&"echo_clone_deploy", -2.6, _rng.randf_range(0.96, 1.06))
-	if pos != Vector3.ZERO:
-		_play_world(&"echo_clone_deploy", pos, -6.5, _rng.randf_range(0.98, 1.04))
+	_play_hero_cd(CD_ECHO_DEPLOY, 45, &"echo_clone_deploy", pos, -2.6, -6.5, 0.96, 1.06)
 
 
 func play_echo_clone_swing(pos: Vector3 = Vector3.ZERO) -> void:
-	var duck_db: float = _try_ball_impact_slot(CD_ECHO_SWING, 45)
-	if duck_db < -100.0:
-		return
-	var wpos: Vector3 = pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0)
-	_play_world(&"echo_clone_swing", wpos, -4.4 + duck_db, _rng.randf_range(0.94, 1.12))
+	_play_world_budget(CD_ECHO_SWING, 45, &"echo_clone_swing", pos if pos != Vector3.ZERO else Vector3(0.0, 1.8, -2.0), -4.4, _rr(0.94, 1.12))
 
 
 func play_combo_break() -> void:
-	_play_impact_cd(CD_COMBO_BREAK, 120, &"combo_break", -4.2, _rng.randf_range(0.97, 1.03))
+	_play_impact_cd(CD_COMBO_BREAK, 120, &"combo_break", -4.2, _rr(0.97, 1.03))
 
 
 func play_contract_offer() -> void:
@@ -682,10 +641,8 @@ func play_contract_complete() -> void:
 
 
 func play_cascade_bass(mass_voxels: int, pos: Vector3 = Vector3.ZERO) -> void:
-	if not _try_cooldown_slot(CD_CASCADE_BASS, 240):
-		return
 	var mass_t: float = clampf(float(maxi(1, mass_voxels)) / 350.0, 0.0, 1.0)
-	_play_world(&"cascade_bass", _world_pos(pos), lerpf(-7.5, -0.6, mass_t), lerpf(1.12, 0.76, mass_t) * _rng.randf_range(0.96, 1.04))
+	_play_world_cd(CD_CASCADE_BASS, 240, &"cascade_bass", pos, lerpf(-7.5, -0.6, mass_t), lerpf(1.12, 0.76, mass_t) * _rr(0.96, 1.04))
 
 
 func play_final_core_slowmo() -> void:
@@ -702,10 +659,7 @@ func play_record_fanfare() -> void:
 
 
 func play_shockwave_ripple(intensity: float = 1.0, pos: Vector3 = Vector3.ZERO) -> void:
-	if not _try_cooldown_slot(CD_SHOCKWAVE, 95):
-		return
-	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.0)
-	_play_world(&"shockwave_ripple", _world_pos(pos), -3.2 + gain_db, _rng.randf_range(0.92, 1.12))
+	_play_world_cd(CD_SHOCKWAVE, 95, &"shockwave_ripple", pos, -3.2 + _int_db(intensity), _rr(0.92, 1.12))
 
 
 func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZERO) -> void:
@@ -714,8 +668,7 @@ func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZER
 		return
 	var t: int = clampi(tier, 1, 3)
 	var wpos: Vector3 = _world_pos(pos)
-	var pitch: float = lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rng.randf_range(0.96, 1.04)
-	_play_world(AudioSynthBankScript.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, pitch)
+	_play_world(AudioSynthBankScript.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rr(0.96, 1.04))
 	if t >= 3:
 		if evo_id == "fire_supernova" or evo_id == "fire_cluster_bomb":
 			_play_world(&"exp_crack", wpos, -3.5 + duck_db, 0.92)
@@ -740,12 +693,39 @@ func play_boss_defeat() -> void:
 
 
 func play_earthquake_tremor(intensity: float = 1.0) -> void:
-	var gain_db: float = clampf((clampf(intensity, 0.25, 1.5) - 1.0) * 4.5, -5.0, 2.0)
-	_play_impact_cd(CD_EARTHQUAKE, 350, &"earthquake_tremor", -2.4 + gain_db, _rng.randf_range(0.92, 1.08))
+	_play_impact_cd(CD_EARTHQUAKE, 350, &"earthquake_tremor", -2.4 + _int_db(intensity), _rr(0.92, 1.08))
+
+
+func play_sledge_slam(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_SLEDGE, 65, &"sledge_slam", pos, -1.0, -5.5, 0.95, 1.05)
+
+
+func play_racket_volley(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_RACKET, 40, &"racket_volley", pos, -2.0, -6.5, 0.95, 1.08)
+
+
+func play_gauntlet_strike(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_GAUNTLET, 45, &"gauntlet_strike", pos, -1.6, -6.0, 0.96, 1.06)
+
+
+func play_corridor_boost(is_slow: bool = false, pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_budget(CD_CORRIDOR, 48, &"corridor_slow" if is_slow else &"corridor_boost", pos, -2.4, _rr(0.96, 1.06))
+
+
+func play_crate_pickup(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_hero_cd(CD_CRATE, 80, &"crate_pickup", pos, -1.6, -5.5, 0.98, 1.04)
+
+
+func play_speed_deflect(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_budget(CD_SPEED_DEFLECT, 45, &"speed_deflect", pos, -2.6, _rr(0.94, 1.12))
+
+
+func play_resonance_shatter(pos: Vector3 = Vector3.ZERO) -> void:
+	_play_world_cd(CD_RESONANCE, 65, &"resonance_shatter", pos, -1.4, _rr(0.96, 1.06))
 
 
 func play_dash() -> void:
-	_play_impact_now(&"bat_whoosh", -5.8, _rng.randf_range(1.22, 1.36))
+	_play_impact_now(&"bat_whoosh", -5.8, _rr(1.22, 1.36))
 
 
 func play_parry_fireball(pos: Vector3 = Vector3.ZERO) -> void:
@@ -756,17 +736,15 @@ func play_parry_fireball(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func notify_rubble_bounce(pos: Vector3, audio_mat: int = AUDIO_STONE, speed: float = 6.0) -> void:
-	if speed < 2.2 or not _try_cooldown_slot(CD_BOUNCE, 55):
-		return
-	var spd_t: float = clampf((speed - 2.0) / 14.0, 0.0, 1.0)
-	_play_debris_mat(audio_mat, pos, lerpf(-18.5, -9.5, spd_t), _rng.randf_range(0.84, 1.30))
+	if speed >= 2.2 and _try_cooldown_slot(CD_BOUNCE, 55):
+		_play_debris_mat(audio_mat, pos, lerpf(-18.5, -9.5, clampf((speed - 2.0) / 14.0, 0.0, 1.0)), _rr(0.84, 1.30))
 
 
 func play_wall_bounce(pos: Vector3 = Vector3.ZERO) -> void:
 	var duck_db: float = _try_ball_impact_slot(CD_WALL, 44)
 	if duck_db < -100.0:
 		return
-	var p: float = _rng.randf_range(0.92, 1.12)
+	var p: float = _rr(0.92, 1.12)
 	if pos != Vector3.ZERO:
 		_play_world(&"wall_tick", pos, -6.5 + duck_db, p)
 	else:
@@ -809,9 +787,24 @@ func _play_world_now(key: StringName, pos: Vector3, volume_db: float, pitch_scal
 		_play_world(key, _world_pos(pos), volume_db, pitch_scale)
 
 
-# ==============================================================================
-# INTERNAL VOICE ROUTING, RATE LIMITER & GRANULAR SCHEDULER
-# ==============================================================================
+func _play_world_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
+	if _try_cooldown_slot(slot, min_ms):
+		_play_world(key, _world_pos(pos), volume_db, pitch_scale)
+
+
+func _play_hero_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, imp_db: float, w_db: float, p_lo: float, p_hi: float) -> void:
+	if not _try_cooldown_slot(slot, min_ms):
+		return
+	_play_impact(key, imp_db, _rr(p_lo, p_hi))
+	if pos != Vector3.ZERO:
+		_play_world(key, pos, w_db, _rr(p_lo, p_hi))
+
+
+func _play_world_budget(slot: int, min_ms: int, key: StringName, pos: Vector3, volume_db: float, pitch_scale: float = 1.0) -> void:
+	var duck_db: float = _try_ball_impact_slot(slot, min_ms)
+	if duck_db >= -100.0:
+		_play_world(key, _world_pos(pos), volume_db + duck_db, pitch_scale)
+
 
 func _try_cooldown_slot(slot: int, min_ms: int) -> bool:
 	if not _ready_to_play():
@@ -896,7 +889,7 @@ func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:
 	if not is_instance_valid(_collapse_voice) or not _streams.has(&"collapse_rumble"):
 		return
 	var m: float = clampf(mass_norm, 0.0, 1.0)
-	_play_3d_voice(_collapse_voice, &"collapse_rumble", pos, lerpf(-11.5, -1.6, m), lerpf(1.12, 0.78, m) * _rng.randf_range(0.96, 1.04))
+	_play_3d_voice(_collapse_voice, &"collapse_rumble", pos, lerpf(-11.5, -1.6, m), lerpf(1.12, 0.78, m) * _rr(0.96, 1.04))
 
 
 func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat: int, spread_x: float) -> void:
@@ -908,11 +901,11 @@ func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat:
 		var g_mat: int = sec_mat if (sec_mat != dom_mat and (k % 3) == 1) else dom_mat
 		var is_w1: bool = k < w1
 		var u: float = float(k) / float(maxi(1, w1)) if is_w1 else float(k - w1) / float(maxi(1, n - w1))
-		var delay: float = lerpf(0.055, 0.34, u) + _rng.randf_range(0.0, 0.04) if is_w1 else clampf(t_fall + u * u * 0.72 + _rng.randf_range(-0.08, 0.16), 0.16, 1.48)
+		var delay: float = lerpf(0.055, 0.34, u) + _rr(0.0, 0.04) if is_w1 else clampf(t_fall + u * u * 0.72 + _rr(-0.08, 0.16), 0.16, 1.48)
 		var vol: float = lerpf(-7.8, -12.8, u) if is_w1 else lerpf(-7.0, -19.5, u)
-		var pit: float = _rng.randf_range(1.04, 1.36) if is_w1 else _rng.randf_range(0.78, 1.24)
-		var gy: float = maxf(0.5, centroid.y * _rng.randf_range(0.5, 1.05)) if is_w1 else 0.25
-		_enqueue_grain(delay, Vector3(clampf(centroid.x + _rng.randf_range(-hx, hx), -22.5, 22.5), gy, clampf(centroid.z + _rng.randf_range(-2.6, 2.6), -63.0, 9.0)), g_mat, vol, pit, GRAIN_DEBRIS)
+		var pit: float = _rr(1.04, 1.36) if is_w1 else _rr(0.78, 1.24)
+		var gy: float = maxf(0.5, centroid.y * _rr(0.5, 1.05)) if is_w1 else 0.25
+		_enqueue_grain(delay, Vector3(clampf(centroid.x + _rr(-hx, hx), -22.5, 22.5), gy, clampf(centroid.z + _rr(-2.6, 2.6), -63.0, 9.0)), g_mat, vol, pit, GRAIN_DEBRIS)
 
 
 func _consume_ball_impact_budget(now_ms: int) -> float:

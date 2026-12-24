@@ -21,6 +21,7 @@ const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile
 const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 
 const SIM_DURATION_SEC: int = 14400 # 4 simulated hours
 const MC_RUNS: int = 50
@@ -1844,15 +1845,16 @@ func _verify_upgrade_preview_roi_parity() -> void:
 
 
 # ==============================================================================
-# 7D. MILESTONES 5-8 PROGRESSION & BALANCE VERIFICATION (REAL M5-M8 SYSTEMS)
+# 7D. MILESTONES 5-10 PROGRESSION & BALANCE VERIFICATION (REAL M5-M10 SYSTEMS)
 # ==============================================================================
 func _verify_m5_m8_progression_systems() -> void:
-	print("\n--- 6D. MILESTONES 5-8 PROGRESSION & BALANCE VERIFICATION ---")
+	print("\n--- 6D. MILESTONES 5-10 PROGRESSION & BALANCE VERIFICATION ---")
 	var sim := GameSim.new()
 	_verify_m5_evolutions(sim)
 	_verify_m6_boss_megastructures(sim.economy)
 	_verify_m7_prestige_and_foreman(sim)
 	_verify_m8_equipment_and_legendaries(sim)
+	_verify_m10_characters_and_corridor(sim)
 
 
 func _verify_m5_evolutions(sim: GameSim) -> void:
@@ -2096,6 +2098,95 @@ func _verify_m8_equipment_and_legendaries(sim: GameSim) -> void:
 	])
 	_assert_hard(eq_ok and un_ok,
 		"M8 Equipment & Boss Legendaries: GameSim.equip_item() updates live player speed (1.10x/1.15x), Crown crew Scrap (1.35x) & bat/sweet-spot (1.50x) cleanly")
+
+
+func _verify_m10_characters_and_corridor(sim: GameSim) -> void:
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	sim.select_character("slugger")
+
+	var cur_count_ok: bool = (CurrencyLedgerScript.IDS.size() == 5)
+	var all_chars: Array[Dictionary] = CharacterSystemScript.get_all_characters()
+	var gating_ok: bool = (
+		all_chars.size() == 4
+		and econ.is_character_unlocked("slugger")
+		and not sim.try_unlock_character("bulldozer")
+		and not sim.try_unlock_character("ace")
+		and not sim.try_unlock_character("alchemist")
+	)
+
+	# Grant exact milestones + exact 205 Relics (25 + 60 + 120) with ZERO new currencies
+	econ.highest_stage_cleared = 10
+	econ.record_boss_defeat("iron_cathedral", 42.0)
+	econ.lifetime_scrap = 200_000_000.0
+	econ.perform_ascension()
+	econ.add_relics(205, "test_m10")
+	var u_bull: bool = sim.try_unlock_character("bulldozer")
+	var u_ace: bool = sim.try_unlock_character("ace")
+	var u_alch: bool = sim.try_unlock_character("alchemist")
+	var relics_exact: bool = (econ.relics == 0)
+
+	# Verify persistence across Ascension
+	econ.lifetime_scrap = 1e10
+	econ.perform_ascension()
+	var persist_ok: bool = (econ.characters_unlocked.size() == 4 and econ.is_character_unlocked("alchemist"))
+
+	# Verify live GameSim.select_character() modifiers & finite rate output across all 4 characters
+	var prof: Dictionary = _stage_profiles[2]
+	var pol: Dictionary = _make_active_policy(false)
+	var specs_ok: bool = true
+	var expected_speeds: Dictionary = {"slugger": 1.0, "bulldozer": 0.88, "ace": 1.12, "alchemist": 1.02}
+	var expected_arch: Dictionary = {"slugger": 0, "bulldozer": 1, "ace": 2, "alchemist": 3}
+	for cid: String in ["slugger", "bulldozer", "ace", "alchemist"]:
+		if not sim.select_character(cid):
+			specs_ok = false
+			continue
+		if not is_equal_approx(sim.player.move_speed_mult, float(expected_speeds[cid])):
+			specs_ok = false
+		if sim.weapon_solver.config.archetype != int(expected_arch[cid]):
+			specs_ok = false
+		var r: Dictionary = _compute_rates(econ, prof, true, pol)
+		var scr_s: float = float(r["total_scrap_s"])
+		var dps_s: float = float(r["core_dps"])
+		if is_nan(scr_s) or is_inf(scr_s) or scr_s <= 0.0 or is_nan(dps_s) or is_inf(dps_s) or dps_s <= 0.0:
+			specs_ok = false
+	var alch_ok: bool = (
+		is_equal_approx(econ.cached_echo_cd_mult, 0.75)
+		and econ.cached_elem_charges >= 4
+		and sim.weapon_solver.config.dual_elem_primer
+	)
+
+	# Verify CorridorPowerupSystem gates (damage cap, speed thresholds) & crate payout finiteness
+	sim.select_character("ace")
+	var ace_ok: bool = (
+		sim.weapon_solver.config.multi_hit_cap == 3
+		and sim.weapon_solver.config.magnus_spin
+		and sim.weapon_solver.config.recovery_time < 0.09
+	)
+	sim.corridor.clear()
+	var b0: VoxelTypes.BallState = sim.balls[0]
+	b0.active = true
+	b0.speed = 25.0
+	b0.vel = Vector3(0.0, 0.0, -25.0)
+	b0.corridor_dmg_mult = 1.0
+	var cev: Array[Dictionary] = []
+	sim.corridor._apply_gate_effect(sim, b0, 0, VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X, Vector3.ZERO, VoxelTypes.Element.NONE, cev)
+	sim.corridor._apply_gate_effect(sim, b0, 1, VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X, Vector3.ZERO, VoxelTypes.Element.NONE, cev)
+	var cap_ok: bool = is_equal_approx(b0.corridor_dmg_mult, 8.0)
+	sim.corridor._apply_gate_effect(sim, b0, 2, VoxelTypes.CorridorGateKind.GATE_SPEED_BOOST, Vector3.ZERO, VoxelTypes.Element.NONE, cev)
+	var spd_boost_ok: bool = (b0.speed >= VoxelTypes.SPEED_ARMOR_MIN_SPEED and not is_nan(b0.speed))
+	sim.corridor._apply_gate_effect(sim, b0, 3, VoxelTypes.CorridorGateKind.GATE_CHRONO_BRAKE, Vector3.ZERO, VoxelTypes.Element.NONE, cev)
+	var chrono_ok: bool = (b0.speed <= VoxelTypes.RESONANCE_CRYSTAL_MAX_SPEED and b0.speed >= 10.0)
+	var scrap_before: float = econ.scrap
+	sim.corridor._grant_crate_reward(sim, 0, VoxelTypes.ParachuteCrateKind.CRATE_SCRAP_BURST, Vector3.ZERO, cev)
+	var crate_gain: float = econ.scrap - scrap_before
+	var crate_ok: bool = (crate_gain > 0.0 and not is_nan(crate_gain) and not is_inf(crate_gain) and crate_gain < 1e9)
+
+	print("  M10 Characters & Corridor: 4/4 unlocked via 205 Relics (0 new currencies) | Speeds 1.00/0.88/1.12/1.02x | Corridor 4x->8x cap, Boost>=34, Chrono<=22, Crate=+%.1f SCR" % crate_gain)
+	_assert_hard(cur_count_ok and gating_ok and u_bull and u_ace and u_alch and relics_exact and persist_ok,
+		"M10 Characters: all 4 characters gate & unlock strictly via Relics (205 total, 5 currencies) and survive Ascension")
+	_assert_hard(specs_ok and alch_ok and ace_ok and cap_ok and spd_boost_ok and chrono_ok and crate_ok,
+		"M10 Archetypes & Corridor: live GameSim.select_character() modifiers + Corridor gates/crates stay finite, bounded & threshold-aligned")
 
 
 # ==============================================================================

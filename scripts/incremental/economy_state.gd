@@ -13,6 +13,7 @@ const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const MetaProgressionStateScript := preload("res://scripts/incremental/meta_progression_state.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
+const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 
 const BUY_MODE_ONE: int = 1
 const BUY_MODE_TEN: int = 10
@@ -124,6 +125,12 @@ var equipped_gear: Dictionary:
 var collection: CollectionTrackerScript:
 	get: return meta.collection
 	set(v): meta.collection = v
+var characters_unlocked: Array[String]:
+	get: return meta.characters_unlocked
+	set(v): meta.characters_unlocked = v
+var active_character_id: String:
+	get: return meta.active_character_id
+	set(v): meta.active_character_id = v
 
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
@@ -193,6 +200,8 @@ var cached_prestige_starting_charge: int = 0
 var cached_prestige_refinery_mult: float = 1.0
 var cached_prestige_evo_discount: float = 1.0
 var cached_move_speed_mult: float = 1.0
+var cached_elem_charges: int = 3
+var cached_echo_cd_mult: float = 1.0
 
 # O(1) affordability thresholds updated in recompute_stats()
 var _min_scrap_upgrade_cost: float = INF
@@ -859,6 +868,17 @@ func unequip_slot(slot: String) -> bool:
 func get_equipped_item(slot: String) -> String: return meta.get_equipped_item(slot)
 func has_legendary_effect(effect_key: String) -> bool: return meta.has_legendary_effect(effect_key)
 func get_equipment_bonuses() -> Dictionary: return meta.get_equipment_bonuses()
+func is_character_unlocked(char_id: String) -> bool: return meta.is_character_unlocked(char_id)
+func can_unlock_character(char_id: String) -> bool: return CharacterSystemScript.can_unlock(char_id, self)
+func try_unlock_character(char_id: String) -> bool:
+	if not meta.try_unlock_character(char_id, self): return false
+	recompute_stats()
+	return true
+func select_character(char_id: String) -> bool:
+	if not meta.select_character(char_id): return false
+	recompute_stats()
+	return true
+func get_active_character_spec() -> Dictionary: return meta.get_active_character_spec()
 
 
 func calc_pending_permits() -> int:

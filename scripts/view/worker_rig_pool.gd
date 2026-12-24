@@ -445,6 +445,36 @@ func _make_batter_body_mesh(is_pro: bool) -> ArrayMesh:
 		cells.append([s, 4, -1, jersey, 15, 0])
 		if is_pro:
 			cells.append([s, 5, -1, trim, 3, 0])
+	# Raglan sleeves for rookies, plated arms and an outboard piston for veterans.
+	for side: int in [-1,1]:
+		for z in [-1,0,1]:
+			if is_pro:
+				cells.append([side*4,5,z,trim,3,0])
+				cells.append([side*4,4,z,Color("354461"),3,0])
+				cells.append([side*3,6,z,dark,3,0])
+			else:
+				cells.append([side*3,5,z,jersey,15,0])
+				if z == 0:
+					cells.append([side*3,3,1,trim,15,0])
+		cells.append([side*3,4,1,jersey,15,0])
+		cells.append([side*3,1,-1,glove,15,0])
+		cells.append([side*3,2,-2,glove,15,0])
+		if is_pro:
+			cells.append([side*2,8,0,jersey,3,0])
+			cells.append([side*2,7,1,dark,3,0])
+			cells.append([side*2,7,-1,trim,3,0])
+			cells.append([side*2,6,-1,dark,3,0])
+	if is_pro:
+		for y in range(1,4):
+			cells.append([4,y,-1,trim if y==2 else dark,3,0])
+			cells.append([4,y,0,Color("91b9ce"),3,0])
+		cells.append([5,3,0,Color("6cfcff"),3,8])
+		for x in range(-2,3):
+			cells.append([x,5,-2,trim if x==0 else dark,3,0])
+	else:
+		for x in range(-2,3):
+			cells.append([x,1,2,jersey,15,0])
+			cells.append([x,8,-2,jersey,15,0])
 	# Head (y=6..8)
 	for y: int in range(6, 9):
 		for x: int in range(-1, 2):
@@ -545,11 +575,11 @@ func _make_cannon_carriage_mesh() -> ArrayMesh:
 	# 4 chunky voxel wheels with brass hubcaps
 	for wx: int in [-5, 5]:
 		for wz: int in [-4, 4]:
-			for dy: int in range(0, 4):
-				for dz: int in range(-1, 2):
-					if (dy == 0 or dy == 3) and abs(dz) == 1:
+			for dy: int in range(5):
+				for dz: int in range(-2,3):
+					if (dy == 0 or dy == 4) and abs(dz) == 2:
 						continue
-					var is_hub: bool = (dy == 1 or dy == 2) and dz == 0
+					var is_hub: bool = absi(dy-2)+absi(dz) <= 1
 					cells.append([wx, dy, wz + dz, brass if is_hub else wheel, 3, 0])
 	# Riveted steel carriage deck + side trunnion cheeks
 	for x: int in range(-4, 5):
@@ -567,6 +597,18 @@ func _make_cannon_carriage_mesh() -> ArrayMesh:
 				cells.append([4 * side, y, z, plate, 3, 0])
 				if abs(y - 6) + abs(z) <= 1:
 					cells.append([5 * side, y, z, brass if y == 6 and z == 0 else dark_steel, 3, 0])
+	for side in [-1,1]:
+		for z in [-4,4]:
+			cells.append([6*side,2,z,dark_steel,3,0])
+			for y in range(4,8):
+				cells.append([4*side,y,z,brass if y%3==1 else steel,3,0])
+		for z in range(-3,4):
+			cells.append([side*5,8,z,brass if z%2==0 else dark_steel,3,0])
+	# Baseball feed visible over the lip of the hopper.
+	for x in [-1,1]:
+		for y in [15,16]:
+			for z in [1,2]:
+				cells.append([x,y,z,Color("ef5140") if y==15 and z==2 else Color("fff1cf"),15,0])
 	# Frame the illuminated magazine.
 	for x: int in [-2, 2]:
 		for z: int in [0, 3]:
@@ -1372,6 +1414,7 @@ func _sync_ai_batter(idx: int, is_pro: bool, pos: Vector3, vel: Vector3, yaw: fl
 	var style_key: int = (10 if is_pro else 0) + maxi(rank, mini(_crew_visual_tier, RANK_COLORS.size() - 1))
 	if style_key != _batter_style_cache[idx]:
 		_batter_style_cache[idx] = style_key
+		root.scale = Vector3.ONE * (1.08 if is_pro else 0.96)
 		var eff_rank: int = maxi(rank, mini(_crew_visual_tier, RANK_COLORS.size() - 1))
 		_batter_rookie_bodies[idx].visible = not is_pro
 		_batter_pro_bodies[idx].visible = is_pro
@@ -1404,8 +1447,9 @@ func _sync_ai_batter(idx: int, is_pro: bool, pos: Vector3, vel: Vector3, yaw: fl
 		torso.rotation.y = deg_to_rad(lerpf(-42.0, 68.0, whip))
 		bat.rotation_degrees = Vector3(0.0, lerpf(-95.0, 78.0, whip), 12.0)
 	else:
-		torso.rotation.y = deg_to_rad(-22.0 + sin(_time * 3.0 + float(idx)) * 4.0)
-		bat.rotation_degrees = Vector3(8.0, -72.0, 28.0)
+		var breath := sin(_time * (2.1 if is_pro else 3.6) + float(idx))
+		torso.rotation.y = deg_to_rad((-31.0 if is_pro else -18.0) + breath * 4.0)
+		bat.rotation_degrees = Vector3(8.0, -72.0, (38.0 if is_pro else 23.0) + breath * 3.0)
 
 
 func _sync_cannon(idx: int, pos: Vector3, yaw: float, dt: float) -> void:
@@ -1416,6 +1460,7 @@ func _sync_cannon(idx: int, pos: Vector3, yaw: float, dt: float) -> void:
 	if _cannon_recoil[idx] > 0.0:
 		_cannon_recoil[idx] = maxf(0.0, _cannon_recoil[idx] - dt * 5.2)
 	_cannon_barrels[idx].position.z = _cannon_recoil[idx] * 0.44
+	_cannon_barrels[idx].rotation.x = deg_to_rad(12.0) + _cannon_recoil[idx] * 0.12
 
 
 func _sync_drone(idx: int, pos: Vector3, dt: float) -> void:

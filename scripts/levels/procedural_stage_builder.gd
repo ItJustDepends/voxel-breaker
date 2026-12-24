@@ -165,6 +165,7 @@ static func build_procedural_stage(
 		_:
 			called_shot = _build_layout_courtyard_bastion(grid, theme, rng, clamped_tier, crust_max_z, norm_seed, cores_placed)
 
+	_place_tactical_m10_clusters(grid, clamped_tier, crust_max_z)
 	_place_forecourt_kit(grid, theme, rng, clamped_tier, crust_max_z, norm_seed)
 	_tag_called_shot_safe(
 		grid,
@@ -726,6 +727,57 @@ static func _place_forecourt_kit(
 	_Kit.build_voxel_tree(grid, w - 7, 4, z_inf - 1, rng.randi_range(4, 6), is_pine, seed_val + 102)
 	_Kit.place_crate_stack(grid, clampi(cx - 5, 7, w - 10), 4, z_inf - 1, 3 + tier, seed_val + 105)
 	_Kit.place_fuel_barrel(grid, clampi(cx + 4, 7, w - 9), 4, z_inf - 1)
+
+
+static func _place_tactical_m10_clusters(grid: VoxelGrid, tier: int, crust_max_z: int) -> void:
+	var w: int = grid.width
+	var cx: int = w / 2
+	var z_tact: int = clampi(int(crust_max_z * 0.62), 14, crust_max_z - 9)
+	# Twin flanking Speed-Armor deflector plates (rewards high-speed hits, never seals cores)
+	_safe_paint_tactical(grid, 7, 4, z_tact, 10, 8 + tier, z_tact + 1, VoxelPalettes.MAT_SPEED_ARMOR, crust_max_z)
+	_safe_paint_tactical(grid, w - 11, 4, z_tact, w - 8, 8 + tier, z_tact + 1, VoxelPalettes.MAT_SPEED_ARMOR, crust_max_z)
+	# Twin acoustic Resonance Crystal clusters (rewards slow bunts with 4.5-voxel shatter)
+	var res_dx: int = maxi(10, w / 4 - 2)
+	_safe_paint_tactical(grid, cx - res_dx, 4, z_tact - 2, cx - res_dx + 1, 7, z_tact - 1, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+	_safe_paint_tactical(grid, cx + res_dx - 1, 4, z_tact - 2, cx + res_dx, 7, z_tact - 1, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+
+
+static func _safe_paint_tactical(
+	grid: VoxelGrid,
+	x0: int,
+	y0: int,
+	z0: int,
+	x1: int,
+	y1: int,
+	z1: int,
+	mat_id: int,
+	crust_max_z: int
+) -> void:
+	var min_x: int = clampi(x0, 4, grid.width - 5)
+	var max_x: int = clampi(x1, 4, grid.width - 5)
+	var min_y: int = clampi(y0, 4, grid.height - 5)
+	var max_y: int = clampi(y1, 4, grid.height - 5)
+	var min_z: int = clampi(z0, 4, crust_max_z - 3)
+	var max_z: int = clampi(z1, 4, crust_max_z - 3)
+	var kinds: PackedByteArray = VoxelPalettes._mat_kind
+	for z: int in range(min_z, max_z + 1):
+		for y: int in range(min_y, max_y + 1):
+			for x: int in range(min_x, max_x + 1):
+				var cur: int = grid.get_mat(x, y, z)
+				if cur != 0:
+					var k: int = kinds[cur]
+					if (
+						k == VoxelTypes.BrickKind.CORE
+						or k == VoxelTypes.BrickKind.TURRET
+						or k == VoxelTypes.BrickKind.SHIELD_GEN
+						or k == VoxelTypes.BrickKind.LOCK_NODE
+						or k == VoxelTypes.BrickKind.VAULT_GATE
+						or k == VoxelTypes.BrickKind.INFUSER
+						or k == VoxelTypes.BrickKind.PRISM
+						or k == VoxelTypes.BrickKind.INDESTRUCTIBLE
+					):
+						continue
+				grid.set_voxel(x, y, z, mat_id)
 
 
 static func _place_core_checked(

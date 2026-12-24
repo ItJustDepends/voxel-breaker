@@ -15,6 +15,7 @@ const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd"
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
+const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 
 const VALID_BOSS_IDS: PackedStringArray = [
 	"iron_cathedral",
@@ -48,6 +49,10 @@ var equipment_owned: Array[String] = []
 var equipped_gear: Dictionary = {} # slot -> item_id
 var collection: CollectionTrackerScript
 
+# M10: Playable Characters & Weapon Archetypes
+var characters_unlocked: Array[String] = ["slugger"]
+var active_character_id: String = "slugger"
+
 
 func _init() -> void:
 	collection = CollectionTrackerScript.new()
@@ -67,6 +72,8 @@ func reset_all() -> void:
 	foreman_config = AutoForemanScript.default_config()
 	equipment_owned.clear()
 	equipped_gear.clear()
+	characters_unlocked = [CharacterSystemScript.DEFAULT_CHARACTER_ID]
+	active_character_id = CharacterSystemScript.DEFAULT_CHARACTER_ID
 	if collection != null:
 		collection.reset()
 
@@ -411,6 +418,44 @@ func get_equipment_bonuses() -> Dictionary:
 	}
 
 
+# --- M10: Playable Characters & Weapon Archetypes ---
+
+func is_character_unlocked(char_id: String) -> bool:
+	var cid: String = char_id.strip_edges().to_lower()
+	if cid == CharacterSystemScript.DEFAULT_CHARACTER_ID:
+		return true
+	return characters_unlocked.has(cid)
+
+
+func try_unlock_character(char_id: String, econ: Variant) -> bool:
+	var cid: String = char_id.strip_edges().to_lower()
+	if not CharacterSystemScript.can_unlock(cid, econ):
+		return false
+	var spec: Dictionary = CharacterSystemScript.get_character(cid)
+	var cost_relics: int = int(spec.get("cost_relics", 0))
+	if cost_relics > 0 and not econ.ledger.spend({"relics": float(cost_relics)}):
+		return false
+	if not characters_unlocked.has(cid):
+		characters_unlocked.append(cid)
+	active_character_id = cid
+	return true
+
+
+func select_character(char_id: String) -> bool:
+	var cid: String = char_id.strip_edges().to_lower()
+	if not CharacterSystemScript.is_valid_id(cid) or not is_character_unlocked(cid):
+		return false
+	active_character_id = cid
+	return true
+
+
+func get_active_character_spec() -> Dictionary:
+	var spec: Dictionary = CharacterSystemScript.get_character(active_character_id)
+	if spec.is_empty():
+		return CharacterSystemScript.get_character(CharacterSystemScript.DEFAULT_CHARACTER_ID)
+	return spec
+
+
 # --- Serialization Helpers ---
 
 func write_to_dict(out: Dictionary) -> void:
@@ -428,12 +473,27 @@ func write_to_dict(out: Dictionary) -> void:
 	out["equipment_owned"] = equipment_owned.duplicate()
 	out["equipped_gear"] = equipped_gear.duplicate(true)
 	out["collection"] = collection.to_dict() if collection != null else {}
+	out["characters_unlocked"] = characters_unlocked.duplicate()
+	out["active_character_id"] = active_character_id
 
 
 func load_from_dict(d: Dictionary) -> void:
 	_load_m4_records_and_trails(d)
 	_load_m5_m6_meta(d)
 	_load_m7_m8_meta(d)
+	_load_m10_characters(d)
+
+
+func _load_m10_characters(d: Dictionary) -> void:
+	characters_unlocked = [CharacterSystemScript.DEFAULT_CHARACTER_ID]
+	var cu_v: Variant = d.get("characters_unlocked", [])
+	if cu_v is Array:
+		for item: Variant in (cu_v as Array):
+			var cid: String = str(item).strip_edges().to_lower()
+			if CharacterSystemScript.is_valid_id(cid) and not characters_unlocked.has(cid):
+				characters_unlocked.append(cid)
+	var saved_cid: String = str(d.get("active_character_id", CharacterSystemScript.DEFAULT_CHARACTER_ID)).strip_edges().to_lower()
+	active_character_id = saved_cid if (CharacterSystemScript.is_valid_id(saved_cid) and characters_unlocked.has(saved_cid)) else CharacterSystemScript.DEFAULT_CHARACTER_ID
 
 
 func _load_m4_records_and_trails(d: Dictionary) -> void:
@@ -624,15 +684,18 @@ func apply_meta_caches(econ: Variant) -> Dictionary:
 	var boss_bonuses: Dictionary = get_boss_unlock_bonuses()
 	var pt_bonuses: Dictionary = get_prestige_bonuses(econ.total_ascensions)
 	var eq_bonuses: Dictionary = get_equipment_bonuses()
+	var char_spec: Dictionary = get_active_character_spec()
 	econ.cached_prestige_crit_chance = float(pt_bonuses["crit_chance"])
 	econ.cached_prestige_crit_mult = float(pt_bonuses["crit_mult"])
 	econ.cached_prestige_elem_dmg_mult = float(pt_bonuses["elem_dmg_mult"])
 	econ.cached_prestige_starting_charge = int(pt_bonuses["starting_elem_charge"])
 	econ.cached_prestige_refinery_mult = float(pt_bonuses["refinery_yield_mult"])
 	econ.cached_prestige_evo_discount = float(pt_bonuses["evo_cost_mult"])
-	econ.cached_move_speed_mult = float(eq_bonuses["move_speed_mult"])
-	econ.cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"]) + int(eq_bonuses["elem_charge_bonus"])
-	return {"boss": boss_bonuses, "prestige": pt_bonuses, "equipment": eq_bonuses}
+	econ.cached_move_speed_mult = float(eq_bonuses["move_speed_mult"]) * float(char_spec.get("move_speed_mult", 1.0))
+	econ.cached_echo_cd_mult = clampf(float(char_spec.get("echo_cd_mult", 1.0)), 0.25, 2.0)
+	econ.cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"]) + int(eq_bonuses["elem_charge_bonus"]) + int(char_spec.get("base_elem_charges", 0))
+	econ.cached_elem_charges = 3 + econ.cached_elem_bat_charge_bonus
+	return {"boss": boss_bonuses, "prestige": pt_bonuses, "equipment": eq_bonuses, "character": char_spec}
 
 
 static func load_core_settings_and_maps(econ: Variant, d: Dictionary) -> void:

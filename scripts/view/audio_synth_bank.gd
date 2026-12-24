@@ -121,6 +121,16 @@ static func build_all_streams() -> Dictionary:
 	streams[&"boss_phase_shift"] = _synth_boss_phase_shift()
 	streams[&"boss_defeat"] = _synth_boss_defeat()
 	streams[&"earthquake_tremor"] = _synth_earthquake_tremor()
+
+	# Milestone 10: Weapon Archetypes, Corridor Power-Ups & Tactical Bricks
+	streams[&"sledge_slam"] = _synth_sledge_slam()
+	streams[&"racket_volley"] = _synth_racket_volley()
+	streams[&"gauntlet_strike"] = _synth_gauntlet_strike()
+	streams[&"corridor_boost"] = _synth_corridor_boost()
+	streams[&"corridor_slow"] = _synth_corridor_slow()
+	streams[&"crate_pickup"] = _synth_crate_pickup()
+	streams[&"speed_deflect"] = _synth_speed_deflect()
+	streams[&"resonance_shatter"] = _synth_resonance_shatter()
 	return streams
 
 
@@ -3135,4 +3145,306 @@ static func _synth_earthquake_tremor() -> AudioStreamWAV:
 		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
 		p_sub += dp_sub
 		p_lfo += dp_lfo
+	return _make_wav_from_pcm(bytes)
+
+
+# --- MILESTONE 10 VOICES: WEAPON ARCHETYPES, CORRIDOR POWER-UPS & TACTICAL BRICKS ---
+
+# Bulldozer Demolition Sledge: massive iron-maul chest slam + heavy anvil ring
+static func _synth_sledge_slam() -> AudioStreamWAV:
+	var n: int = int(0.34 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var drop_n: int = int(0.18 * SAMPLE_RATE)
+	var f_sub: float = 112.0
+	var df_sub: float = (28.0 - 112.0) / float(maxi(1, drop_n))
+	var p_sub: float = 0.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 340.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 782.0
+	var e_sub: float = 0.96
+	var d_sub: float = exp(-8.5 * inv_sr)
+	var e_anv: float = 0.46
+	var d_anv: float = exp(-19.0 * inv_sr)
+	var e_cr: float = 0.84
+	var d_cr: float = exp(-92.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 411203
+	for i: int in range(n):
+		if i < drop_n:
+			f_sub += df_sub
+		p_sub += tau_inv * f_sub
+		p1 += dp1
+		p2 += dp2
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.44
+		var sub: float = (sin(p_sub) + 0.28 * sin(p_sub * 2.0)) * e_sub
+		var ring: float = (sin(p1) * 0.62 + sin(p2) * 0.38) * e_anv
+		var s: float = tanh((sub + ring + lp * e_cr) * 1.24)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_sub *= d_sub
+		e_anv *= d_anv
+		e_cr *= d_cr
+	return _make_wav_from_pcm(bytes)
+
+
+# Ace Power Racket: taut carbon-string snap + whip-spin ping
+static func _synth_racket_volley() -> AudioStreamWAV:
+	var n: int = int(0.17 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var sw_n: int = int(0.055 * SAMPLE_RATE)
+	var f1: float = 430.0
+	var df1: float = (210.0 - 430.0) / float(maxi(1, sw_n))
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1580.0
+	var e1: float = 0.72
+	var d1: float = exp(-28.0 * inv_sr)
+	var e2: float = 0.36
+	var d2: float = exp(-68.0 * inv_sr)
+	var e_sn: float = 0.64
+	var d_sn: float = exp(-150.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 422117
+	for i: int in range(n):
+		if i < sw_n:
+			f1 += df1
+		p1 += tau_inv * f1
+		p2 += dp2
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.46
+		var ping: float = (sin(p1) + 0.24 * sin(p1 * 2.0)) * e1 + sin(p2) * e2
+		var s: float = tanh((ping + (w - lp) * e_sn * 0.75) * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e1 *= d1
+		e2 *= d2
+		e_sn *= d_sn
+	return _make_wav_from_pcm(bytes)
+
+
+# Alchemist Reactor Gauntlets: pneumatic punch + dual-element plasma reaction prime
+static func _synth_gauntlet_strike() -> AudioStreamWAV:
+	var n: int = int(0.24 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var p_th: float = 0.0
+	var dp_th: float = tau_inv * 150.0
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 620.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 930.0
+	var p_fm: float = 0.0
+	var dp_fm: float = tau_inv * 240.0
+	var e_th: float = 0.74
+	var d_th: float = exp(-30.0 * inv_sr)
+	var e_el: float = 0.50
+	var d_el: float = exp(-16.0 * inv_sr)
+	var e_sn: float = 0.56
+	var d_sn: float = exp(-110.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 433019
+	for i: int in range(n):
+		p_th += dp_th
+		p1 += dp1
+		p2 += dp2
+		p_fm += dp_fm
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.36
+		var react: float = (sin(p1 + sin(p_fm) * 1.1) * 0.55 + sin(p2) * 0.45) * e_el
+		var s: float = tanh((sin(p_th) * e_th + react + (w - lp) * e_sn * 0.65) * 1.16)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e_th *= d_th
+		e_el *= d_el
+		e_sn *= d_sn
+	return _make_wav_from_pcm(bytes)
+
+
+# Corridor Damage Hoop / Speed Boost Gate: upward turbo-whoosh + shimmering power chime
+static func _synth_corridor_boost() -> AudioStreamWAV:
+	var n: int = int(0.22 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f: float = 520.0
+	var df: float = (1480.0 - 520.0) * inv_n
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var e: float = 0.62
+	var d_e: float = exp(-14.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 444109
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		f += df
+		p1 += tau_inv * f
+		p2 += tau_inv * (f * 1.5)
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * lerpf(0.14, 0.42, u)
+		var env_w: float = sin(PI * u) * 0.42
+		var s: float = tanh(((sin(p1) * 0.65 + sin(p2) * 0.35) * e + lp * env_w) * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e *= d_e
+	return _make_wav_from_pcm(bytes)
+
+
+# Corridor Chrono-Brake Gate: silky downward glassy time-cushion sweep
+static func _synth_corridor_slow() -> AudioStreamWAV:
+	var n: int = int(0.24 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var inv_n: float = 1.0 / float(maxi(1, n))
+	var f: float = 980.0
+	var df: float = (340.0 - 980.0) * inv_n
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var e: float = 0.58
+	var d_e: float = exp(-12.0 * inv_sr)
+	for i: int in range(n):
+		var u: float = float(i) * inv_n
+		f += df
+		p1 += tau_inv * f
+		p2 += tau_inv * (f * 1.498)
+		var bell: float = sin(PI * pow(u, 0.7))
+		var s: float = tanh((sin(p1) * 0.68 + sin(p2) * 0.32) * e * bell * 1.20)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		e *= d_e
+	return _make_wav_from_pcm(bytes)
+
+
+# Parachute Supply Crate Pickup: crisp wooden unlatch + ascending G-major jackpot triad
+static func _synth_crate_pickup() -> AudioStreamWAV:
+	var n: int = int(0.36 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var d_n: float = exp(-11.0 * inv_sr)
+	var s1: int = int(0.042 * SAMPLE_RATE)
+	var s2: int = int(0.084 * SAMPLE_RATE)
+	var s3: int = int(0.130 * SAMPLE_RATE)
+	var p_lk: float = 0.0
+	var dp_lk: float = tau_inv * 320.0
+	var e_lk: float = 0.48
+	var d_lk: float = exp(-68.0 * inv_sr)
+	var dp0: float = tau_inv * 783.99  # G5
+	var dp1: float = tau_inv * 987.77  # B5
+	var dp2: float = tau_inv * 1174.66 # D6
+	var dp3: float = tau_inv * 1567.98 # G6
+	var p0: float = 0.0
+	var p1: float = 0.0
+	var p2: float = 0.0
+	var p3: float = 0.0
+	var e0: float = 0.32
+	var e1: float = 0.34
+	var e2: float = 0.36
+	var e3: float = 0.40
+	for i: int in range(n):
+		var acc: float = sin(p_lk) * e_lk + (sin(p0) + 0.24 * sin(p0 * 2.0)) * e0
+		p_lk += dp_lk
+		p0 += dp0
+		e_lk *= d_lk
+		e0 *= d_n
+		if i >= s1:
+			acc += (sin(p1) + 0.24 * sin(p1 * 2.0)) * e1
+			p1 += dp1
+			e1 *= d_n
+		if i >= s2:
+			acc += (sin(p2) + 0.24 * sin(p2 * 2.0)) * e2
+			p2 += dp2
+			e2 *= d_n
+		if i >= s3:
+			acc += (sin(p3) + 0.26 * sin(p3 * 2.0)) * e3
+			p3 += dp3
+			e3 *= d_n
+		var s: float = tanh(acc * 1.12)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+	return _make_wav_from_pcm(bytes)
+
+
+# SPEED_ARMOR low-speed deflect: dense reactive-titanium ricochet clank
+static func _synth_speed_deflect() -> AudioStreamWAV:
+	var n: int = int(0.18 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 760.0
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1690.0
+	var p3: float = 0.0
+	var dp3: float = tau_inv * 2850.0
+	var e1: float = 0.48
+	var d1: float = exp(-22.0 * inv_sr)
+	var e2: float = 0.36
+	var d2: float = exp(-30.0 * inv_sr)
+	var e3: float = 0.24
+	var d3: float = exp(-48.0 * inv_sr)
+	for i: int in range(n):
+		var s: float = tanh((sin(p1) * e1 + sin(p2) * e2 + sin(p3) * e3) * 1.16)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p1 += dp1
+		p2 += dp2
+		p3 += dp3
+		e1 *= d1
+		e2 *= d2
+		e3 *= d3
+	return _make_wav_from_pcm(bytes)
+
+
+# RESONANCE_CRYSTAL slow-hit shatter: pure singing-bowl harmonic ring -> sparkling burst
+static func _synth_resonance_shatter() -> AudioStreamWAV:
+	var n: int = int(0.42 * SAMPLE_RATE)
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
+	var tau_inv: float = TAU * inv_sr
+	var burst_i: int = int(0.068 * SAMPLE_RATE)
+	var p1: float = 0.0
+	var dp1: float = tau_inv * 880.00   # A5
+	var p2: float = 0.0
+	var dp2: float = tau_inv * 1318.51  # E6
+	var p3: float = 0.0
+	var dp3: float = tau_inv * 1760.00  # A6
+	var p4: float = 0.0
+	var dp4: float = tau_inv * 2637.02  # E7
+	var e_ring: float = 0.42
+	var d_ring: float = exp(-7.5 * inv_sr)
+	var e_sh: float = 0.0
+	var d_sh: float = exp(-22.0 * inv_sr)
+	var lp: float = 0.0
+	var s_seed: int = 455123
+	for i: int in range(n):
+		if i == burst_i:
+			e_sh = 0.92
+			e_ring = 0.52
+		s_seed = (s_seed * 1664525 + 1013904223) & 0x7FFFFFFF
+		var w: float = float(s_seed) * 9.3132257e-10 - 1.0
+		lp += (w - lp) * 0.36
+		var bowl: float = (sin(p1) * 0.36 + sin(p2) * 0.30 + sin(p3) * 0.22 + sin(p4) * 0.14) * e_ring
+		var burst: float = (w - lp) * e_sh * 0.85
+		var s: float = tanh((bowl + burst) * 1.15)
+		bytes.encode_s16(i * 2, clampi(int(s * 32767.0), -32767, 32767))
+		p1 += dp1
+		p2 += dp2
+		p3 += dp3
+		p4 += dp4
+		e_ring *= d_ring
+		e_sh *= d_sh
 	return _make_wav_from_pcm(bytes)

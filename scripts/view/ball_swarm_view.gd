@@ -196,7 +196,11 @@ func update_balls_and_trails(sim: GameSim, dt: float) -> void:
 		var is_poison_ball: bool = (b.element == ELEM_POISON and not b.meteor)
 		var xform := Transform3D(ball_basis, vis_pos)
 		var kind := Models.kind_for(b)
-		_shell_batches[kind].set_instance_transform(_shell_counts[kind], xform)
+		# Roll about the flight axis without rotating the stretched trail or hitbox.
+		var roll_speed := -2.6 if kind == Models.Kind.VOID else (4.6 if kind == Models.Kind.VOLT else 1.8)
+		var roll := (_trail_time * roll_speed + float(b_idx)*0.73) if spd>1.0 else 0.0
+		var shell := Transform3D(ball_basis * Basis(Vector3.BACK,roll),vis_pos)
+		_shell_batches[kind].set_instance_transform(_shell_counts[kind], shell)
 		_shell_counts[kind] += 1
 		_ball_core_mm.set_instance_transform(core_write, xform)
 		_ball_core_mm.set_instance_color(core_write, b_col)

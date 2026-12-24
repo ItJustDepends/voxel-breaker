@@ -20,6 +20,8 @@ const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
 const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
+const CorridorPowerupSystemScript := preload("res://scripts/sim/corridor_powerup_system.gd")
+const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -51,6 +53,7 @@ var daily: DailyChallengeStateScript
 var replay: ReplayRecorderScript
 var boss: BossControllerScript
 var auto_foreman: AutoForemanScript
+var corridor: CorridorPowerupSystemScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -175,6 +178,7 @@ func _init() -> void:
 	boss = BossControllerScript.new()
 	auto_foreman = AutoForemanScript.new()
 	auto_foreman.from_dict(economy.foreman_config)
+	corridor = CorridorPowerupSystemScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -208,6 +212,7 @@ func _init() -> void:
 
 	player.reset(VoxelTypes.PLAYER_SPAWN_POS)
 	set_tempo_preset(VoxelTypes.TempoPreset.BALANCED)
+	_sync_active_character()
 	workers.sync_from_economy(economy, _court_min(), _court_max())
 	_sync_weapon_fields()
 	_reset_ball_for_serve()
@@ -249,6 +254,7 @@ func load_incremental_stage(
 	_turret_sys.clear_stage_state()
 	_clear_orbs_and_hazards()
 	_echo_clones_sys.clear()
+	corridor.clear()
 	_pinata_sys.reset_active(golden_pinata)
 	_clear_avalanche_timer = 0.0
 
@@ -305,6 +311,7 @@ func load_incremental_stage(
 func sync_after_load() -> void:
 	economy.recompute_stats()
 	auto_foreman.from_dict(economy.foreman_config)
+	_sync_active_character()
 	plot_tier = clampi(economy.plot_tier_unlocked, 0, 3)
 	stage_number = maxi(1, stage_number)
 	material_tier = maxi(1, material_tier)
@@ -521,25 +528,16 @@ func launch_serve() -> void:
 	var recycle_mult: float = maxf(1.0, economy.get_recycle_speed_mult())
 	for i: int in range(balls.size()):
 		var b: VoxelTypes.BallState = balls[i]
-		b.active = (i == 0)
-		b.is_split_echo = false
-		b.echo_life = 0.0
+		b.active = (i == 0); b.is_split_echo = false; b.echo_life = 0.0
 		b.recycle_timer = 0.0 if i == 0 else float(i) * (0.22 / recycle_mult)
-		b.pierce_charges = 0
-		b.meteor = false
-		b.spin = Vector3.ZERO
-		b.overcharged = false
-		b.forecourt_bounces = 0
-		b.element = VoxelTypes.Element.NONE
-		b.elem_charges = 0
-		b.worker_shot = false
-		b.last_hit_source = "none"
-		b.missed_by_player = false
-		b.flyby_cooldown = 0.0
-		b.impact_tier = 0
-		b.evolution_id = ""
-		b.reserved_for_player = false
-		b.split_gen = 0
+		b.pierce_charges = 0; b.meteor = false; b.spin = Vector3.ZERO
+		b.overcharged = false; b.forecourt_bounces = 0
+		b.element = VoxelTypes.Element.NONE; b.elem_charges = 0
+		b.worker_shot = false; b.last_hit_source = "none"; b.missed_by_player = false
+		b.flyby_cooldown = 0.0; b.impact_tier = 0; b.evolution_id = ""
+		b.reserved_for_player = false; b.split_gen = 0
+		b.spin_y = 0.0; b.corridor_dmg_mult = 1.0; b.corridor_gate_mask = 0
+		b.crater_bonus = weapon.crater_bonus; b.armor_pen_mult = weapon.armor_pen_mult
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg * economy.cached_player_swing_mult)
 
 	var primary: VoxelTypes.BallState = balls[0]
@@ -612,7 +610,8 @@ func step(dt: float) -> Array[Dictionary]:
 	var crew_dps_bonus: float = economy.ema_scrap_per_sec * economy.cached_crew_dps_share * 0.002
 	var player_power_mult: float = economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.cached_frenzy_swing_mult + crew_dps_bonus
 	var weapon_evs: Array[Dictionary] = weapon_solver.step_3d(
-		dt, player, balls, hazards, core_positions, meteor_active, golden_pinata, player_power_mult, slugger_f, economy.active_evolutions
+		dt, player, balls, hazards, core_positions, meteor_active, golden_pinata,
+		player_power_mult, slugger_f, economy.active_evolutions, corridor.get_super_reach_bonus()
 	)
 	_sync_weapon_fields()
 	_ingestor.ingest_weapon_events(self, weapon_evs, events)
@@ -628,6 +627,8 @@ func step(dt: float) -> Array[Dictionary]:
 		get_active_modifier_gravity_mult(), boss, _get_prestige_combat_vec()
 	)
 	_ingestor.ingest_physics_events(self, phys_events, events)
+	ImpactResolverScript.forward_tactical_events(phys_events, events)
+	corridor.step(self, dt, events)
 
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
@@ -823,40 +824,15 @@ func exit_daily_challenge() -> void:
 		auto_foreman.from_dict(economy.foreman_config)
 
 
-func set_temporary_mode(mode_id: int) -> void:
-	temporary_mode_id = maxi(0, mode_id)
-
-
-func is_temporary_mode_active() -> bool:
-	return temporary_mode_id != 0 or is_daily_challenge_active() or is_replay_playing()
-
-
-func is_daily_challenge_active() -> bool:
-	return daily != null and daily.active
-
-
-func start_replay_recording() -> void:
-	replay.start_recording_for_sim(self)
-
-
-func stop_replay_recording() -> Dictionary:
-	return replay.stop_recording()
-
-
-func start_replay_playback(recording: Dictionary) -> bool:
-	return replay.start_playback_on_sim(self, recording)
-
-
-func stop_replay_playback() -> void:
-	replay.stop_playback()
-
-
-func is_replay_playing() -> bool:
-	return replay != null and replay.is_playing()
-
-
-func has_valid_replay_recording() -> bool:
-	return replay != null and replay.is_recording() and replay.get_recorded_tick_count() > 0
+func set_temporary_mode(mode_id: int) -> void: temporary_mode_id = maxi(0, mode_id)
+func is_temporary_mode_active() -> bool: return temporary_mode_id != 0 or is_daily_challenge_active() or is_replay_playing()
+func is_daily_challenge_active() -> bool: return daily != null and daily.active
+func start_replay_recording() -> void: replay.start_recording_for_sim(self)
+func stop_replay_recording() -> Dictionary: return replay.stop_recording()
+func start_replay_playback(recording: Dictionary) -> bool: return replay.start_playback_on_sim(self, recording)
+func stop_replay_playback() -> void: replay.stop_playback()
+func is_replay_playing() -> bool: return replay != null and replay.is_playing()
+func has_valid_replay_recording() -> bool: return replay != null and replay.is_recording() and replay.get_recorded_tick_count() > 0
 
 
 func try_unlock_evolution(evo_id: String) -> bool:
@@ -901,6 +877,32 @@ func unequip_slot(slot: String) -> bool:
 	return true
 
 
+func try_unlock_character(char_id: String) -> bool:
+	if economy == null or is_temporary_mode_active() or not economy.try_unlock_character(char_id):
+		return false
+	_sync_active_character()
+	_pending_events.append({"type": "character_unlocked", "character_id": economy.active_character_id, "archetype": weapon.archetype})
+	return true
+
+
+func select_character(char_id: String) -> bool:
+	if economy == null or not economy.select_character(char_id):
+		return false
+	_sync_active_character()
+	_pending_events.append({"type": "character_selected", "character_id": economy.active_character_id, "archetype": weapon.archetype})
+	return true
+
+
+func _sync_active_character() -> void:
+	if economy == null:
+		return
+	var spec: Dictionary = economy.get_active_character_spec()
+	player.state.character_id = str(spec.get("id", "slugger"))
+	player.set_move_speed_mult(economy.cached_move_speed_mult)
+	weapon_solver.apply_character_spec(spec)
+	weapon = weapon_solver.config
+
+
 func load_custom_vox_stage_bytes(bytes: PackedByteArray, custom_name: String = "Custom Stage") -> Dictionary:
 	return _ingestor.load_custom_vox_stage_bytes(self, bytes, custom_name)
 
@@ -942,12 +944,17 @@ func request_echo_clone() -> bool:
 func deploy_echo_clone(world_pos: Vector3 = Vector3.INF) -> bool:
 	var ok: bool = _echo_clones_sys.deploy(self, world_pos)
 	if ok:
+		if economy != null:
+			_echo_clones_sys.cooldown = maxf(0.5, _echo_clones_sys.cooldown * economy.cached_echo_cd_mult)
 		replay.note_echo()
 	return ok
 
 
 func get_echo_clone_state() -> Dictionary:
-	return _echo_clones_sys.get_state(economy)
+	var st: Dictionary = _echo_clones_sys.get_state(economy)
+	if economy != null:
+		st["max_cooldown"] = maxf(0.5, float(st.get("max_cooldown", 7.5)) * economy.cached_echo_cd_mult)
+	return st
 
 
 func request_select_element(elem_id: int) -> bool:
@@ -1023,32 +1030,18 @@ func _sync_weapon_fields() -> void:
 func _reset_ball_for_serve() -> void:
 	var sp: Vector3 = player.get_serve_ball_pos()
 	for b: VoxelTypes.BallState in balls:
-		b.pos = sp
-		b.prev_pos = sp
-		b.vel = Vector3.ZERO
-		b.speed = weapon.base_speed
-		b.radius = VoxelTypes.BALL_RADIUS
-		b.return_gravity = tempo.return_gravity
-		b.pierce_charges = 0
-		b.meteor = false
-		b.spin = Vector3.ZERO
-		b.active = false
-		b.is_split_echo = false
-		b.echo_life = 0.0
-		b.recycle_timer = 0.0
-		b.worker_shot = false
-		b.last_hit_source = "none"
-		b.missed_by_player = false
-		b.flyby_cooldown = 0.0
-		b.impact_tier = 0
-		b.evolution_id = ""
-		b.reserved_for_player = false
-		b.split_gen = 0
+		b.pos = sp; b.prev_pos = sp; b.vel = Vector3.ZERO
+		b.speed = weapon.base_speed; b.radius = VoxelTypes.BALL_RADIUS; b.return_gravity = tempo.return_gravity
+		b.pierce_charges = 0; b.meteor = false; b.spin = Vector3.ZERO
+		b.active = false; b.is_split_echo = false; b.echo_life = 0.0; b.recycle_timer = 0.0
+		b.worker_shot = false; b.last_hit_source = "none"; b.missed_by_player = false
+		b.flyby_cooldown = 0.0; b.impact_tier = 0; b.evolution_id = ""
+		b.reserved_for_player = false; b.split_gen = 0
+		b.spin_y = 0.0; b.corridor_dmg_mult = 1.0; b.corridor_gate_mask = 0
+		b.crater_bonus = 0.0; b.armor_pen_mult = 1.0
 		b.dmg_mult = maxf(1.0, economy.cached_ball_dmg)
-		b.element = VoxelTypes.Element.NONE
-		b.elem_charges = 0
-		b.overcharged = false
-		b.forecourt_bounces = 0
+		b.element = VoxelTypes.Element.NONE; b.elem_charges = 0
+		b.overcharged = false; b.forecourt_bounces = 0
 	active_ball_count = 0
 	_intercept.clear_projection(self)
 	projected_intercept = Vector2(player.state.pos.x, player.state.pos.y + 1.15)

@@ -50,6 +50,19 @@ var _charge_ring: MeshInstance3D
 var _charge_ring_mat: StandardMaterial3D
 var _bat_mesh_inst: MeshInstance3D
 var _bat_tier_meshes: Array[ArrayMesh] = []
+var _bat_band_inst: MeshInstance3D
+var _bat_inlay_y_inst: MeshInstance3D
+var _bat_inlay_z_inst: MeshInstance3D
+var _sledge_inst: MeshInstance3D
+var _racket_root: Node3D
+var _racket_strings_mat: StandardMaterial3D
+var _gauntlet_r_root: Node3D
+var _gauntlet_l_root: Node3D
+var _bulldozer_pauldrons: MeshInstance3D
+var _ace_visor_root: Node3D
+var _alchemist_vials_root: Node3D
+var _weapon_archetype: int = 0
+var _character_id: String = "slugger"
 var _armor_addon_inst: MeshInstance3D
 var _armor_tier_meshes: Array[ArrayMesh] = []
 var _helmet_crest_inst: MeshInstance3D
@@ -182,6 +195,7 @@ func _build_skeleton_and_meshes() -> void:
 	_build_backpack_and_charge_bars(pal)
 	_build_legs(pal)
 	_build_arms_and_bat(pal)
+	_build_archetype_weapons_and_gear(pal)
 
 	# Rising golden-cyan octagonal power aura ring while holding LMB Cataclysm Charge
 	var ch_torus := TorusMesh.new()
@@ -320,6 +334,13 @@ func _build_head_and_visor(pal: Dictionary) -> void:
 		head_cells.append([x, 2, -3, col_helmet, 15, 0])
 		if abs(x) <= 1:
 			head_cells.append([x, 2, -4, col_helmet_stripe if x == 0 else col_helmet, 15, 0])
+	# Rear stripe wraps into vented ear guards.
+	for side: int in [-1,1]:
+		head_cells.append([side*3,0,0,col_helmet,3,0])
+		head_cells.append([side*3,0,-1,col_helmet_stripe,3,0])
+		head_cells.append([side*3,1,-1,col_jacket_dark,3,0])
+		head_cells.append([side,1,3,col_jacket_dark,3,0])
+		head_cells.append([side,0,3,col_brass,3,0])
 	_add_voxel_limb(_head, "HelmetMesh", head_cells, Vector3(0.0, 0.02, 0.0))
 
 	var visor_mi := MeshInstance3D.new()
@@ -433,6 +454,10 @@ func _build_legs(pal: Dictionary) -> void:
 		shin_cells.append([x, -4, -1, col_sole, 15, 0])
 		shin_cells.append([x, -4, -2, col_sole, 15, 0])
 
+		shin_cells.append([x,-2,-1,col_cream,15,0])
+		shin_cells.append([x,-4,2,col_sole,15,0])
+		shin_cells.append([x,-3,-3,col_cream,15,0])
+		shin_cells.append([x,-4,-3,col_boot,15,0])
 	var leg_mesh_off := Vector3(-SUB_VOXEL * 0.5, 0.0, -SUB_VOXEL * 0.5)
 	_l_hip = Node3D.new()
 	_l_hip.name = "LeftHipPivot"
@@ -481,10 +506,18 @@ func _build_arms_and_bat(pal: Dictionary) -> void:
 				var c: Color = col_wrap if y == -2 else (col_glove if y <= -3 else col_skin)
 				forearm_cells.append([x, y, z, c, 15, 0])
 
+	# Striped shoulder caps and curled fingers travel with each elbow.
+	for x in range(2):
+		for z in [-1,2]:
+			upper_arm_cells.append([x,0,z,col_jacket_trim,3,0])
+			upper_arm_cells.append([x,-1,z,col_jacket,3,0])
+		forearm_cells.append([x,-4,-1,col_glove,15,0])
+		forearm_cells.append([x,-3,-1,col_jacket_trim,15,0])
+	forearm_cells.append([0,-3,2,col_glove,15,0])
 	var arm_off := Vector3(-SUB_VOXEL * 0.5, 0.0, -SUB_VOXEL * 0.5)
 	_r_shoulder = Node3D.new()
 	_r_shoulder.name = "RightShoulderPivot"
-	_r_shoulder.position = Vector3(0.34, 0.50, 0.0)
+	_r_shoulder.position = Vector3(0.37, 0.50, 0.0)
 	_torso.add_child(_r_shoulder)
 	_add_voxel_limb(_r_shoulder, "RightUpperArm", upper_arm_cells, arm_off)
 
@@ -496,7 +529,7 @@ func _build_arms_and_bat(pal: Dictionary) -> void:
 
 	_l_shoulder = Node3D.new()
 	_l_shoulder.name = "LeftShoulderPivot"
-	_l_shoulder.position = Vector3(-0.34, 0.50, 0.0)
+	_l_shoulder.position = Vector3(-0.37, 0.50, 0.0)
 	_torso.add_child(_l_shoulder)
 	_add_voxel_limb(_l_shoulder, "LeftUpperArm", upper_arm_cells, arm_off)
 
@@ -522,35 +555,35 @@ func _build_arms_and_bat(pal: Dictionary) -> void:
 	_bat_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_bat_arm_pivot.add_child(_bat_mesh_inst)
 
-	var band_mi := MeshInstance3D.new()
-	band_mi.name = "BatSweetSpotBand"
+	_bat_band_inst = MeshInstance3D.new()
+	_bat_band_inst.name = "BatSweetSpotBand"
 	var band_box := BoxMesh.new()
 	band_box.size = Vector3(SUB_VOXEL * 3.05, SUB_VOXEL * 3.15, SUB_VOXEL * 3.15)
-	band_mi.mesh = band_box
-	band_mi.material_override = _bat_band_mat
-	band_mi.position = Vector3(SUB_VOXEL * 17.0, 0.0, 0.0)
-	band_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	_bat_arm_pivot.add_child(band_mi)
+	_bat_band_inst.mesh = band_box
+	_bat_band_inst.material_override = _bat_band_mat
+	_bat_band_inst.position = Vector3(SUB_VOXEL * 17.0, 0.0, 0.0)
+	_bat_band_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_bat_arm_pivot.add_child(_bat_band_inst)
 
 	var inlay_box_y := BoxMesh.new()
 	inlay_box_y.size = Vector3(SUB_VOXEL * 8.4, SUB_VOXEL * 3.22, SUB_VOXEL * 0.62)
-	var inlay_y := MeshInstance3D.new()
-	inlay_y.name = "BatElemInlayY"
-	inlay_y.mesh = inlay_box_y
-	inlay_y.material_override = _bat_band_mat
-	inlay_y.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
-	inlay_y.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_bat_arm_pivot.add_child(inlay_y)
+	_bat_inlay_y_inst = MeshInstance3D.new()
+	_bat_inlay_y_inst.name = "BatElemInlayY"
+	_bat_inlay_y_inst.mesh = inlay_box_y
+	_bat_inlay_y_inst.material_override = _bat_band_mat
+	_bat_inlay_y_inst.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
+	_bat_inlay_y_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_bat_arm_pivot.add_child(_bat_inlay_y_inst)
 
 	var inlay_box_z := BoxMesh.new()
 	inlay_box_z.size = Vector3(SUB_VOXEL * 8.4, SUB_VOXEL * 0.62, SUB_VOXEL * 3.22)
-	var inlay_z := MeshInstance3D.new()
-	inlay_z.name = "BatElemInlayZ"
-	inlay_z.mesh = inlay_box_z
-	inlay_z.material_override = _bat_band_mat
-	inlay_z.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
-	inlay_z.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_bat_arm_pivot.add_child(inlay_z)
+	_bat_inlay_z_inst = MeshInstance3D.new()
+	_bat_inlay_z_inst.name = "BatElemInlayZ"
+	_bat_inlay_z_inst.mesh = inlay_box_z
+	_bat_inlay_z_inst.material_override = _bat_band_mat
+	_bat_inlay_z_inst.position = Vector3(SUB_VOXEL * 16.8, 0.0, 0.0)
+	_bat_inlay_z_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_bat_arm_pivot.add_child(_bat_inlay_z_inst)
 
 	_bat_tip_marker = Node3D.new()
 	_bat_tip_marker.name = "BatTipMarker"
@@ -588,6 +621,165 @@ func _build_arms_and_bat(pal: Dictionary) -> void:
 	_torso.add_child(_smear_vert)
 
 
+func _build_archetype_weapons_and_gear(pal: Dictionary) -> void:
+	# 1. Bulldozer: Heavy Demolition Sledgehammer + broad hazard-striped industrial pauldrons
+	_sledge_inst = _add_voxel_limb(_bat_arm_pivot, "VoxelSledgeMesh", _build_sledge_cells(pal), Vector3.ZERO)
+	_sledge_inst.visible = false
+	_bulldozer_pauldrons = _add_voxel_limb(_torso, "BulldozerPauldrons", _build_bulldozer_pauldron_cells(pal), Vector3(0.0, 0.01, 0.0))
+	_bulldozer_pauldrons.visible = false
+
+	# 2. Ace: High-Tech Power Racket + aerodynamic sleek visor & helmet speed-fins
+	_racket_root = Node3D.new()
+	_racket_root.name = "VoxelRacketRig"
+	_racket_root.visible = false
+	_bat_arm_pivot.add_child(_racket_root)
+	_add_voxel_limb(_racket_root, "RacketFrameMesh", _build_racket_cells(pal), Vector3.ZERO)
+	_racket_strings_mat = StandardMaterial3D.new()
+	_racket_strings_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_racket_strings_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_racket_strings_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_racket_strings_mat.albedo_color = Color(0.32, 0.96, 1.0, 0.72)
+	var str_plane := BoxMesh.new()
+	str_plane.size = Vector3(SUB_VOXEL * 8.2, SUB_VOXEL * 5.8, SUB_VOXEL * 0.25)
+	var str_mi := MeshInstance3D.new()
+	str_mi.name = "RacketEnergyStrings"
+	str_mi.mesh = str_plane
+	str_mi.material_override = _racket_strings_mat
+	str_mi.position = Vector3(SUB_VOXEL * 16.5, 0.0, 0.0)
+	str_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_racket_root.add_child(str_mi)
+
+	_ace_visor_root = Node3D.new()
+	_ace_visor_root.name = "AceSleekVisorRig"
+	_ace_visor_root.visible = false
+	_head.add_child(_ace_visor_root)
+	var wrap_box := BoxMesh.new()
+	wrap_box.size = Vector3(SUB_VOXEL * 5.6, SUB_VOXEL * 1.15, SUB_VOXEL * 1.45)
+	var wrap_mi := MeshInstance3D.new()
+	wrap_mi.mesh = wrap_box
+	wrap_mi.material_override = _visor_mat
+	wrap_mi.position = Vector3(0.0, SUB_VOXEL * 1.35, -SUB_VOXEL * 2.35)
+	wrap_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ace_visor_root.add_child(wrap_mi)
+	var fin_box := BoxMesh.new()
+	fin_box.size = Vector3(SUB_VOXEL * 0.55, SUB_VOXEL * 1.85, SUB_VOXEL * 3.4)
+	for sx: float in [-1.0, 1.0]:
+		var fin := MeshInstance3D.new()
+		fin.mesh = fin_box
+		fin.material_override = _bat_band_mat
+		fin.position = Vector3(sx * SUB_VOXEL * 2.45, SUB_VOXEL * 3.55, SUB_VOXEL * 1.4)
+		fin.rotation_degrees = Vector3(18.0, 0.0, -sx * 14.0)
+		fin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_ace_visor_root.add_child(fin)
+
+	# 3. Alchemist: Twin Glowing Reactor Gauntlets + dual-element vial pack addons
+	var g_cells: Array = _build_gauntlet_cells(pal)
+	var g_core_box := BoxMesh.new()
+	g_core_box.size = Vector3(SUB_VOXEL * 2.8, SUB_VOXEL * 1.8, SUB_VOXEL * 2.8)
+	_gauntlet_r_root = _make_gauntlet_node(_r_elbow, "RightReactorGauntlet", g_cells, g_core_box)
+	_gauntlet_l_root = _make_gauntlet_node(_l_elbow, "LeftReactorGauntlet", g_cells, g_core_box)
+
+	_alchemist_vials_root = Node3D.new()
+	_alchemist_vials_root.name = "AlchemistVials"
+	_alchemist_vials_root.visible = false
+	_pack_pivot.add_child(_alchemist_vials_root)
+	var vial_box := BoxMesh.new()
+	vial_box.size = Vector3(SUB_VOXEL * 1.35, SUB_VOXEL * 4.4, SUB_VOXEL * 1.35)
+	for sx: float in [-1.0, 1.0]:
+		var v_mi := MeshInstance3D.new()
+		v_mi.mesh = vial_box
+		v_mi.material_override = _glow_core_mat if sx < 0.0 else _bat_band_mat
+		v_mi.position = Vector3(sx * SUB_VOXEL * 3.1, 0.0, SUB_VOXEL * 0.95)
+		v_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_alchemist_vials_root.add_child(v_mi)
+
+
+func _make_gauntlet_node(parent_elbow: Node3D, node_name: String, cells: Array, core_box: BoxMesh) -> Node3D:
+	var root := Node3D.new()
+	root.name = node_name
+	root.position = Vector3(0.0, -SUB_VOXEL * 3.2, 0.0)
+	root.visible = false
+	parent_elbow.add_child(root)
+	_add_voxel_limb(root, "GauntletShell", cells, Vector3(-SUB_VOXEL * 0.5, 0.0, -SUB_VOXEL * 0.5))
+	var core := MeshInstance3D.new()
+	core.mesh = core_box
+	core.material_override = _bat_band_mat
+	core.position = Vector3(0.0, -SUB_VOXEL * 1.2, 0.0)
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(core)
+	return root
+
+
+func _build_sledge_cells(pal: Dictionary) -> Array:
+	var cells: Array = []
+	var steel: Color = pal["steel"]
+	var pipe: Color = pal["pipe"]
+	var hazard: Color = Color(0.98, 0.76, 0.12)
+	var dark: Color = pal["jacket_dark"]
+	for x: int in range(0, 21):
+		cells.append([x, 0, 0, dark if x < 6 else pipe, 3, 0])
+	for x: int in range(18, 24):
+		for y: int in range(-4, 5):
+			for z: int in range(-2, 3):
+				if abs(y) == 4 and (abs(z) == 2 or x in [18, 23]):
+					continue
+				var c: Color = hazard if (abs(y) == 3 and (x + z) % 2 == 0) else (steel if abs(y) >= 3 else dark)
+				cells.append([x, y, z, c, 3, 0])
+	return cells
+
+
+func _build_bulldozer_pauldron_cells(pal: Dictionary) -> Array:
+	var cells: Array = []
+	var hazard: Color = Color(0.98, 0.74, 0.10)
+	var steel: Color = pal["steel"]
+	var dark: Color = pal["jacket_dark"]
+	for sx: int in [-1, 1]:
+		for dx: int in range(3, 6):
+			for y: int in range(4, 8):
+				for z: int in range(-2, 3):
+					if dx == 5 and abs(z) == 2:
+						continue
+					var c: Color = hazard if (y == 6 or (y == 5 and (dx + z) % 2 == 0)) else (steel if y >= 5 else dark)
+					cells.append([sx * dx, y, z, c, 3, 0])
+	for x: int in range(-2, 3):
+		cells.append([x, 5, -2, steel, 3, 0])
+		cells.append([x, 4, -2, hazard if abs(x) == 1 else dark, 3, 0])
+	return cells
+
+
+func _build_racket_cells(pal: Dictionary) -> Array:
+	var cells: Array = []
+	var frame: Color = Color(0.94, 0.96, 1.0)
+	var trim: Color = Color(0.18, 0.88, 1.0)
+	var grip: Color = pal["glove"]
+	for x: int in range(0, 8):
+		cells.append([x, 0, 0, grip if x < 6 else frame, 15, 0])
+	for t: int in range(0, 4):
+		cells.append([8 + t, 1 + t, 0, trim if t == 2 else frame, 3, 0])
+		cells.append([8 + t, -(1 + t), 0, trim if t == 2 else frame, 3, 0])
+	for x: int in range(12, 22):
+		for y: int in [-4, 4]:
+			cells.append([x, y, 0, trim if (x == 16 or x == 17) else frame, 3, 0])
+	for y: int in range(-3, 4):
+		cells.append([22, y, 0, frame, 3, 0])
+		cells.append([11, y, 0, frame, 3, 0])
+	return cells
+
+
+func _build_gauntlet_cells(pal: Dictionary) -> Array:
+	var cells: Array = []
+	var brass: Color = pal["brass"]
+	var dark: Color = Color(0.14, 0.16, 0.22)
+	for x: int in range(-1, 3):
+		for y: int in range(-3, 2):
+			for z: int in range(-1, 3):
+				if (x in [-1, 2]) and (z in [-1, 2]) and y == 1:
+					continue
+				var c: Color = brass if (y == 1 or y == -3 or (x in [-1, 2] and z == 0)) else dark
+				cells.append([x, y, z, c, 3, 0])
+	return cells
+
+
 func reset_pose(world_pos: Vector3, yaw: float) -> void:
 	_ensure_built()
 	position = world_pos
@@ -623,7 +815,7 @@ func set_visual_tier(tier: int) -> void:
 		_bat_mesh_inst.mesh = _bat_tier_meshes[t]
 	if _armor_addon_inst != null and t < _armor_tier_meshes.size():
 		_armor_addon_inst.mesh = _armor_tier_meshes[t]
-		_armor_addon_inst.visible = (t >= 1)
+		_armor_addon_inst.visible = t >= 1 and _weapon_archetype != 1
 	if _helmet_crest_inst != null:
 		_helmet_crest_inst.visible = (t >= 2)
 		if t >= 2:
@@ -637,6 +829,69 @@ func set_visual_tier(tier: int) -> void:
 
 func get_visual_tier() -> int:
 	return _visual_tier
+
+
+func set_weapon_archetype(archetype: int, char_id: String = "slugger") -> void:
+	_ensure_built()
+	var arch: int = clampi(archetype, 0, 3)
+	var cid: String = char_id if not char_id.is_empty() else "slugger"
+	if arch == _weapon_archetype and cid == _character_id:
+		return
+	_weapon_archetype = arch
+	_character_id = cid
+	var is_bat: bool = (arch == 0)
+	var is_sledge: bool = (arch == 1)
+	var is_racket: bool = (arch == 2)
+	var is_gauntlets: bool = (arch == 3)
+	if _bat_mesh_inst != null:
+		_bat_mesh_inst.visible = is_bat
+	if _bat_band_inst != null:
+		_bat_band_inst.visible = is_bat
+	if _bat_inlay_y_inst != null:
+		_bat_inlay_y_inst.visible = is_bat
+	if _bat_inlay_z_inst != null:
+		_bat_inlay_z_inst.visible = is_bat
+	if _sledge_inst != null:
+		_sledge_inst.visible = is_sledge
+	if _bulldozer_pauldrons != null:
+		_bulldozer_pauldrons.visible = is_sledge
+	if _armor_addon_inst != null:
+		_armor_addon_inst.visible = _visual_tier >= 1 and not is_sledge
+	if _racket_root != null:
+		_racket_root.visible = is_racket
+	if _ace_visor_root != null:
+		_ace_visor_root.visible = is_racket
+	if _gauntlet_r_root != null:
+		_gauntlet_r_root.visible = is_gauntlets
+	if _gauntlet_l_root != null:
+		_gauntlet_l_root.visible = is_gauntlets
+	if _alchemist_vials_root != null:
+		_alchemist_vials_root.visible = is_gauntlets
+	# Distinct silhouette proportions per character
+	scale = Vector3(1.12, 1.04, 1.12) if is_sledge else (Vector3(0.96, 1.03, 0.96) if is_racket else Vector3.ONE)
+
+
+func get_weapon_archetype() -> int:
+	return _weapon_archetype
+
+
+func get_character_id() -> String:
+	return _character_id
+
+
+func sync_archetype_from_sim(sim: GameSim) -> void:
+	if sim == null:
+		return
+	var arch: int = 0
+	var cid: String = "slugger"
+	if sim.economy != null:
+		var spec: Dictionary = sim.economy.get_active_character_spec()
+		if not spec.is_empty():
+			arch = int(spec.get("archetype", 0))
+			cid = str(spec.get("id", "slugger"))
+	elif sim.weapon_solver != null and sim.weapon_solver.config != null:
+		arch = int(sim.weapon_solver.config.archetype)
+	set_weapon_archetype(arch, cid)
 
 
 func set_camera_distance_fade(alpha: float) -> void:
@@ -668,6 +923,7 @@ func sync_from_sim(sim: GameSim, dt: float, debris_vfx: DebrisVfx = null) -> voi
 	_ensure_built()
 	if sim == null or sim.player == null or sim.player.state == null:
 		return
+	sync_archetype_from_sim(sim)
 
 	var p: VoxelTypes.PlayerState = sim.player.state
 	_time += dt

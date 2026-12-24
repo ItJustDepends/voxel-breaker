@@ -106,6 +106,8 @@ func connect_all_signals(
 		museum_panel.unequip_slot_requested.connect(Callable(main_node, "_on_unequip_slot_requested"))
 		museum_panel.play_sample_vox_requested.connect(Callable(main_node, "_on_play_sample_vox_requested"))
 		museum_panel.play_custom_vox_path_requested.connect(Callable(main_node, "_on_play_custom_vox_path_requested"))
+		museum_panel.character_unlock_requested.connect(Callable(main_node, "_on_character_unlock_requested"))
+		museum_panel.character_select_requested.connect(Callable(main_node, "_on_character_select_requested"))
 		museum_panel.closed.connect(Callable(main_node, "_on_modal_panel_closed"))
 	if command_deck != null:
 		command_deck.panel_selected.connect(Callable(main_node, "_open_panel_by_id"))
@@ -526,6 +528,13 @@ static func dispatch_sim_events(
 				wants_save = true
 			"tier_evolved":
 				if steam != null: steam.trigger_rumble(0.45, 0.72, 0.16, 3)
+			"resonance_shatter":
+				if steam != null: steam.trigger_blast_rumble(0.75)
+			"parachute_crate_collected":
+				if steam != null: steam.trigger_rumble(0.32, 0.56, 0.12, 2)
+			"character_unlocked":
+				if steam != null: steam.trigger_rumble(0.48, 0.85, 0.20, 3)
+				wants_save = true
 			"stage_clear":
 				if can_persist:
 					if steam != null and int(ev.get("stage_index", sim.stage_index)) == 0: steam.unlock_achievement("ACH_STAGE_CLEAR_1")

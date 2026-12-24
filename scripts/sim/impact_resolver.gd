@@ -16,6 +16,10 @@ const HIT_MISS: int = 3
 const HIT_FORECOURT_HOP: int = 4
 const HIT_SPLIT_GATE: int = 5
 const HIT_LIGHTNING_FLYBY: int = BalanceConfigScript.HIT_LIGHTNING_FLYBY
+const HIT_RESONANCE_SHATTER: int = 7
+const HIT_SPEED_DEFLECT: int = 8
+const HIT_RESONANCE_CHIME: int = 9
+const RESONANCE_SHATTER_RADIUS: float = 4.5
 const SURFACE_EPSILON: float = 0.001
 const MAX_BALL_SPEED: float = 42.0
 const BUMPER_SPEED_MULT: float = 1.25
@@ -34,6 +38,46 @@ static func resolve_voxel_impact_outcome(
 	boss_ctrl: BossControllerScript,
 	prestige_combat: Vector4
 ) -> Dictionary:
+	var pre_mat: int = grid.get_mat(best_cell.x, best_cell.y, best_cell.z) if grid != null else 0
+	var pre_kind: int = VoxelPalettes.get_kind(pre_mat)
+	var impact_spd: float = maxf(ball.speed, ball.vel.length())
+	if pre_kind == VoxelTypes.BrickKind.SPEED_ARMOR and impact_spd < VoxelTypes.SPEED_ARMOR_MIN_SPEED:
+		events.append({
+			"type": "speed_armor_deflect",
+			"cell": best_cell,
+			"pos": ball.pos,
+			"normal": best_normal,
+			"mat_id": pre_mat,
+			"ball_id": ball.id,
+			"speed": impact_spd,
+			"min_speed": VoxelTypes.SPEED_ARMOR_MIN_SPEED,
+		})
+		ball.pos += best_normal * SURFACE_EPSILON
+		return {"action": 2, "reflected": ball.vel.bounce(best_normal), "ret_boost": 1.0}
+	if pre_kind == VoxelTypes.BrickKind.RESONANCE_CRYSTAL:
+		if impact_spd <= VoxelTypes.RESONANCE_CRYSTAL_MAX_SPEED:
+			_resolve_resonance_shatter(ball, grid, best_cell, ball.pos, best_normal, pre_mat, events)
+			if ball.pierce_charges > 0:
+				ball.pierce_charges -= 1
+				if ball.pierce_charges <= 0:
+					ball.meteor = false
+				ball.pos += ball.vel.normalized() * SURFACE_EPSILON
+				return {"action": 1}
+			ball.pos += best_normal * SURFACE_EPSILON
+			return {"action": 2, "reflected": ball.vel.bounce(best_normal), "ret_boost": 1.0}
+		events.append({
+			"type": "resonance_chime",
+			"cell": best_cell,
+			"pos": ball.pos,
+			"normal": best_normal,
+			"mat_id": pre_mat,
+			"ball_id": ball.id,
+			"speed": impact_spd,
+			"max_speed": VoxelTypes.RESONANCE_CRYSTAL_MAX_SPEED,
+		})
+		ball.pos += best_normal * SURFACE_EPSILON
+		return {"action": 2, "reflected": ball.vel.bounce(best_normal), "ret_boost": 1.0}
+
 	var dmg_res: Dictionary = apply_voxel_hit_events(
 		ball, grid, best_cell, ball.pos, events, overcharge_dmg_mult,
 		best_normal, ball.vel, crater_radius_mult, boss_ctrl, prestige_combat
@@ -180,6 +224,34 @@ static func unpack_rust_hits(
 						var rem_f: int = fcidx - cz_f * stride_z
 						fcell = Vector3i(rem_f % gw, rem_f / gw, cz_f)
 				apply_lightning_flyby_shock(ball, grid, fcell, hpos, events, overcharge_dmg_mult, boss_ctrl, prestige_combat.w)
+			HIT_RESONANCE_SHATTER:
+				var r_cell: Vector3i = _cell_from_idx(hit_cell_idx[hi], gw, stride_z, grid.materials.size())
+				if r_cell.x >= 0:
+					_resolve_resonance_shatter(ball, grid, r_cell, hpos, hnorm, extra, events)
+			HIT_SPEED_DEFLECT:
+				var sd_cell: Vector3i = _cell_from_idx(hit_cell_idx[hi], gw, stride_z, grid.materials.size())
+				events.append({
+					"type": "speed_armor_deflect",
+					"cell": sd_cell,
+					"pos": hpos,
+					"normal": hnorm,
+					"mat_id": extra,
+					"ball_id": ball.id,
+					"speed": ball.speed,
+					"min_speed": VoxelTypes.SPEED_ARMOR_MIN_SPEED,
+				})
+			HIT_RESONANCE_CHIME:
+				var rc_cell: Vector3i = _cell_from_idx(hit_cell_idx[hi], gw, stride_z, grid.materials.size())
+				events.append({
+					"type": "resonance_chime",
+					"cell": rc_cell,
+					"pos": hpos,
+					"normal": hnorm,
+					"mat_id": extra,
+					"ball_id": ball.id,
+					"speed": ball.speed,
+					"max_speed": VoxelTypes.RESONANCE_CRYSTAL_MAX_SPEED,
+				})
 			HIT_VOXEL:
 				var cidx: int = hit_cell_idx[hi]
 				if cidx >= 0 and cidx < grid.materials.size():
@@ -192,6 +264,87 @@ static func unpack_rust_hits(
 						ball, grid, Vector3i(cx, cy, cz), hpos, events,
 						overcharge_dmg_mult, hnorm, in_vel, crater_radius_mult, boss_ctrl, prestige_combat
 					)
+
+
+static func _cell_from_idx(cidx: int, gw: int, stride_z: int, max_len: int) -> Vector3i:
+	if cidx < 0 or cidx >= max_len:
+		return Vector3i(-1, -1, -1)
+	var cz: int = cidx / stride_z
+	var rem: int = cidx - cz * stride_z
+	return Vector3i(rem % gw, rem / gw, cz)
+
+
+static func _resolve_resonance_shatter(
+	ball: VoxelTypes.BallState,
+	grid: VoxelGrid,
+	cell: Vector3i,
+	hit_pos: Vector3,
+	hit_normal: Vector3,
+	mat_id: int,
+	events: Array[Dictionary]
+) -> void:
+	if grid == null or not grid.in_bounds(cell.x, cell.y, cell.z):
+		return
+	var eff_mat: int = mat_id if mat_id > 0 else grid.get_mat(cell.x, cell.y, cell.z)
+	if eff_mat == 0:
+		return
+	var score_val: int = VoxelPalettes.get_score(eff_mat)
+	var col: Color = VoxelPalettes.get_color(eff_mat)
+	var center_w: Vector3 = grid.cell_to_world_center(cell)
+	var raw_seed: int = int(((cell.x * 73856093) ^ (cell.y * 19349663) ^ (cell.z * 83492791) ^ (ball.id * 977)) & 0x7FFFFFFF)
+	var crater_seed: int = raw_seed if raw_seed > 0 else 1
+	# Resolve the direct hit separately so crater neighbors are counted only once.
+	if grid.get_mat(cell.x, cell.y, cell.z) == VoxelPalettes.MAT_RESONANCE_CRYSTAL:
+		grid.damage_cell(cell, 1, true)
+	var crater: Dictionary = grid.carve_crater(
+		center_w, RESONANCE_SHATTER_RADIUS, 48.0, ball.element,
+		crater_seed, hit_normal, ball.vel, maxf(0.0, ball.crater_bonus)
+	)
+	var extra_cnt: int = maxi(0, int(crater.get("destroyed_count", 0)))
+	var brk_ev: Dictionary = {
+		"type": "brick_break",
+		"cell": cell,
+		"pos": center_w,
+		"mat_id": eff_mat,
+		"color": col,
+		"kind": VoxelTypes.BrickKind.RESONANCE_CRYSTAL,
+		"score": score_val,
+		"audio_mat": VoxelTypes.AudioMaterial.GLASS,
+		"source": "ball",
+		"hit_source": ball.last_hit_source,
+		"direct": true,
+		"ball_id": ball.id,
+		"element": ball.element,
+		"overcharged": ball.overcharged,
+		"impact_tier": ball.impact_tier,
+		"evolution_id": ball.evolution_id,
+		"dmg_mult": ball.dmg_mult * maxf(1.0, ball.corridor_dmg_mult),
+		"worker_shot": ball.worker_shot,
+		"extra_broken": extra_cnt,
+		"crater_cells": [],
+	}
+	if crater.has("rubble_positions"):
+		brk_ev["rubble_positions"] = crater["rubble_positions"]
+		brk_ev["rubble_colors"] = crater.get("rubble_colors", PackedColorArray())
+	events.append(brk_ev)
+	events.append({
+		"type": "resonance_shatter",
+		"cell": cell,
+		"pos": center_w,
+		"normal": hit_normal,
+		"mat_id": eff_mat,
+		"ball_id": ball.id,
+		"radius": RESONANCE_SHATTER_RADIUS,
+		"destroyed_count": 1 + extra_cnt,
+	})
+	append_crater_and_unlock_events({"crater": crater}, ball, center_w, events)
+
+
+static func forward_tactical_events(phys_events: Array[Dictionary], out_events: Array[Dictionary]) -> void:
+	for ev: Dictionary in phys_events:
+		var t: String = str(ev.get("type", ""))
+		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter":
+			out_events.append(ev)
 
 
 static func get_evolution_impact_mods(ball: VoxelTypes.BallState, grid: VoxelGrid, cell: Vector3i) -> Vector3:
@@ -226,6 +379,7 @@ static func is_armored_target(grid: VoxelGrid, cell: Vector3i, boss_ctrl: BossCo
 		or kind == VoxelTypes.BrickKind.TURRET
 		or kind == VoxelTypes.BrickKind.MAGMA_SLAG
 		or kind == VoxelTypes.BrickKind.REGEN
+		or kind == VoxelTypes.BrickKind.SPEED_ARMOR
 	):
 		return true
 	var mat: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mat_id)
@@ -317,15 +471,17 @@ static func apply_voxel_hit_events(
 	var boss_dmg_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
 	var p_mods: Vector2 = compute_prestige_hit_mods(ball, grid, best_cell, hit_pos, boss_ctrl, prestige_combat)
 	var is_crit: bool = p_mods.y > 0.5
-	var eff_mult: float = ball.dmg_mult * evo_mods.x * boss_dmg_mult * p_mods.x
+	var armor_pen: float = maxf(1.0, ball.armor_pen_mult) if (ball.armor_pen_mult > 1.0 and is_armored_target(grid, best_cell, boss_ctrl)) else 1.0
+	var corridor_m: float = maxf(1.0, ball.corridor_dmg_mult)
+	var eff_mult: float = ball.dmg_mult * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
 	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
 	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
 	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
-	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * evo_mods.x * boss_dmg_mult * p_mods.x
+	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x
 	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
-	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0)
+	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0) + maxf(0.0, ball.crater_bonus)
 	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
 	var pen_vel: Vector3 = impact_inward_vel(impact_vel, ball.vel, hit_normal)
 	var dmg_res: Dictionary = grid.apply_ball_impact(
@@ -648,7 +804,13 @@ static func scan_lightning_flyby_gd(
 				if mid == 0:
 					continue
 				var k: int = kinds[mid]
-				if k == VoxelTypes.BrickKind.INDESTRUCTIBLE or k == VoxelTypes.BrickKind.VAULT_GATE or k == VoxelTypes.BrickKind.BUMPER:
+				if (
+					k == VoxelTypes.BrickKind.INDESTRUCTIBLE
+					or k == VoxelTypes.BrickKind.VAULT_GATE
+					or k == VoxelTypes.BrickKind.BUMPER
+					or k == VoxelTypes.BrickKind.SPEED_ARMOR
+					or k == VoxelTypes.BrickKind.RESONANCE_CRYSTAL
+				):
 					continue
 				var wx: float = orig.x + (float(cx) + 0.5) * vs
 				var dx: float = wx - ball.pos.x

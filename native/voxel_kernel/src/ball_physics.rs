@@ -17,10 +17,17 @@ pub const HIT_MISS: i32 = 3;
 pub const HIT_FORECOURT_HOP: i32 = 4;
 pub const HIT_SPLIT_GATE: i32 = 5;
 pub const HIT_LIGHTNING_FLYBY: i32 = 6;
+pub const HIT_RESONANCE_SHATTER: i32 = 7;
+pub const HIT_SPEED_DEFLECT: i32 = 8;
+pub const HIT_RESONANCE_CHIME: i32 = 9;
 
 pub const FLYBY_COOLDOWN_SLOTS: usize = 64;
 const LIGHTNING_FLYBY_RADIUS: f32 = 1.85;
 const LIGHTNING_FLYBY_COOLDOWN: f32 = 0.09;
+const MAGNUS_ACCEL_COEFF: f32 = 0.032;
+const MAX_BALL_SPIN_Y: f32 = 25.0;
+const SPEED_ARMOR_MIN_SPEED: f32 = 34.0;
+const RESONANCE_CRYSTAL_MAX_SPEED: f32 = 22.0;
 
 const MAX_SUB_BOUNCES: usize = 4;
 const SIN_MIN_VZ_ANGLE: f32 = 0.258_819_04; // sin(15 deg)
@@ -52,6 +59,8 @@ const KIND_INDESTRUCTIBLE: u8 = 5;
 const KIND_VAULT_GATE: u8 = 9;
 const KIND_BUMPER: u8 = 13;
 const KIND_MAGMA_SLAG: u8 = 15;
+const KIND_SPEED_ARMOR: u8 = 16;
+const KIND_RESONANCE_CRYSTAL: u8 = 17;
 const FLAG_SHIELDED: u8 = 8;
 
 /// World and tempo parameters unpacked once per physics tick.
@@ -117,6 +126,7 @@ struct BallKinematics {
     speed: f32,
     radius: f32,
     ret_grav: f32,
+    spin_y: f32,
     bits: i32,
     element: i32,
     pierce: i32,
@@ -1099,6 +1109,177 @@ fn apply_forecourt_hop(
     true
 }
 
+/// Resolves a court wall bounce (including 1-hop forecourt bounce and return calibration).
+fn resolve_wall_bounce(
+    ball_idx: usize,
+    ball: &mut BallKinematics,
+    best_normal: Vector3,
+    prev_vz: f32,
+    cfg: &BatchWorldConfig,
+    hits: &mut BallBatchHits,
+) -> bool {
+    let is_forecourt_ground =
+        best_normal.y > 0.5 && ball.pos.z >= cfg.forecourt_z && prev_vz > 0.0;
+    if is_forecourt_ground {
+        return apply_forecourt_hop(ball_idx, ball, best_normal, cfg, hits);
+    }
+
+    ball.pos += best_normal * SURFACE_EPSILON;
+    let reflected = reflect_vec(ball.vel, best_normal);
+    if reflected.z > 0.0 {
+        ball.bits &= !SPLIT_GEN_MASK;
+        ball.spin_y = 0.0;
+        ball.vel = reflected;
+        if prev_vz <= 0.0 || ball.pos.z < cfg.forecourt_z {
+            calibrate_return_velocity(
+                ball.pos,
+                &mut ball.vel,
+                &mut ball.speed,
+                &mut ball.ret_grav,
+                ball.radius,
+                cfg,
+                1.0,
+            );
+        } else {
+            ball.vel.z = ball.vel.z.max(MIN_RETURN_VZ);
+            ball.speed = ball.vel.length();
+        }
+    } else {
+        ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
+    }
+    emit_hit(hits, ball_idx, HIT_WALL, -1, ball.pos, best_normal, 0);
+    true
+}
+
+/// Resolves a voxel impact (Speed-Armor, Resonance Crystal, Bumper, Pierce, Magma Slag, return).
+fn resolve_voxel_bounce(
+    ball_idx: usize,
+    ball: &mut BallKinematics,
+    cand: &VoxelSweepCandidate,
+    cfg: &BatchWorldConfig,
+    grid: &GridSweepContext<'_>,
+    hits: &mut BallBatchHits,
+) -> bool {
+    let best_normal = Vector3::new(cand.best_nx, cand.best_ny, cand.best_nz);
+    let prev_vz = ball.vel.z;
+    let cell_idx = (cand.best_cx as usize)
+        + grid.gw_u * (cand.best_cy as usize)
+        + grid.stride_z * (cand.best_cz as usize);
+    let mat_id = grid.materials.get(cell_idx).copied().unwrap_or(0);
+    let kind = grid.mat_kind.get(mat_id as usize).copied().unwrap_or(1);
+    let g_fl = grid.flags_grid.get(cell_idx).copied().unwrap_or(0);
+    let shielded = (g_fl & FLAG_SHIELDED) != 0 && ball.element != ELEM_LIGHTNING;
+    let indestructible =
+        kind == KIND_INDESTRUCTIBLE || kind == KIND_VAULT_GATE || kind == KIND_BUMPER;
+    let is_forecourt_voxel_floor =
+        cand.best_ny > 0.5 && ball.pos.z >= cfg.forecourt_z && prev_vz > 0.0;
+
+    if ball.pos.z < cfg.forecourt_z {
+        ball.forecourt_bounces = 0;
+    }
+
+    let impact_speed = ball.speed.max(ball.vel.length());
+    let speed_armor_deflect = kind == KIND_SPEED_ARMOR && impact_speed < SPEED_ARMOR_MIN_SPEED;
+    let resonance_shatter =
+        kind == KIND_RESONANCE_CRYSTAL && impact_speed <= RESONANCE_CRYSTAL_MAX_SPEED;
+    let resonance_chime =
+        kind == KIND_RESONANCE_CRYSTAL && impact_speed > RESONANCE_CRYSTAL_MAX_SPEED;
+
+    let voxel_hit_type = if speed_armor_deflect {
+        HIT_SPEED_DEFLECT
+    } else if resonance_shatter {
+        HIT_RESONANCE_SHATTER
+    } else if resonance_chime {
+        HIT_RESONANCE_CHIME
+    } else {
+        HIT_VOXEL
+    };
+    emit_hit(
+        hits,
+        ball_idx,
+        voxel_hit_type,
+        cell_idx as i32,
+        ball.pos,
+        best_normal,
+        mat_id as i32,
+    );
+
+    if kind == KIND_BUMPER {
+        ball.pos += best_normal * SURFACE_EPSILON;
+        ball.speed = (ball.speed * BUMPER_SPEED_MULT).min(MAX_BALL_SPEED);
+        let reflected = reflect_vec(ball.vel, best_normal);
+        if reflected.z > 0.0 {
+            ball.bits &= !SPLIT_GEN_MASK;
+            ball.spin_y = 0.0;
+            ball.vel = reflected;
+            calibrate_return_velocity(
+                ball.pos,
+                &mut ball.vel,
+                &mut ball.speed,
+                &mut ball.ret_grav,
+                ball.radius,
+                cfg,
+                BUMPER_RETURN_BOOST_MULT,
+            );
+        } else {
+            ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
+        }
+        return true;
+    }
+
+    if ball.pierce > 0 && !shielded && !indestructible && !speed_armor_deflect && !resonance_chime {
+        ball.pierce -= 1;
+        if ball.pierce <= 0 {
+            ball.bits &= !BIT_METEOR;
+        }
+        ball.last_pierced_cell = cell_idx as i32;
+        let dir = if ball.vel.length_squared() > 1e-6 {
+            ball.vel.normalized()
+        } else {
+            Vector3::FORWARD
+        };
+        ball.pos += dir * (grid.vs * 0.25);
+        return true;
+    }
+
+    if is_forecourt_voxel_floor {
+        return apply_forecourt_hop(ball_idx, ball, best_normal, cfg, hits);
+    }
+
+    ball.pos += best_normal * SURFACE_EPSILON;
+    let mut reflected = reflect_vec(ball.vel, best_normal);
+    if kind == KIND_MAGMA_SLAG && ball.element != ELEM_FROST {
+        let h = ((cand.best_cx.wrapping_mul(73_856_093))
+            ^ (cand.best_cy.wrapping_mul(19_349_663))
+            ^ (cand.best_cz.wrapping_mul(83_492_791)))
+            & 255;
+        let side = (h as f32 / 255.0 - 0.5) * 0.55;
+        reflected.x += side * ball.speed;
+    }
+    if reflected.z > 0.0 {
+        ball.bits &= !SPLIT_GEN_MASK;
+        ball.spin_y = 0.0;
+        ball.vel = reflected;
+        if prev_vz <= 0.0 || ball.pos.z < cfg.forecourt_z {
+            calibrate_return_velocity(
+                ball.pos,
+                &mut ball.vel,
+                &mut ball.speed,
+                &mut ball.ret_grav,
+                ball.radius,
+                cfg,
+                1.0,
+            );
+        } else {
+            ball.vel.z = ball.vel.z.max(MIN_RETURN_VZ);
+            ball.speed = ball.vel.length();
+        }
+    } else {
+        ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
+    }
+    true
+}
+
 /// Resolves a wall, miss-plane, or voxel impact, emitting flat hit events and updating ball state.
 /// Returns `true` to continue sub-bouncing, `false` if the ball was deactivated.
 fn resolve_voxel_or_wall_bounce(
@@ -1120,136 +1301,10 @@ fn resolve_voxel_or_wall_bounce(
     ball.any_bounce = true;
 
     if cand.best_type == HIT_WALL {
-        let is_forecourt_ground =
-            cand.best_ny > 0.5 && ball.pos.z >= cfg.forecourt_z && prev_vz > 0.0;
-        if is_forecourt_ground {
-            return apply_forecourt_hop(ball_idx, ball, best_normal, cfg, hits);
-        }
-
-        ball.pos += best_normal * SURFACE_EPSILON;
-        let reflected = reflect_vec(ball.vel, best_normal);
-        if reflected.z > 0.0 {
-            ball.bits &= !SPLIT_GEN_MASK;
-            ball.vel = reflected;
-            if prev_vz <= 0.0 || ball.pos.z < cfg.forecourt_z {
-                calibrate_return_velocity(
-                    ball.pos,
-                    &mut ball.vel,
-                    &mut ball.speed,
-                    &mut ball.ret_grav,
-                    ball.radius,
-                    cfg,
-                    1.0,
-                );
-            } else {
-                ball.vel.z = ball.vel.z.max(MIN_RETURN_VZ);
-                ball.speed = ball.vel.length();
-            }
-        } else {
-            ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
-        }
-        emit_hit(hits, ball_idx, HIT_WALL, -1, ball.pos, best_normal, 0);
-        return true;
+        return resolve_wall_bounce(ball_idx, ball, best_normal, prev_vz, cfg, hits);
     }
-
     if cand.best_type == HIT_VOXEL {
-        let cell_idx = (cand.best_cx as usize)
-            + grid.gw_u * (cand.best_cy as usize)
-            + grid.stride_z * (cand.best_cz as usize);
-        let mat_id = grid.materials.get(cell_idx).copied().unwrap_or(0);
-        let kind = grid.mat_kind.get(mat_id as usize).copied().unwrap_or(1);
-        let g_fl = grid.flags_grid.get(cell_idx).copied().unwrap_or(0);
-        let shielded = (g_fl & FLAG_SHIELDED) != 0 && ball.element != ELEM_LIGHTNING;
-        let indestructible =
-            kind == KIND_INDESTRUCTIBLE || kind == KIND_VAULT_GATE || kind == KIND_BUMPER;
-        let is_forecourt_voxel_floor =
-            cand.best_ny > 0.5 && ball.pos.z >= cfg.forecourt_z && prev_vz > 0.0;
-
-        if ball.pos.z < cfg.forecourt_z {
-            ball.forecourt_bounces = 0;
-        }
-
-        emit_hit(
-            hits,
-            ball_idx,
-            HIT_VOXEL,
-            cell_idx as i32,
-            ball.pos,
-            best_normal,
-            mat_id as i32,
-        );
-
-        if kind == KIND_BUMPER {
-            ball.pos += best_normal * SURFACE_EPSILON;
-            ball.speed = (ball.speed * BUMPER_SPEED_MULT).min(MAX_BALL_SPEED);
-            let reflected = reflect_vec(ball.vel, best_normal);
-            if reflected.z > 0.0 {
-                ball.bits &= !SPLIT_GEN_MASK;
-                ball.vel = reflected;
-                calibrate_return_velocity(
-                    ball.pos,
-                    &mut ball.vel,
-                    &mut ball.speed,
-                    &mut ball.ret_grav,
-                    ball.radius,
-                    cfg,
-                    BUMPER_RETURN_BOOST_MULT,
-                );
-            } else {
-                ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
-            }
-            return true;
-        }
-
-        if ball.pierce > 0 && !shielded && !indestructible {
-            ball.pierce -= 1;
-            if ball.pierce <= 0 {
-                ball.bits &= !BIT_METEOR;
-            }
-            ball.last_pierced_cell = cell_idx as i32;
-            let dir = if ball.vel.length_squared() > 1e-6 {
-                ball.vel.normalized()
-            } else {
-                Vector3::FORWARD
-            };
-            ball.pos += dir * (grid.vs * 0.25);
-            return true;
-        }
-
-        if is_forecourt_voxel_floor {
-            return apply_forecourt_hop(ball_idx, ball, best_normal, cfg, hits);
-        }
-
-        ball.pos += best_normal * SURFACE_EPSILON;
-        let mut reflected = reflect_vec(ball.vel, best_normal);
-        if kind == KIND_MAGMA_SLAG && ball.element != ELEM_FROST {
-            let h = ((cand.best_cx.wrapping_mul(73_856_093))
-                ^ (cand.best_cy.wrapping_mul(19_349_663))
-                ^ (cand.best_cz.wrapping_mul(83_492_791)))
-                & 255;
-            let side = (h as f32 / 255.0 - 0.5) * 0.55;
-            reflected.x += side * ball.speed;
-        }
-        if reflected.z > 0.0 {
-            ball.bits &= !SPLIT_GEN_MASK;
-            ball.vel = reflected;
-            if prev_vz <= 0.0 || ball.pos.z < cfg.forecourt_z {
-                calibrate_return_velocity(
-                    ball.pos,
-                    &mut ball.vel,
-                    &mut ball.speed,
-                    &mut ball.ret_grav,
-                    ball.radius,
-                    cfg,
-                    1.0,
-                );
-            } else {
-                ball.vel.z = ball.vel.z.max(MIN_RETURN_VZ);
-                ball.speed = ball.vel.length();
-            }
-        } else {
-            ball.vel = enforce_speed_and_min_vz(reflected, ball.speed);
-        }
+        return resolve_voxel_bounce(ball_idx, ball, cand, cfg, grid, hits);
     }
 
     true
@@ -1281,6 +1336,12 @@ fn integrate_ball_step(
 
         if is_returning {
             ball.vel.y -= ball.ret_grav * dt_eff;
+        }
+        if ball.spin_y.abs() > 1e-5 {
+            ball.vel.x += ball.spin_y * ball.speed * MAGNUS_ACCEL_COEFF * dt_eff;
+            if !is_returning {
+                ball.vel = enforce_speed_and_min_vz(ball.vel, ball.speed);
+            }
         }
 
         let disp = ball.vel * dt_eff;
@@ -1407,7 +1468,12 @@ fn scan_lightning_flyby(
                     continue;
                 }
                 let kind = grid.mat_kind.get(mat_id as usize).copied().unwrap_or(1);
-                if kind == KIND_INDESTRUCTIBLE || kind == KIND_VAULT_GATE || kind == KIND_BUMPER {
+                if kind == KIND_INDESTRUCTIBLE
+                    || kind == KIND_VAULT_GATE
+                    || kind == KIND_BUMPER
+                    || kind == KIND_SPEED_ARMOR
+                    || kind == KIND_RESONANCE_CRYSTAL
+                {
                     continue;
                 }
                 let wx = grid.orig.x + cx as f32 * grid.vs + grid.half_vs;
@@ -1460,6 +1526,7 @@ pub fn step_balls_batch_in_place(
     flags_grid: &[u8],
     split_gates: &[f32],
     flyby_cooldowns: &mut [f32; FLYBY_COOLDOWN_SLOTS],
+    ball_spins: &[f32],
 ) -> BallBatchHits {
     let mut hits = BallBatchHits::default();
     if dt <= 0.0 || cfg.grid_w <= 0 || cfg.grid_h <= 0 || cfg.grid_d <= 0 || cfg.voxel_size <= 0.01 {
@@ -1526,6 +1593,12 @@ pub fn step_balls_batch_in_place(
         }
 
         let raw_speed = params[p_base];
+        let raw_spin = ball_spins.get(b).copied().unwrap_or(0.0);
+        let spin_y = if raw_spin.is_finite() {
+            raw_spin.clamp(-MAX_BALL_SPIN_Y, MAX_BALL_SPIN_Y)
+        } else {
+            0.0
+        };
         let mut ball = BallKinematics {
             pos: pos[b],
             vel: b_vel,
@@ -1536,6 +1609,7 @@ pub fn step_balls_batch_in_place(
             },
             radius: params[p_base + 1].max(0.1),
             ret_grav: params[p_base + 2].max(1.0),
+            spin_y,
             bits,
             element: flags_i32[f_base + 2],
             pierce: flags_i32[f_base + 4],
@@ -1669,7 +1743,7 @@ mod tests {
                     &mat_kind,
                     &flags_grid,
                     &[],
-                    &mut flyby_cds,
+                    &mut flyby_cds, &[],
                 );
                 if hits.hit_type.contains(&HIT_VOXEL) {
                     saw_voxel_hit = true;
@@ -1725,7 +1799,7 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
-            &mut flyby_cds,
+            &mut flyby_cds, &[],
         );
 
         assert!(
@@ -1780,7 +1854,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_VOXEL {
@@ -1848,7 +1922,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &split_gates,
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_SPLIT_GATE {
@@ -1899,7 +1973,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             if hits.hit_type.contains(&HIT_FORECOURT_HOP) {
                 assert!(
@@ -1942,7 +2016,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             for (i, &ht) in hits.hit_type.iter().enumerate() {
                 if ht == HIT_MISS && hits.hit_extra_i32[i] == 1 {
@@ -2003,7 +2077,7 @@ mod tests {
                         &mat_kind,
                         &flags_grid,
                         &[],
-                        &mut flyby_cds,
+                        &mut flyby_cds, &[],
                     );
                     max_y = max_y.max(pos[0].y);
                     if vel[0].z > 0.0 && prev_pos[0].z < z_strike && pos[0].z >= z_strike {
@@ -2086,7 +2160,7 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
-            &mut flyby_cds,
+            &mut flyby_cds, &[],
         );
 
         assert!(hits.hit_type.contains(&HIT_WALL));
@@ -2149,7 +2223,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &split_gates,
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             assert!(
                 !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
@@ -2198,7 +2272,7 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
-            &mut flyby_cds,
+            &mut flyby_cds, &[],
         );
         let dz = pos[0].z - z_before;
         assert!(
@@ -2263,7 +2337,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             assert!(
                 !hits.hit_type.contains(&HIT_VOXEL),
@@ -2358,7 +2432,7 @@ mod tests {
                 &mat_kind,
                 &flags_grid,
                 &[],
-                &mut flyby_cds,
+                &mut flyby_cds, &[],
             );
             assert!(
                 !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
@@ -2386,11 +2460,344 @@ mod tests {
             &mat_kind,
             &flags_grid,
             &[],
-            &mut flyby_cds,
+            &mut flyby_cds, &[],
         );
         assert!(
             !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
             "Lightning ball outside 1.85u proximity shell must not emit HIT_LIGHTNING_FLYBY"
+        );
+    }
+
+    #[test]
+    fn magnus_spin_curves_ball_laterally_while_preserving_speed_and_return_apex() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        let mat_kind = [0u8, 1u8];
+
+        let target_speed = 30.0f32;
+        let spin_y = 6.0f32;
+        let spins = [spin_y];
+
+        // 1. Outbound curveball: vel.x curves +X while scalar speed stays strictly == 30.0.
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(0.0, 6.0, -10.0),
+            Vector3::new(0.0, 0.0, -target_speed),
+            0,
+            cfg.return_gravity,
+        );
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        for _ in 0..60 {
+            let _ = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut pos,
+                &mut prev_pos,
+                &mut vel,
+                &mut params,
+                &mut flags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut flyby_cds,
+                &spins,
+            );
+            assert!(
+                (vel[0].length() - target_speed).abs() < 1e-2,
+                "outbound Magnus curve must preserve scalar speed {target_speed}, got {}",
+                vel[0].length()
+            );
+        }
+        assert!(
+            vel[0].x > 2.0 && pos[0].x > 0.5,
+            "positive spin_y must curve ball +X (vx={}, x={})",
+            vel[0].x,
+            pos[0].x
+        );
+
+        // 2. High back-wall return with spin_y active must still respect return-apex safety [1.55, 2.95].
+        let z_strike = (cfg.player_pos.z - 0.85)
+            .clamp(cfg.player_min_z + 1.0, cfg.player_max_z - 1.0);
+        let start_z = cfg.court_min.z + BALL_RADIUS + 0.5;
+        let (mut rpos, mut rprev, mut rvel, mut rparams, mut rflags) = make_single_ball(
+            Vector3::new(0.0, 16.0, start_z),
+            Vector3::new(0.0, 0.0, -30.0),
+            0,
+            cfg.return_gravity,
+        );
+        let mut rfly = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut arrival_y = None;
+        for _ in 0..900 {
+            let _ = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut rpos,
+                &mut rprev,
+                &mut rvel,
+                &mut rparams,
+                &mut rflags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut rfly,
+                &spins,
+            );
+            if rvel[0].z > 0.0 && rprev[0].z < z_strike && rpos[0].z >= z_strike {
+                let frac =
+                    ((z_strike - rprev[0].z) / (rpos[0].z - rprev[0].z)).clamp(0.0, 1.0);
+                arrival_y = Some(rprev[0].y + (rpos[0].y - rprev[0].y) * frac);
+                break;
+            }
+        }
+        let ay = arrival_y.expect("spun return ball must reach strike plane");
+        assert!(
+            (RETURN_TARGET_Y_MIN - 0.15..=RETURN_TARGET_Y_MAX + 0.15).contains(&ay),
+            "spun return violated return-apex corridor [1.55, 2.95]: got y={ay:.3}"
+        );
+    }
+
+    #[test]
+    fn speed_armor_deflects_slow_ball_and_breaks_on_high_speed_impact() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        // mat 1 = KIND_SPEED_ARMOR (16)
+        let mat_kind = [0u8, KIND_SPEED_ARMOR];
+
+        let wall_cz = 70;
+        let center_cx = cfg.grid_w / 2;
+        for cy in 8..16 {
+            for cx in (center_cx - 4)..(center_cx + 4) {
+                mats[grid_idx(&cfg, cx, cy, wall_cz)] = 1;
+            }
+        }
+        let wall_front_z = cfg.origin.z + (wall_cz + 1) as f32 * cfg.voxel_size;
+
+        // 1. Slow ball (< 34.0 u/s) must bounce + emit HIT_SPEED_DEFLECT (8), NEVER HIT_VOXEL (2),
+        //    and must not pierce even with pierce charges!
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(0.0, 5.5, wall_front_z + 0.8),
+            Vector3::new(0.0, 0.0, -26.0),
+            0,
+            cfg.return_gravity,
+        );
+        flags[4] = 2; // pierce charges must be ignored on slow speed-armor deflect
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut saw_deflect = false;
+        let mut saw_voxel = false;
+        for _ in 0..10 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut pos,
+                &mut prev_pos,
+                &mut vel,
+                &mut params,
+                &mut flags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut flyby_cds,
+                &[],
+            );
+            if hits.hit_type.contains(&HIT_SPEED_DEFLECT) {
+                saw_deflect = true;
+            }
+            if hits.hit_type.contains(&HIT_VOXEL) {
+                saw_voxel = true;
+            }
+        }
+        assert!(saw_deflect, "slow ball (<34 u/s) must emit HIT_SPEED_DEFLECT (8)");
+        assert!(!saw_voxel, "slow ball must not emit damaging HIT_VOXEL on Speed-Armor");
+        assert!(vel[0].z > 0.0, "slow ball must bounce back +Z off Speed-Armor");
+        assert_eq!(flags[4], 2, "slow deflect must not consume pierce charges");
+
+        // 2. Fast ball (>= 34.0 u/s) must emit HIT_VOXEL (2) and NOT HIT_SPEED_DEFLECT (8).
+        let (mut fpos, mut fprev, mut fvel, mut fparams, mut fflags) = make_single_ball(
+            Vector3::new(0.0, 5.5, wall_front_z + 0.8),
+            Vector3::new(0.0, 0.0, -38.0),
+            0,
+            cfg.return_gravity,
+        );
+        let mut ffly = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut fast_saw_voxel = false;
+        let mut fast_saw_deflect = false;
+        for _ in 0..10 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut fpos,
+                &mut fprev,
+                &mut fvel,
+                &mut fparams,
+                &mut fflags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut ffly,
+                &[],
+            );
+            if hits.hit_type.contains(&HIT_VOXEL) {
+                fast_saw_voxel = true;
+            }
+            if hits.hit_type.contains(&HIT_SPEED_DEFLECT) {
+                fast_saw_deflect = true;
+            }
+        }
+        assert!(fast_saw_voxel, "fast ball (>=34 u/s) must break Speed-Armor with HIT_VOXEL (2)");
+        assert!(!fast_saw_deflect, "fast ball must not emit HIT_SPEED_DEFLECT");
+    }
+
+    #[test]
+    fn resonance_crystal_shatters_on_slow_hit_and_chimes_on_fast_hit() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        // mat 1 = KIND_RESONANCE_CRYSTAL (17)
+        let mat_kind = [0u8, KIND_RESONANCE_CRYSTAL];
+
+        let wall_cz = 70;
+        let center_cx = cfg.grid_w / 2;
+        for cy in 8..16 {
+            for cx in (center_cx - 4)..(center_cx + 4) {
+                mats[grid_idx(&cfg, cx, cy, wall_cz)] = 1;
+            }
+        }
+        let wall_front_z = cfg.origin.z + (wall_cz + 1) as f32 * cfg.voxel_size;
+
+        // 1. Slow/bunted hit (<= 22.0 u/s) -> emits HIT_RESONANCE_SHATTER (7), not CHIME/VOXEL.
+        let (mut spos, mut sprev, mut svel, mut sparams, mut sflags) = make_single_ball(
+            Vector3::new(0.0, 5.5, wall_front_z + 0.8),
+            Vector3::new(0.0, 0.0, -18.0),
+            0,
+            cfg.return_gravity,
+        );
+        let mut sfly = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut saw_shatter = false;
+        let mut saw_chime = false;
+        let mut saw_voxel = false;
+        for _ in 0..12 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut spos,
+                &mut sprev,
+                &mut svel,
+                &mut sparams,
+                &mut sflags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut sfly,
+                &[],
+            );
+            if hits.hit_type.contains(&HIT_RESONANCE_SHATTER) {
+                saw_shatter = true;
+            }
+            if hits.hit_type.contains(&HIT_RESONANCE_CHIME) {
+                saw_chime = true;
+            }
+            if hits.hit_type.contains(&HIT_VOXEL) {
+                saw_voxel = true;
+            }
+        }
+        assert!(saw_shatter, "slow hit (<=22 u/s) must emit HIT_RESONANCE_SHATTER (7)");
+        assert!(!saw_chime && !saw_voxel, "slow hit must emit exclusively HIT_RESONANCE_SHATTER");
+
+        // 2. Fast hit (> 22.0 u/s) -> bounces + emits HIT_RESONANCE_CHIME (9), never SHATTER/VOXEL.
+        let (mut fpos, mut fprev, mut fvel, mut fparams, mut fflags) = make_single_ball(
+            Vector3::new(0.0, 5.5, wall_front_z + 0.8),
+            Vector3::new(0.0, 0.0, -32.0),
+            0,
+            cfg.return_gravity,
+        );
+        fflags[4] = 2; // pierce must not bypass fast resonance chime bounce
+        let mut ffly = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let mut fast_saw_chime = false;
+        let mut fast_saw_shatter = false;
+        let mut fast_saw_voxel = false;
+        for _ in 0..10 {
+            let hits = step_balls_batch_in_place(
+                &cfg,
+                DT_120HZ,
+                &mut fpos,
+                &mut fprev,
+                &mut fvel,
+                &mut fparams,
+                &mut fflags,
+                &mats,
+                &mat_kind,
+                &flags_grid,
+                &[],
+                &mut ffly,
+                &[],
+            );
+            if hits.hit_type.contains(&HIT_RESONANCE_CHIME) {
+                fast_saw_chime = true;
+            }
+            if hits.hit_type.contains(&HIT_RESONANCE_SHATTER) {
+                fast_saw_shatter = true;
+            }
+            if hits.hit_type.contains(&HIT_VOXEL) {
+                fast_saw_voxel = true;
+            }
+        }
+        assert!(fast_saw_chime, "fast hit (>22 u/s) must emit HIT_RESONANCE_CHIME (9)");
+        assert!(
+            !fast_saw_shatter && !fast_saw_voxel,
+            "fast hit must not shatter or damage Resonance Crystal"
+        );
+        assert!(fvel[0].z > 0.0, "fast hit must bounce back +Z off Resonance Crystal");
+        assert_eq!(fflags[4], 2, "fast chime must not consume pierce charges");
+    }
+
+    #[test]
+    fn lightning_flyby_skips_speed_armor_and_resonance_crystal_bricks() {
+        let cfg = make_tier_config(2);
+        let total = (cfg.grid_w * cfg.grid_h * cfg.grid_d) as usize;
+        let mut mats = vec![0u8; total];
+        let flags_grid = vec![0u8; total];
+        let mat_kind = [0u8, KIND_SPEED_ARMOR, KIND_RESONANCE_CRYSTAL];
+
+        let center_cx = cfg.grid_w / 2;
+        mats[grid_idx(&cfg, center_cx + 2, 11, 70)] = 1;
+        mats[grid_idx(&cfg, center_cx - 2, 11, 70)] = 2;
+
+        let start_y = cfg.origin.y + 11.5 * cfg.voxel_size;
+        let start_z = cfg.origin.z + 70.5 * cfg.voxel_size;
+        let (mut pos, mut prev_pos, mut vel, mut params, mut flags) = make_single_ball(
+            Vector3::new(0.0, start_y, start_z),
+            Vector3::new(0.0, 0.0, -24.0),
+            ELEM_LIGHTNING,
+            cfg.return_gravity,
+        );
+        let mut flyby_cds = [0.0f32; FLYBY_COOLDOWN_SLOTS];
+        let hits = step_balls_batch_in_place(
+            &cfg,
+            DT_120HZ,
+            &mut pos,
+            &mut prev_pos,
+            &mut vel,
+            &mut params,
+            &mut flags,
+            &mats,
+            &mat_kind,
+            &flags_grid,
+            &[],
+            &mut flyby_cds,
+            &[],
+        );
+        assert!(
+            !hits.hit_type.contains(&HIT_LIGHTNING_FLYBY),
+            "fly-by lightning must skip Speed-Armor and Resonance Crystal puzzle bricks"
         );
     }
 }

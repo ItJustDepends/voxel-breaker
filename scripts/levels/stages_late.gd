@@ -1,6 +1,7 @@
 class_name StagesLate
 extends RefCounted
 
+const Landmarks := preload("res://scripts/levels/landmarks.gd")
 const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 
 
@@ -40,7 +41,6 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 		_Kit.fill_noisy_box(grid, ox, 4, 38, ox + 13, 28, 52, P.MAT_ICE_ARMOR, P.MAT_STONE_MASONRY, 26, seed_val + ox)
 		grid.fill_box(ox + 3, 5, 41, ox + 10, 25, 49, 0)
 		grid.fill_box(ox + 2, 8, 51, ox + 11, 25, 52, P.MAT_REGEN_CRYSTAL)
-		_Kit.build_gabled_roof(grid, ox, ox + 13, 29, 38, 52, P.MAT_SNOWPACK, P.MAT_ICE_ARMOR, true, P.MAT_GLASS)
 		# Snow-capped ice needles outside the active crystal panel.
 		for x: int in [ox, ox + 13]:
 			grid.fill_box(x, 5, 53, x, 35, 53, P.MAT_ICE_ARMOR)
@@ -50,7 +50,6 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 		_Kit.fill_noisy_box(grid, ox, 4, 14, ox + 13, 33, 28, P.MAT_REINFORCED, P.MAT_ICE_ARMOR, 32, seed_val + ox + 10)
 		grid.fill_box(ox + 3, 5, 17, ox + 10, 30, 25, 0)
 		grid.fill_box(ox + 2, 10, 27, ox + 11, 30, 28, P.MAT_REGEN_CRYSTAL)
-		_Kit.build_gabled_roof(grid, ox, ox + 13, 34, 14, 28, P.MAT_ICE_SHEET, P.MAT_ICE_ARMOR, false, P.MAT_GLASS)
 
 	# Massive Frostspire Grand Keep (x = 29..66, z = 8..36, y = 4..41)
 	_Kit.fill_noisy_box(grid, 29, 4, 8, 66, 39, 36, P.MAT_STONE_MASONRY, P.MAT_ICE_ARMOR, 32, seed_val + 40)
@@ -58,13 +57,19 @@ static func build_t2_frostspire_grand_citadel(grid: VoxelGrid, seed_val: int) ->
 	grid.fill_box(32, 18, 11, 63, 19, 33, P.MAT_REINFORCED)
 	grid.fill_box(33, 21, 35, 62, 34, 36, P.MAT_REGEN_CRYSTAL)
 	_Kit.place_magma_bunker(grid, 38, 5, 34, 57, 14, 38, 0)
-	_Kit.build_gabled_roof(grid, 30, 65, 40, 9, 35, P.MAT_ICE_SHEET, P.MAT_ICE_ARMOR, true, P.MAT_GLASS)
+
+	Landmarks.citadel(grid)
 
 	# 4 Magma Turrets, Twin Prisms, Bumpers, all 3 Infusers (z = 83 <= 87)
 	_Kit.place_turret_emplacement(grid, 20, 24, 64, P.MAT_ICE_ARMOR)
 	_Kit.place_turret_emplacement(grid, 74, 24, 64, P.MAT_ICE_ARMOR)
 	_Kit.place_turret_emplacement(grid, 37, 24, 38, P.MAT_REINFORCED)
 	_Kit.place_turret_emplacement(grid, 58, 24, 38, P.MAT_REINFORCED)
+	# M10 Tactical Bricks: Glacial bridge Speed-Armor flanks + acoustic Resonance haunches
+	grid.fill_box(10, 4, 70, 14, 12, 71, P.MAT_SPEED_ARMOR)
+	grid.fill_box(81, 4, 70, 85, 12, 71, P.MAT_SPEED_ARMOR)
+	grid.fill_box(34, 14, 69, 35, 16, 70, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(59, 14, 69, 60, 16, 70, P.MAT_RESONANCE_CRYSTAL)
 	_Kit.place_prism(grid, 31, 4, 81)
 	_Kit.place_prism(grid, 63, 4, 81)
 	_Kit.place_bumper(grid, 47, 4, 77, 6)
@@ -146,7 +151,8 @@ static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) ->
 	_Kit.fill_noisy_box(grid, 31, 4, 8, 64, 40, 38, P.MAT_REINFORCED, P.MAT_STONE_MASONRY, 28, seed_val + 40)
 	grid.fill_box(35, 5, 12, 60, 36, 34, 0)
 	grid.fill_box(34, 21, 11, 61, 22, 35, P.MAT_ARMORED_STEEL)
-	_Kit.build_gabled_roof(grid, 32, 63, 41, 9, 37, P.MAT_SLATE_ROOF, P.MAT_ARMORED_STEEL, true, P.MAT_GLASS)
+	Landmarks.clockworks(grid)
+
 	# Hazard-striped Vault Gate (Group 2) unlocked by 4 exterior reachable Lock Nodes!
 	_Kit.place_vault_gate(grid, 37, 5, 36, 58, 27, 38, 2)
 	_Kit.place_lock_node(grid, 30, 4, 52, 2)  # Lower-Left Chasm Lock
@@ -158,6 +164,11 @@ static func build_t2_clockwork_canyon_bastion(grid: VoxelGrid, seed_val: int) ->
 	_Kit.place_bumper(grid, 36, 2, 66, 7)
 	_Kit.place_bumper(grid, 59, 2, 66, 7)
 	_Kit.place_bumper(grid, 47, 2, 72, 6)
+	# M10 Tactical Bricks: Castle flank Speed-Armor baffles + skybridge Resonance anchors
+	grid.fill_box(7, 4, 56, 11, 11, 57, P.MAT_SPEED_ARMOR)
+	grid.fill_box(84, 4, 56, 88, 11, 57, P.MAT_SPEED_ARMOR)
+	grid.fill_box(27, 14, 65, 28, 16, 66, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(67, 14, 65, 68, 16, 66, P.MAT_RESONANCE_CRYSTAL)
 	_Kit.place_turret_emplacement(grid, 34, 33, 62, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 61, 33, 62, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 38, 30, 39, P.MAT_REINFORCED)
@@ -274,7 +285,6 @@ static func build_t3_colossal_megacomplex(
 			grid.fill_box(center - 2, 22, 65, center + 2, 22, 65, trim_mat)
 			for dx: int in range(-2, 3):
 				grid.set_voxel(center + dx, 30 - absi(dx), 65, trim_mat)
-		_Kit.build_gabled_roof(grid, tx, tx + 14, 33, 48, 64, roof_mat, trim_mat, true, P.MAT_GLASS)
 
 		_Kit.fill_noisy_box(grid, tx, 4, 14, tx + 14, 36, 32, P.MAT_REINFORCED, wall_mat, 28, seed_val + tx + 100)
 		grid.fill_box(tx + 3, 5, 17, tx + 11, 33, 29, 0)
@@ -298,7 +308,8 @@ static func build_t3_colossal_megacomplex(
 	for oy: int in range(4, 42):
 		grid.set_voxel(30, oy, 6, P.MAT_OBSIDIAN_TRIM)
 		grid.set_voxel(65, oy, 6, P.MAT_OBSIDIAN_TRIM)
-	_Kit.build_gabled_roof(grid, 31, 64, 42, 7, 35, roof_mat, P.MAT_ARMORED_STEEL, true, P.MAT_GLASS)
+	Landmarks.megacomplex(grid)
+
 	# Central Vault Gate (Group 2) unlocked by 4 exterior reachable Lock Nodes!
 	_Kit.place_vault_gate(grid, 36, 5, 34, 59, 28, 36, 2)
 	_Kit.place_lock_node(grid, 25, 4, 66, 2)  # Lower-Left Plaza Lock
@@ -324,7 +335,8 @@ static func build_t3_colossal_megacomplex(
 	_Kit.place_infuser(grid, 47, 4, 98, P.MAT_INFUSER_FROST)
 	_Kit.place_infuser(grid, 76, 4, 98, P.MAT_INFUSER_VOLT)
 
-	# 6. 14..16 Armored-Vault Weak-Point Core Reactors
+	# 6. 14..16 Armored-Vault Weak-Point Core Reactors + M10 Tactical Flank Clusters
+	_place_megacomplex_tactical_clusters(grid)
 	_Kit.place_core_cluster(grid, 20, 17, 78, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)             # 1: Viaduct Left
 	_Kit.place_core_cluster(grid, 72, 17, 78, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)             # 2: Viaduct Right
 	_Kit.place_core_cluster(grid, 12, 11, 56, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)          # 3: Front-Left Lower
@@ -345,3 +357,15 @@ static func build_t3_colossal_megacomplex(
 
 	# Called Shot contract target: protruding front Megacomplex Arch Keystone
 	grid.set_called_shot_target(Vector3i(47, 17, 85), "Megacomplex Arch Keystone")
+
+
+static func _place_megacomplex_tactical_clusters(grid: VoxelGrid) -> void:
+	var P := VoxelPalettes
+	# Outer viaduct Speed-Armor blast shields (never sealing any core)
+	grid.fill_box(10, 4, 84, 14, 12, 85, P.MAT_SPEED_ARMOR)
+	grid.fill_box(81, 4, 84, 85, 12, 85, P.MAT_SPEED_ARMOR)
+	# Acoustic Resonance Crystal keystones in viaduct piers & front watchtower flanks
+	grid.fill_box(34, 14, 83, 35, 16, 84, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(59, 14, 83, 60, 16, 84, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(20, 14, 63, 21, 16, 64, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(74, 14, 63, 75, 16, 64, P.MAT_RESONANCE_CRYSTAL)

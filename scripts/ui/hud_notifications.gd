@@ -333,6 +333,54 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 		"daily_challenge_complete":
 			trigger_callout("DAILY COMPLETE! SCORE %d (%.1fs)" % [int(ev.get("score", 0)), float(ev.get("clear_sec", 0.0))], COL_GOLD, 6, 3.0)
 			return COL_GOLD
+		"corridor_gate_triggered":
+			var gk: int = int(ev.get("kind", 0))
+			var gtxt := "2x DAMAGE HOOP!"
+			var gcol := COL_GOLD
+			if gk == VoxelTypes.CorridorGateKind.HOOP_DAMAGE_4X:
+				gtxt = "4x MEGA HOOP!"
+				gcol = Color(1.0, 0.28, 0.78, 1.0)
+			elif gk == VoxelTypes.CorridorGateKind.GATE_SPEED_BOOST:
+				gtxt = "SPEED BOOST GATE!"
+				gcol = COL_CYAN
+			elif gk == VoxelTypes.CorridorGateKind.GATE_CHRONO_BRAKE:
+				gtxt = "CHRONO BRAKE!"
+				gcol = Color(0.45, 0.78, 1.0, 1.0)
+			elif gk == VoxelTypes.CorridorGateKind.RING_ELEM_INFUSE:
+				gtxt = "ELEMENTAL RING INFUSE!"
+				gcol = Color(0.84, 0.56, 1.0, 1.0)
+			trigger_callout(gtxt, gcol, 4, 0.95)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], gtxt, gcol, 22, 0.95, 3)
+			return gcol
+		"parachute_crate_collected":
+			var ck: int = int(ev.get("kind", 0))
+			var ctxt := "SUPPLY CRATE!"
+			var ccol := COL_GOLD
+			if ck == VoxelTypes.ParachuteCrateKind.CRATE_SCRAP_BURST:
+				ctxt = "SUPPLY CRATE: +%s SCRAP!" % BigNumScript.fmt(float(ev.get("scrap_add", 0.0)))
+			elif ck == VoxelTypes.ParachuteCrateKind.CRATE_ELEM_REFILL:
+				ctxt = "SUPPLY CRATE: ELEMENTAL REFILL!"
+				ccol = COL_CYAN
+			elif ck == VoxelTypes.ParachuteCrateKind.CRATE_SUPER_REACH:
+				ctxt = "SUPPLY CRATE: SUPER REACH!"
+				ccol = COL_GREEN
+			trigger_callout(ctxt, ccol, 5, 1.25)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], ctxt, ccol, 22, 1.15, 3)
+			return ccol
+		"speed_armor_deflect":
+			trigger_callout("SPEED ARMOR DEFLECT! CHARGE SWING!", Color(1.0, 0.44, 0.18, 1.0), 3, 0.85)
+			return Color(1.0, 0.44, 0.18, 1.0)
+		"resonance_shatter":
+			var r_cnt: int = maxi(1, int(ev.get("destroyed_count", 1)))
+			trigger_callout("HARMONIC RESONANCE SHATTER! (%d)" % r_cnt, COL_CYAN, 5, 1.15)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "RESONANCE x%d!" % r_cnt, COL_CYAN, 24, 1.15, 3)
+			return COL_CYAN
+		"character_unlocked":
+			trigger_callout("★ CHARACTER UNLOCKED: %s!" % str(ev.get("character_id", "")).to_upper(), COL_GOLD, 7, 2.5)
+			return COL_GOLD
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 

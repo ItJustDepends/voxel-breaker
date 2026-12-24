@@ -258,6 +258,27 @@ static func build_player_bat_cells(tier: int) -> Array:
 			for x: int in range(19, 25):
 				cells.append([x, 0, sz, Color(1.0, 0.94, 0.56) if t >= 5 else accent, 6, 13])
 
+	# Distinct silhouettes even with bloom disabled.
+	if t == 1:
+		for x in [14,21]:
+			for side in [-2,2]:
+				cells.append([x,side,0,col_alloy_dark,3,0])
+	elif t == 2:
+		for x in [14,21]:
+			for side in [-3,3]:
+				cells.append([x,side,0,col_obsidian,3,0])
+	elif t == 3:
+		for x in range(17,22):
+			for side in [-2,2]:
+				cells.append([x,side,0,col_alloy_dark if x%2 else accent,3,5])
+	elif t >= 4:
+		for side in [-1,1]:
+			for x in range(18,24):
+				cells.append([x,side*3,0,accent if x%2 else col_obsidian,3,8])
+			if t == 5:
+				for x in range(21,26):
+					cells.append([x,side*4,0,col_brass if x<24 else accent,6,10])
+				cells.append([26,side*3,0,accent,6,12])
 	return cells
 
 
@@ -285,6 +306,15 @@ static func build_player_armor_addon_cells(tier: int) -> Array:
 			cells.append([side, 7, 0, Color(1.0, 0.92, 0.48) if t >= 5 else accent, 6, 13])
 			cells.append([side, 7, 1, dark, 3, 0])
 
+		if t >= 3:
+			for y in range(3,6):
+				cells.append([side,y,2,steel if y==4 else dark,3,0])
+		if t >= 4:
+			for y in range(6,9 if t==4 else 11):
+				cells.append([side,y,3,accent if y%2 else dark,3,em])
+		if t == 5:
+			for y in range(7,10):
+				cells.append([side+signi(side),y,3,accent,6,12])
 	return cells
 
 

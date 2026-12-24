@@ -9,6 +9,8 @@ const EMERGENCE_DROP_Y: float = -6.0
 const AO_CURVE: Array[float] = [0.38, 0.62, 0.82, 1.00]
 const SURFACE_FLAGS: int = (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 
+const LandmarkMotion := preload("res://scripts/view/landmark_motion.gd")
+var _machinery: LandmarkMotion
 var _chunk_nodes: Array[MeshInstance3D] = []
 var _chunk_meshes: Array[ArrayMesh] = []
 var _chunk_base_pos: PackedVector3Array = PackedVector3Array()
@@ -104,7 +106,17 @@ func _allocate_chunk_pool(cx_count: int, cy_count: int, cz_count: int) -> void:
 			_chunk_meshes[ci].clear_surfaces()
 
 
+func sync_machinery(sim: GameSim, time: float, xray: bool) -> void:
+	if _machinery == null:
+		_machinery = LandmarkMotion.new()
+		add_child(_machinery)
+	if _machinery.is_node_ready():
+		_machinery.sync(sim, time, is_emerging() or xray)
+
+
 func rebuild_all(grid: VoxelGrid) -> void:
+	if _machinery != null and _machinery.multimesh != null:
+		_machinery.multimesh.visible_instance_count = 0
 	_ensure_initialized()
 	if grid == null:
 		return

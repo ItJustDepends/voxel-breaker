@@ -107,6 +107,12 @@ const VALID_EQUIPMENT_SLOTS: PackedStringArray = [
 	"boots",
 	"backpack",
 ]
+const VALID_CHARACTER_IDS: PackedStringArray = [
+	"slugger",
+	"bulldozer",
+	"ace",
+	"alchemist",
+]
 
 
 static func validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
@@ -357,6 +363,13 @@ static func _sanitize_meta_sections(
 	var eq_owned: Array[String] = _sanitize_equipment_owned(
 		raw_econ.get("equipment_owned", src.get("equipment_owned", []))
 	)
+	var chars_unlocked: Array[String] = _sanitize_characters_unlocked(
+		raw_econ.get("characters_unlocked", src.get("characters_unlocked", []))
+	)
+	var active_char: String = _sanitize_active_character_id(
+		raw_econ.get("active_character_id", src.get("active_character_id", "slugger")),
+		chars_unlocked
+	)
 
 	return {
 		"first_clear_stages": _sanitize_stage_flag_dict(raw_econ.get("first_clear_stages", src.get("first_clear_stages", {}))),
@@ -379,6 +392,8 @@ static func _sanitize_meta_sections(
 		"equipment_owned": eq_owned,
 		"equipped_gear": _sanitize_equipped_gear(raw_econ.get("equipped_gear", src.get("equipped_gear", {})), eq_owned),
 		"collection": _sanitize_collection_dict(raw_econ.get("collection", src.get("collection", {}))),
+		"characters_unlocked": chars_unlocked,
+		"active_character_id": active_char,
 	}
 
 
@@ -425,6 +440,8 @@ static func _build_clean_econ(
 		"equipment_owned": meta["equipment_owned"],
 		"equipped_gear": meta["equipped_gear"],
 		"collection": meta["collection"],
+		"characters_unlocked": meta["characters_unlocked"],
+		"active_character_id": meta["active_character_id"],
 		"levels": meta["levels"],
 	}
 
@@ -462,6 +479,8 @@ static func _build_clean_payload(
 		"equipment_owned": (meta["equipment_owned"] as Array[String]).duplicate(),
 		"equipped_gear": (meta["equipped_gear"] as Dictionary).duplicate(true),
 		"collection": (meta["collection"] as Dictionary).duplicate(true),
+		"characters_unlocked": (meta["characters_unlocked"] as Array[String]).duplicate(),
+		"active_character_id": meta["active_character_id"],
 		"settings": meta["settings"],
 		"economy": clean_econ,
 	}
@@ -917,6 +936,24 @@ static func _sanitize_ledger_account(cur_id: String, raw_acct: Dictionary, is_in
 		"peak_rate": peak_r,
 		"source_breakdown": clean_sb,
 	}
+
+
+static func _sanitize_characters_unlocked(val: Variant) -> Array[String]:
+	var out: Array[String] = ["slugger"]
+	if not (val is Array):
+		return out
+	for item: Variant in (val as Array):
+		var cid: String = str(item).strip_edges().to_lower()
+		if VALID_CHARACTER_IDS.has(cid) and not out.has(cid):
+			out.append(cid)
+	return out
+
+
+static func _sanitize_active_character_id(val: Variant, unlocked: Array[String]) -> String:
+	var cid: String = str(val).strip_edges().to_lower()
+	if VALID_CHARACTER_IDS.has(cid) and unlocked.has(cid):
+		return cid
+	return "slugger"
 
 
 static func _sanitize_stage_flag_dict(val: Variant) -> Dictionary:

@@ -79,24 +79,24 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 				match kind:
 					Kind.LEAGUE:
 						# Two curved red seams with short cross stitches.
-						var seam := 1 + (y * y) / 5
+						var seam := 1 + (y * y) / 6
 						c = WHITE
-						if ax == seam or (ax == seam + 1 and ay % 2 == 0):
+						if ax == seam or (ax == seam + 1 and ay % 2 == 0) or (az==0 and ay==3):
 							c = RED
 						elif ay == 4:
 							c = Color("f4c894")
 					Kind.EMBER:
-						c = RED if d > 13 else GOLD
+						c = Color("682b35") if d > 13 else GOLD
 						if ax + ay <= 2 and az >= 2:
 							continue
-						if ax == ay or z == 2:
+						if ax == ay or z == 2 or (x+2*y-z)%5==0:
 							c = Color("ff7415")
 					Kind.GLACIER:
 						if ax + ay + az > 6 or (ax + ay <= 1 and az > 1):
 							continue
 						c = ICE if ax == 0 or ay == 0 or az == 0 else Color("398bd9")
 					Kind.VOLT:
-						if az > 1 and x == clampi(y / 2, -1, 1):
+						if (az > 1 and x == clampi(y / 2, -1, 1)) or (ay==2 and ax>0):
 							continue
 						c = GOLD if az == 0 else (PURPLE if ax + ay < 5 else INK)
 					Kind.ECHO:
@@ -104,14 +104,16 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 							continue
 						c = Color("ebbfff") if az == 0 else PURPLE
 					Kind.METEOR:
-						if az > 1 and (x == y or x == -y):
+						if az > 1 and (x == y or x == -y or (x+2*y+z)%6==0):
 							continue
-						c = GOLD if az == 1 else (Color("683329") if d < 16 else INK)
+						c = Color("ff5520") if (x-y+z)%4==0 else (Color("683329") if d < 16 else INK)
 					Kind.POISON:
 						# Bio-vial acid cage with emerald glass ports & dark containment ribs
-						if az > 1 and (ax <= 1 and ay <= 1):
+						if ay>3 or (ax*ax+az*az>13) or (az > 1 and ax<=1 and ay<=1):
 							continue
-						if ax == 0 and ay == 0:
+						if ay==3:
+							c = STEEL
+						elif ax == 0 and ay == 0:
 							c = ACID_GLOW
 						elif ax == ay or az == 0:
 							c = ACID_DARK
@@ -119,7 +121,7 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 							c = ACID if ((x + y + z) & 1) == 0 else ACID_GLOW
 					Kind.VOID:
 						# Obsidian shell cut by a glowing equatorial accretion band
-						if az > 2 and ax + ay <= 2:
+						if d>11 or (az > 2 and ax + ay <= 2):
 							continue
 						if az == 0:
 							c = VOID_GLOW if (ax + ay) % 2 == 0 else VOID_RIM
@@ -144,19 +146,27 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 				for i: int in range(6):
 					cells[arm * (3 if i < 3 else 2) + Vector3i.BACK * (i + 1)] = GOLD if i < 3 else RED
 			Kind.GLACIER:
-				cells[arm * 5] = CYAN
+				for k in range(5, 8 if turn == 1 else 6):
+					cells[arm*k] = ICE if k==7 else CYAN
+				cells[arm*4+cross*2+Vector3i.BACK] = CYAN
 				for side: int in [-1, 1]:
 					cells[arm * 4 + cross * side] = ICE
 			Kind.VOLT:
 				cells[arm * 4] = GOLD
 				cells[arm * 4 + cross] = GOLD
 				cells[arm * 5 + cross] = WHITE
+				cells[arm * 6 + cross] = CYAN
+				cells[arm * 6 + cross * 2] = WHITE
+				cells[arm * 5 + cross * 3] = CYAN
 			Kind.ECHO:
 				for i: int in range(-2, 3):
 					cells[arm * 4 + cross * i] = Color("e1acff")
 			Kind.METEOR:
 				for i: int in range(-1, 2):
-					cells[arm * 4 + cross * i] = GOLD
+					cells[arm * 4 + cross * i] = GOLD if i==0 else INK
+					cells[arm * 5 + cross * i + Vector3i.BACK * (turn%2)] = Color("693534")
+					if turn%2 == 1:
+						cells[arm * 6 + cross * i + Vector3i.BACK] = INK
 					cells[arm * 4 + cross * i + Vector3i.BACK] = INK
 			Kind.POISON:
 				# Bubbling emerald bio-vial nozzles around equator
@@ -177,6 +187,20 @@ static func build(kind: int, material: Material) -> ArrayMesh:
 			Kind.COUNTER:
 				for i: int in range(1, 5):
 					cells[arm * 4 + Vector3i.BACK * i] = CYAN if i == 4 else ICE
+	if kind == Kind.VOID:
+		# A tilted disk and detached fragments orbit with the shell.
+		for i in 40:
+			var angle := TAU*i/40.0
+			var p := Vector3i(roundi(6*cos(angle)),roundi(2*sin(angle)),roundi(4*sin(angle)))
+			cells[p] = VOID_RIM if i%3 else VOID_GLOW
+			if i%7==0:
+				cells[p+Vector3i.UP*2] = PURPLE
+	elif kind == Kind.POISON:
+		for sign_y in [-1,1]:
+			for x in range(-2,3):
+				for z in range(-2,3):
+					if x*x+z*z<=5:
+						cells[Vector3i(x,4*sign_y,z)] = ACID_DARK if absi(x)==2 else STEEL
 	return _mesh(cells, material, VoxelTypes.BALL_RADIUS / (5.1 if kind >= Kind.MINE else 4.6))
 
 

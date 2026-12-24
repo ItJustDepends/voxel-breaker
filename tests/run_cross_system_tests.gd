@@ -12,6 +12,7 @@ extends SceneTree
 ## 5. Switching Equipment During Automated Progression (live speed/crew/reserve/equipped_gear consistency)
 ## 6. Restoring Cloud Saves After a Temporary Game Mode (cloud wins, zero Daily mix, subsystems synced)
 ## 7. Custom .vox Stage Isolation (demolish + autosave blocked + exact Career restore)
+## 8. Milestone 10 Character Mode Isolation & Live AutoForeman Swap Safety
 
 const GameSimScript := preload("res://scripts/sim/game_sim.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
@@ -57,6 +58,7 @@ func _run_all() -> void:
 	_test_5_switch_equipment_during_automated_progression(bridge)
 	_test_6_restore_cloud_save_after_temporary_mode(bridge)
 	_test_7_custom_vox_stage_isolation(bridge)
+	_test_8_character_mode_isolation_and_auto_foreman(bridge)
 
 	bridge.clear_test_cloud_store()
 	bridge.queue_free()
@@ -510,4 +512,96 @@ func _test_7_custom_vox_stage_isolation(bridge: SteamBridgeScript) -> void:
 		and is_equal_approx(sim_disk.economy.scrap, career_scrap)
 		and sim_disk.stage_number == career_stage,
 		"Scenario 7 (Custom .vox Isolation): custom stage demolished & autosave blocked; Career stage/records/save 100%% untouched"
+	)
+
+
+# ==============================================================================
+# 8. Milestone 10 Character Mode Isolation & Live AutoForeman Swap Safety
+# ==============================================================================
+func _test_8_character_mode_isolation_and_auto_foreman(bridge: SteamBridgeScript) -> void:
+	_reset_isolated_storage(bridge)
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new(mode_ctrl)
+	var replay_ctrl := ReplaySessionControllerScript.new(mode_ctrl)
+	var sim := GameSimScript.new()
+	_seed_rich_career(sim, 10, 2)
+	sim.economy.highest_stage_cleared = 10
+	sim.economy.total_ascensions = 1
+	sim.economy.demolition_permits = 30
+	sim.economy.ledger.grant_raw("relics", 300.0, "test")
+	var relics_start: float = sim.economy.ledger.get_balance("relics")
+	persist.save_career(sim, bridge, true, false)
+
+	# 8a) Daily Challenge blocks character unlock & loadout mutations
+	mode_ctrl.enter_daily(sim, "2026-12-23")
+	var daily_blocked: bool = not mode_ctrl.can_modify_career_loadout() and not sim.try_unlock_character("bulldozer")
+	mode_ctrl.exit_to_career(sim)
+
+	# 8b) Replay Playback blocks character unlock & loadout mutations
+	sim.launch_serve()
+	for _t: int in range(15):
+		sim.step(DT)
+	var rep_start: Dictionary = replay_ctrl.toggle_replay(sim)
+	var replay_blocked: bool = (
+		str(rep_start.get("action", "")) == "started"
+		and not mode_ctrl.can_modify_career_loadout()
+		and not sim.try_unlock_character("bulldozer")
+	)
+	replay_ctrl.toggle_replay(sim)
+
+	# 8c) Custom .vox blocks character unlock & loadout mutations
+	var sample_vox: PackedByteArray = CustomStageLoaderScript.create_sample_custom_vox_bytes()
+	mode_ctrl.enter_custom_vox_bytes(sim, sample_vox, "QA Char Isolation")
+	var vox_blocked: bool = not mode_ctrl.can_modify_career_loadout() and not sim.try_unlock_character("bulldozer")
+	mode_ctrl.exit_to_career(sim)
+
+	var career_untouched: bool = (
+		is_equal_approx(sim.economy.ledger.get_balance("relics"), relics_start)
+		and sim.economy.characters_unlocked == ["slugger"]
+		and sim.economy.active_character_id == "slugger"
+	)
+
+	# 8d) Unlock & swap all 4 characters live during active AutoForeman progression
+	sim.try_buy_prestige_node("pt_auto_foreman")
+	sim.set_foreman_config({"enabled": true, "priority": "balanced", "auto_refine": false, "auto_stage_advance": false, "min_reserve_pct": 0.30})
+	sim.economy.scrap = 500000.0
+	sim.economy.run_scrap = 500000.0
+	var u1: bool = sim.try_unlock_character("bulldozer")
+	var u2: bool = sim.try_unlock_character("ace")
+	var u3: bool = sim.try_unlock_character("alchemist")
+	var spd_bull: float = 0.0
+	var spd_ace: float = 0.0
+	var arch_alch: int = -1
+	var reserve_breached: bool = false
+	for tick: int in range(180):
+		if tick == 20:
+			sim.select_character("bulldozer")
+			spd_bull = sim.player.move_speed_mult
+		elif tick == 70:
+			sim.select_character("ace")
+			spd_ace = sim.player.move_speed_mult
+		elif tick == 120:
+			sim.select_character("alchemist")
+			arch_alch = sim.weapon.archetype
+		var scrap_before: float = sim.economy.scrap
+		sim.phase = VoxelTypes.GamePhase.PLAYING
+		for ev: Dictionary in sim.step(DT):
+			if str(ev.get("type", "")) == "foreman_auto_buy":
+				if sim.economy.scrap < scrap_before * 0.29:
+					reserve_breached = true
+
+	persist.save_career(sim, bridge, true, false)
+	var sim_re := GameSimScript.new()
+	SaveManagerScript.load_game(sim_re, bridge, false)
+	var persisted_ok: bool = (
+		sim_re.economy.characters_unlocked.size() == 4
+		and sim_re.economy.active_character_id == "alchemist"
+	)
+	_assert(
+		daily_blocked and replay_blocked and vox_blocked and career_untouched
+		and u1 and u2 and u3 and absf(spd_bull - 0.88) < 0.02 and absf(spd_ace - 1.12) < 0.02
+		and arch_alch == VoxelTypes.WeaponArchetype.GAUNTLETS
+		and not reserve_breached and persisted_ok,
+		"Scenario 8 (M10 Character Mode Isolation & Foreman Swap): temp modes blocked, live swaps (0.88x/1.12x/arch=%d) safe & persisted"
+		% arch_alch
 	)

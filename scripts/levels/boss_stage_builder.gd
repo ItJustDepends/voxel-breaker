@@ -167,6 +167,7 @@ static func build_boss_stage(
 		_:
 			called_shot = _build_iron_cathedral(grid, crust_max_z, foul_z, seed_val, cores, comp_defs)
 
+	_place_boss_tactical_flanks(grid, crust_max_z)
 	_place_boss_forecourt(grid, crust_max_z, seed_val)
 	_tag_called_shot_safe(
 		grid,
@@ -655,6 +656,57 @@ static func _place_boss_forecourt(grid: VoxelGrid, crust_max_z: int, seed_val: i
 	_Kit.place_prism(grid, clampi(cx + inf_dx / 2 - 1, 6, w - 8), 4, z_inf - 4)
 	_Kit.place_crate_stack(grid, 7, 4, z_inf - 2, 4, seed_val + 90)
 	_Kit.place_crate_stack(grid, w - 12, 4, z_inf - 2, 4, seed_val + 91)
+
+
+static func _place_boss_tactical_flanks(grid: VoxelGrid, crust_max_z: int) -> void:
+	var w: int = grid.width
+	var cx: int = w / 2
+	var z_bulwark: int = clampi(int(crust_max_z * 0.68), 16, crust_max_z - 9)
+	# Twin outer boss-flank Speed-Armor bulwark shields (never sealing any core)
+	_safe_paint_tactical(grid, 6, 4, z_bulwark, 10, 10, z_bulwark + 1, VoxelPalettes.MAT_SPEED_ARMOR, crust_max_z)
+	_safe_paint_tactical(grid, w - 11, 4, z_bulwark, w - 7, 10, z_bulwark + 1, VoxelPalettes.MAT_SPEED_ARMOR, crust_max_z)
+	# Twin acoustic Resonance Crystal pylons beside front boss approaches
+	var res_dx: int = maxi(12, w / 4)
+	_safe_paint_tactical(grid, cx - res_dx, 5, z_bulwark - 3, cx - res_dx + 1, 8, z_bulwark - 2, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+	_safe_paint_tactical(grid, cx + res_dx - 1, 5, z_bulwark - 3, cx + res_dx, 8, z_bulwark - 2, VoxelPalettes.MAT_RESONANCE_CRYSTAL, crust_max_z)
+
+
+static func _safe_paint_tactical(
+	grid: VoxelGrid,
+	x0: int,
+	y0: int,
+	z0: int,
+	x1: int,
+	y1: int,
+	z1: int,
+	mat_id: int,
+	crust_max_z: int
+) -> void:
+	var min_x: int = clampi(x0, 4, grid.width - 5)
+	var max_x: int = clampi(x1, 4, grid.width - 5)
+	var min_y: int = clampi(y0, 4, grid.height - 5)
+	var max_y: int = clampi(y1, 4, grid.height - 5)
+	var min_z: int = clampi(z0, 4, crust_max_z - 3)
+	var max_z: int = clampi(z1, 4, crust_max_z - 3)
+	var kinds: PackedByteArray = VoxelPalettes._mat_kind
+	for z: int in range(min_z, max_z + 1):
+		for y: int in range(min_y, max_y + 1):
+			for x: int in range(min_x, max_x + 1):
+				var cur: int = grid.get_mat(x, y, z)
+				if cur != 0:
+					var k: int = kinds[cur]
+					if (
+						k == VoxelTypes.BrickKind.CORE
+						or k == VoxelTypes.BrickKind.TURRET
+						or k == VoxelTypes.BrickKind.SHIELD_GEN
+						or k == VoxelTypes.BrickKind.LOCK_NODE
+						or k == VoxelTypes.BrickKind.VAULT_GATE
+						or k == VoxelTypes.BrickKind.INFUSER
+						or k == VoxelTypes.BrickKind.PRISM
+						or k == VoxelTypes.BrickKind.INDESTRUCTIBLE
+					):
+						continue
+				grid.set_voxel(x, y, z, mat_id)
 
 
 static func _finalize_component(

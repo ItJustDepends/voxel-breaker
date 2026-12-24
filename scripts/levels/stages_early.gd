@@ -1,6 +1,7 @@
 class_name StagesEarly
 extends RefCounted
 
+const Landmarks := preload("res://scripts/levels/landmarks.gd")
 const _Kit := preload("res://scripts/levels/diorama_kit.gd")
 
 
@@ -65,13 +66,15 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_propane_silo(grid, 44, 4, 23, 5, 15, P.MAT_BRICK_RED, P.MAT_BRICK_TAN)
 	grid.fill_box(42, 6, 21, 46, 14, 25, 0)
 	_Kit.fill_noisy_box(grid, 49, 4, 15, 57, 22, 30, P.MAT_STONE_MASONRY, P.MAT_BRICK_TAN, 24, seed_val + 30)
-	grid.fill_box(51, 5, 17, 55, 20, 28, 0)
+	grid.fill_box(50, 5, 16, 56, 21, 29, 0)
 	_Kit.build_gabled_roof(grid, 49, 57, 23, 15, 30, P.MAT_SLATE_ROOF, P.MAT_STONE_MASONRY, false, 0)
 
 	# Rear Stone Granary Keep (x = 22..41, z = 5..15, y = 4..20)
 	_Kit.fill_noisy_box(grid, 22, 4, 5, 41, 18, 15, P.MAT_SANDSTONE, P.MAT_STONE_MASONRY, 26, seed_val + 40)
-	grid.fill_box(25, 5, 7, 38, 16, 13, 0)
+	grid.fill_box(24, 5, 6, 39, 17, 14, 0)
 	_Kit.build_gabled_roof(grid, 22, 41, 19, 5, 15, P.MAT_TERRACOTTA_ROOF, P.MAT_SANDSTONE, true, P.MAT_GLASS)
+
+	Landmarks.mill(grid)
 
 	# Crates, pine trees, Fire + Frost Infusers (plinth z = 53..56 <= 57), courtyard Prism
 	_Kit.place_crate_stack(grid, 27, 4, 33, 4, seed_val + 50)
@@ -144,9 +147,11 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 
 	# Rear Heavy Smelter Keep (x = 21..42, z = 5..21, y = 4..24)
 	_Kit.fill_noisy_box(grid, 21, 4, 5, 42, 24, 21, P.MAT_REINFORCED, P.MAT_CONCRETE, 32, seed_val + 30)
-	grid.fill_box(24, 5, 8, 39, 21, 18, 0)
+	grid.fill_box(23, 5, 7, 40, 22, 19, 0)
 	grid.fill_box(24, 14, 8, 39, 15, 18, P.MAT_ARMORED_STEEL)
 	_Kit.build_gabled_roof(grid, 22, 41, 25, 6, 20, P.MAT_SLATE_ROOF, P.MAT_ARMORED_STEEL, true, P.MAT_GLASS)
+
+	Landmarks.foundry(grid)
 
 	# Fuel barrels, Bumpers, all 3 Infusers (plinth z = 53..56 <= 57)
 	_Kit.place_fuel_barrel(grid, 19, 4, 46, P.MAT_FUEL_BARREL)
@@ -220,10 +225,12 @@ static func build_t1_industrial_refinery_complex(grid: VoxelGrid, seed_val: int)
 		grid.fill_box(x, 6, 51, x, 12, 51, P.MAT_STEEL_REBAR)
 	# Massive Central Cracking Citadel (x = 25..54, z = 8..34, y = 4..34) + Shield Group 1
 	_Kit.fill_noisy_box(grid, 25, 4, 8, 54, 33, 34, P.MAT_REINFORCED, P.MAT_CONCRETE, 30, seed_val + 30)
-	grid.fill_box(28, 5, 11, 51, 30, 31, 0)
+	grid.fill_box(27, 5, 10, 52, 31, 32, 0)
 	grid.fill_box(27, 17, 10, 52, 18, 32, P.MAT_ARMORED_STEEL)
 	_Kit.build_steel_truss(grid, 24, 4, 7, 55, 34, 35, P.MAT_STEEL_REBAR, P.MAT_INDUSTRIAL_PIPE)
 	_Kit.fill_box_grouped(grid, 28, 19, 34, 51, 30, 34, P.MAT_HOLO_BARRIER, 1, true)
+	Landmarks.refinery(grid)
+
 	# 2 Shield Generators (Group 1) perched atop Silo Gantries (connected to conductive pipes!)
 	_Kit.place_shield_gen(grid, 14, 22, 38, 1, P.MAT_SHIELD_GEN_A)
 	_Kit.place_shield_gen(grid, 65, 22, 38, 1, P.MAT_SHIELD_GEN_A)
@@ -232,6 +239,11 @@ static func build_t1_industrial_refinery_complex(grid: VoxelGrid, seed_val: int)
 	_Kit.place_turret_emplacement(grid, 19, 23, 55, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 60, 23, 55, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 39, 15, 48, P.MAT_ARMORED_STEEL)
+	# M10 Tactical Bricks: Flanking Speed-Armor blast shields + acoustic viaduct Resonance nodes
+	grid.fill_box(9, 4, 59, 12, 10, 60, P.MAT_SPEED_ARMOR)
+	grid.fill_box(67, 4, 59, 70, 10, 60, P.MAT_SPEED_ARMOR)
+	grid.fill_box(26, 10, 58, 27, 12, 59, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(52, 10, 58, 53, 12, 59, P.MAT_RESONANCE_CRYSTAL)
 	_Kit.place_bumper(grid, 25, 4, 63, 5)
 	_Kit.place_bumper(grid, 54, 4, 63, 5)
 	_Kit.place_prism(grid, 39, 4, 64)
@@ -308,10 +320,17 @@ static func build_t1_alpine_viaduct_quarry(grid: VoxelGrid, seed_val: int) -> vo
 	_Kit.place_magma_bunker(grid, 32, 4, 28, 47, 12, 32, 0)
 	_Kit.build_gabled_roof(grid, 26, 53, 34, 8, 29, P.MAT_SLATE_ROOF, P.MAT_SANDSTONE, true, P.MAT_GLASS)
 
+	Landmarks.viaduct(grid)
+
 	# 3 Turrets, Twin Prism Shrines, Bumpers, all 3 Infusers (z = 69 <= 72)
 	_Kit.place_turret_emplacement(grid, 16, 24, 51, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 62, 24, 51, P.MAT_ARMORED_STEEL)
 	_Kit.place_turret_emplacement(grid, 39, 24, 51, P.MAT_ARMORED_STEEL)
+	# M10 Tactical Bricks: Quarry flank Speed-Armor plates + viaduct pier Resonance veins
+	grid.fill_box(7, 4, 42, 11, 10, 43, P.MAT_SPEED_ARMOR)
+	grid.fill_box(68, 4, 42, 72, 10, 43, P.MAT_SPEED_ARMOR)
+	grid.fill_box(23, 9, 55, 24, 11, 56, P.MAT_RESONANCE_CRYSTAL)
+	grid.fill_box(54, 9, 55, 55, 11, 56, P.MAT_RESONANCE_CRYSTAL)
 	_Kit.place_prism(grid, 25, 4, 66)
 	_Kit.place_prism(grid, 53, 4, 66)
 	_Kit.place_bumper(grid, 32, 4, 65, 5)

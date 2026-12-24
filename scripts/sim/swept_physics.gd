@@ -29,6 +29,7 @@ const BUMPER_RETURN_BOOST_MULT: float = 1.15
 const FROST_CRYO_BRAKE_MULT: float = 0.82
 const HUMAN_REACT_BUDGET: float = 0.22
 const MIN_RETURN_VZ: float = 4.0
+const MAGNUS_ACCEL_COEFF: float = 0.032
 
 const HIT_NONE: int = 0
 const HIT_WALL: int = 1
@@ -51,6 +52,7 @@ static var _rb_params: PackedFloat32Array = PackedFloat32Array()
 static var _rb_flags: PackedInt32Array = PackedInt32Array()
 static var _rb_gates: PackedFloat32Array = PackedFloat32Array()
 static var _rb_tempo: PackedFloat32Array = PackedFloat32Array()
+static var _rb_spins: PackedFloat32Array = PackedFloat32Array()
 static var _rb_idx_map: PackedInt32Array = PackedInt32Array()
 
 
@@ -222,6 +224,8 @@ static func _step_balls_rust_batch(
 	_pack_rust_tempo(eff_tempo, pspec, g_scale)
 
 	VoxelPalettes.ensure_initialized()
+	if kernel.has_method(&"set_ball_spins"):
+		kernel.call(&"set_ball_spins", _rb_spins)
 	var res: Dictionary = kernel.call(
 		&"step_balls_batch",
 		_rb_pos, _rb_prev, _rb_vel, _rb_params, _rb_flags,
@@ -236,8 +240,10 @@ static func _step_balls_rust_batch(
 	)
 	for k: int in range(active_count):
 		var b: VoxelTypes.BallState = balls[_rb_idx_map[k]]
-		if b.vel.z > 0.5 and not b.meteor:
-			b.impact_tier = 0
+		if b.vel.z > 0.5:
+			b.spin_y = 0.0; b.corridor_dmg_mult = 1.0; b.corridor_gate_mask = 0
+			if not b.meteor:
+				b.impact_tier = 0
 	return events
 
 
@@ -254,6 +260,7 @@ static func _pack_rust_balls(balls: Array[VoxelTypes.BallState], eff_tempo: Voxe
 	_rb_vel.resize(active_count)
 	_rb_params.resize(active_count * 4)
 	_rb_flags.resize(active_count * 6)
+	_rb_spins.resize(active_count)
 	_rb_idx_map.resize(active_count)
 
 	var w_i: int = 0
@@ -264,6 +271,7 @@ static func _pack_rust_balls(balls: Array[VoxelTypes.BallState], eff_tempo: Voxe
 		if b.speed <= 0.0:
 			b.speed = b.vel.length()
 		_rb_idx_map[w_i] = i
+		_rb_spins[w_i] = clampf(b.spin_y, -25.0, 25.0)
 		_rb_pos[w_i] = b.pos
 		_rb_prev[w_i] = b.prev_pos
 		_rb_vel[w_i] = b.vel
@@ -382,6 +390,10 @@ static func step_ball(
 			break
 
 		var time_scale: float = FROST_CRYO_BRAKE_MULT if (ball.vel.z > 0.0 and ball.element == VoxelTypes.Element.FROST) else 1.0
+		if absf(ball.spin_y) > 1e-5:
+			ball.vel.x += clampf(ball.spin_y, -25.0, 25.0) * ball.speed * MAGNUS_ACCEL_COEFF * (remaining_t * time_scale)
+			if ball.vel.z <= 0.0:
+				ball.vel = enforce_speed_and_min_vz(ball.vel, ball.speed)
 		var disp: Vector3 = ball.vel * (remaining_t * time_scale)
 		if disp.length_squared() <= 1e-10:
 			break
@@ -720,7 +732,7 @@ static func _apply_post_bounce_velocity(
 	if is_fc_floor:
 		_apply_forecourt_hop_velocity(ball, reflected, eff_tempo, gravity_mult)
 	elif reflected.z > 0.0:
-		ball.split_gen = 0
+		ball.split_gen = 0; ball.spin_y = 0.0; ball.corridor_dmg_mult = 1.0; ball.corridor_gate_mask = 0
 		if not ball.meteor:
 			ball.impact_tier = 0
 		ball.vel = reflected
