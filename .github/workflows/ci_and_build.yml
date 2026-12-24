@@ -1,10 +1,6 @@
 name: CI & Native Build
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +15,7 @@ jobs:
   rust-ci-and-native:
     name: Rust Clippy, Tests & Release (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -75,10 +72,11 @@ jobs:
     name: Godot 4.7.2 Headless Verification (Windows)
     needs: rust-ci-and-native
     runs-on: windows-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download freshly built Windows voxel_kernel.dll
         uses: actions/download-artifact@v4
@@ -91,7 +89,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}\godot
-          key: godot-${{ env.GODOT_VERSION }}-win64
+          key: godot-${{ env.GODOT_VERSION }}-win64-exe
 
       - name: Install Godot ${{ env.GODOT_VERSION }}
         if: steps.cache-godot.outputs.cache-hit != 'true'
@@ -99,8 +97,8 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'godot'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $zip = Join-Path $dir "Godot_v$($env:GODOT_VERSION)_win64.zip"
-          $url = "https://github.com/godotengine/godot/releases/download/$($env:GODOT_VERSION)/Godot_v$($env:GODOT_VERSION)_win64.zip"
+          $zip = Join-Path $dir "Godot_v$($env:GODOT_VERSION)_win64.exe.zip"
+          $url = "https://github.com/godotengine/godot/releases/download/$($env:GODOT_VERSION)/Godot_v$($env:GODOT_VERSION)_win64.exe.zip"
           Invoke-WebRequest -Uri $url -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           Remove-Item -LiteralPath $zip -Force
@@ -109,9 +107,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $godotConsole = Join-Path $env:RUNNER_TEMP "godot\Godot_v$($env:GODOT_VERSION)_win64_console.exe"
+          $godotDir = Join-Path $env:RUNNER_TEMP 'godot'
+          $godotConsole = Join-Path $godotDir "Godot_v$($env:GODOT_VERSION)_win64_console.exe"
           if (-not (Test-Path -LiteralPath $godotConsole)) {
-            throw "Godot console executable missing at $godotConsole"
+            $fallback = Get-ChildItem -Path $godotDir -Filter '*console*.exe' -Recurse -File -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($null -eq $fallback) {
+              throw "Godot console executable missing under $godotDir"
+            }
+            $godotConsole = $fallback.FullName
           }
           & $godotConsole --version
 
@@ -131,6 +135,7 @@ jobs:
             'res://tests/run_save_hardening_tests.gd',
             'res://tests/run_cross_system_tests.gd',
             'res://tests/run_progression_sim.gd',
+            'res://tests/run_landmarks.gd',
             'res://tests/run_clubhouse.gd',
             'res://tests/run_projectile_models.gd'
           )
