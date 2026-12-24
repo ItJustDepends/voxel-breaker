@@ -12,6 +12,7 @@ const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
@@ -451,10 +452,10 @@ func _locked_reason(entry: Dictionary) -> String:
 	return "LOCKED"
 
 
-func _format_currency_tooltip(ledger: Object, cur_id: String) -> String:
-	if ledger == null or not ledger.has_method("get_tooltip_breakdown"):
+func _format_currency_tooltip(ledger: CurrencyLedgerScript, cur_id: String) -> String:
+	if ledger == null:
 		return ""
-	var info: Dictionary = ledger.call("get_tooltip_breakdown", cur_id)
+	var info: Dictionary = ledger.get_tooltip_breakdown(cur_id)
 	var lines := PackedStringArray()
 	lines.append("%s: %s" % [str(info.get("display_name", cur_id)), BigNumScript.fmt(float(info.get("balance", 0.0)))])
 	lines.append("Rate: %s   |   Peak: %s" % [

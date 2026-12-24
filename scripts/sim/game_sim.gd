@@ -297,6 +297,8 @@ func load_incremental_stage(
 			phase = VoxelTypes.GamePhase.SERVE
 	else:
 		phase = VoxelTypes.GamePhase.SERVE
+	if replay != null and not replay.is_playing():
+		replay.start_recording_for_sim(self)
 
 
 func sync_after_load() -> void:
@@ -840,6 +842,10 @@ func stop_replay_playback() -> void:
 
 func is_replay_playing() -> bool:
 	return replay != null and replay.is_playing()
+
+
+func has_valid_replay_recording() -> bool:
+	return replay != null and replay.is_recording() and replay._total_ticks > 0
 
 
 func try_unlock_evolution(evo_id: String) -> bool:

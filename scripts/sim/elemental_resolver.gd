@@ -516,18 +516,9 @@ func _trigger_overload(
 		"jumps": 0,
 	})
 
-	if grid.has_method("carve_crater"):
-		var crater_res: Dictionary = grid.call("carve_crater", world_pos, 3.5, 10, VoxelTypes.Element.FIRE, center.x * 31 + center.y * 17 + center.z)
-		_emit_crater_explosion(crater_res, world_pos, 3.5 * grid.voxel_size, 1, events)
-	else:
-		events.append({
-			"type": "explosion",
-			"pos": world_pos,
-			"radius": 3.5 * grid.voxel_size,
-			"chain_depth": 1,
-			"destroyed_count": 0,
-		})
-		_damage_sphere_fallback(grid, center, 3, 4, true, events)
+	var ov_seed: int = int(center.x * 31 + center.y * 17 + center.z) & 0x7FFFFFFF
+	var crater_res: Dictionary = grid.carve_crater(world_pos, 3.5, 10.0, VoxelTypes.Element.FIRE, ov_seed if ov_seed != 0 else 1)
+	_emit_crater_explosion(crater_res, world_pos, 3.5 * grid.voxel_size, 1, events)
 
 
 func _trigger_superconduct(
@@ -558,18 +549,9 @@ func _detonate_explosive_instant(
 	var break_res: Dictionary = grid.damage_cell(cell, 99, true)
 	_emit_damage_result(break_res, events)
 	var eff_r: int = maxi(2, radius_cells)
-	if grid.has_method("carve_crater"):
-		var crater_res: Dictionary = grid.call("carve_crater", wpos, float(eff_r), 12, VoxelTypes.Element.FIRE, cell.x * 73 + cell.z * 19)
-		_emit_crater_explosion(crater_res, wpos, float(eff_r) * grid.voxel_size, 0, events)
-	else:
-		events.append({
-			"type": "explosion",
-			"pos": wpos,
-			"radius": float(eff_r) * grid.voxel_size,
-			"chain_depth": 0,
-			"destroyed_count": 0,
-		})
-		_damage_sphere_fallback(grid, cell, eff_r, 4, false, events)
+	var exp_seed: int = int(cell.x * 73 + cell.z * 19) & 0x7FFFFFFF
+	var crater_res: Dictionary = grid.carve_crater(wpos, float(eff_r), 12.0, VoxelTypes.Element.FIRE, exp_seed if exp_seed != 0 else 1)
+	_emit_crater_explosion(crater_res, wpos, float(eff_r) * grid.voxel_size, 0, events)
 
 
 func _emit_crater_explosion(

@@ -204,21 +204,7 @@ static func fill_box_grouped(
 	group_id: int,
 	shielded: bool = false
 ) -> void:
-	if grid.has_method("fill_box_grouped"):
-		grid.fill_box_grouped(x0, y0, z0, x1, y1, z1, mat_id, group_id, shielded)
-		return
-	grid.fill_box(x0, y0, z0, x1, y1, z1, mat_id)
-	if shielded and grid.has_method("set_shielded"):
-		var min_x: int = maxi(0, x0)
-		var max_x: int = mini(grid.width - 1, x1)
-		var min_y: int = maxi(0, y0)
-		var max_y: int = mini(grid.height - 1, y1)
-		var min_z: int = maxi(0, z0)
-		var max_z: int = mini(grid.depth - 1, z1)
-		for z: int in range(min_z, max_z + 1):
-			for y: int in range(min_y, max_y + 1):
-				for x: int in range(min_x, max_x + 1):
-					grid.set_shielded(x, y, z, true, group_id)
+	grid.fill_box_grouped(x0, y0, z0, x1, y1, z1, mat_id, group_id, shielded)
 
 
 static func _set_grouped_voxel(
@@ -230,13 +216,8 @@ static func _set_grouped_voxel(
 	group_id: int,
 	shielded: bool = false
 ) -> void:
-	if grid.has_method("set_voxel_ex"):
-		var extra_flags: int = VoxelTypes.FLAG_SHIELDED if shielded else 0
-		grid.set_voxel_ex(x, y, z, mat_id, extra_flags, group_id)
-		return
-	grid.set_voxel(x, y, z, mat_id)
-	if shielded and grid.has_method("set_shielded"):
-		grid.set_shielded(x, y, z, true, group_id)
+	var extra_flags: int = VoxelTypes.FLAG_SHIELDED if shielded else 0
+	grid.set_voxel_ex(x, y, z, mat_id, extra_flags, group_id)
 
 
 # Builds 4-layer stratified destructible earth dynamically for any plot tier (64x48x80 .. 96x64x128):
@@ -767,92 +748,138 @@ static func place_crate_stack(
 #   Tier 3+ (Megaplot)        : X in [-22.5..22.5], Z in [-63.0..-3.0], colossal towering perimeter canyon skirt
 # Always flushes the batter's apron at APRON_GROUND_Y = 0.9375 with inlaid Home Plate at Z = +3.0
 # and foul-line corner lanterns matching each tier's exact width & backline.
-static func build_scenic_skirt(biome_id: int, plot_tier: int = 2) -> Dictionary:
+class _ScenicBuf extends RefCounted:
 	var transforms: Array[Transform3D] = []
-	var positions := PackedVector3Array()
-	var sizes := PackedVector3Array()
-	var colors := PackedColorArray()
-	var emissive := PackedFloat32Array()
+	var positions: PackedVector3Array = PackedVector3Array()
+	var sizes: PackedVector3Array = PackedVector3Array()
+	var colors: PackedColorArray = PackedColorArray()
+	var emissive: PackedFloat32Array = PackedFloat32Array()
 
-	var tier: int = clampi(plot_tier, 0, 3)
-	var spec: Dictionary = get_plot_spec(tier)
-	var vs: float = VoxelTypes.GRID_VOXEL_SIZE # 0.46875
-	var top_y: float = VoxelTypes.APRON_GROUND_Y # 0.9375
-	var origin: Vector3 = spec["origin"]
-	var grid_w: int = int(spec["w"])
-	var grid_d: int = int(spec["d"])
-	var grid_min_x: float = origin.x
-	var grid_max_x: float = grid_min_x + float(grid_w) * vs
-	var grid_min_z: float = origin.z
-	var grid_max_z: float = grid_min_z + float(grid_d) * vs # -3.0 across all tiers
-	var half_w: float = float(spec["half_w"])
-	var foul_z: float = float(spec["player_min_z"])
-	var play_max_x: float = float(spec["player_max_x"])
-	var play_max_z: float = float(spec["player_max_z"])
-	var court_max_z: float = float(spec["court_max_z"])
-	var spawn_z: float = VoxelTypes.PLAYER_SPAWN_POS.z # +3.0
-
-	# Biome color theme
-	var apron_col := Color("#9A9386")
-	var apron_alt := Color("#878073")
-	var cliff_col := Color("#8F775E")
-	var cliff_top := Color("#5A9B47")
-	var accent_col := Color("#C9A474")
-	var tree_col := Color("#396F3D")
-	var lantern_col := Color("#FFD066")
-	var line_col := Color("#EFECE4")
-
-	match biome_id:
-		VoxelTypes.BiomeId.INDUSTRIAL_DEPOT:
-			apron_col = Color("#4B505A")
-			apron_alt = Color("#3F444D")
-			cliff_col = Color("#6A7078")
-			cliff_top = Color("#8C929B")
-			accent_col = Color("#D69B2E")
-			tree_col = Color("#5A6878")
-			lantern_col = Color("#FFAA33")
-		VoxelTypes.BiomeId.NORDIC_FROSTSPIRE:
-			apron_col = Color("#C2D5E4")
-			apron_alt = Color("#A8C2D6")
-			cliff_col = Color("#6C8094")
-			cliff_top = Color("#EBF3FA")
-			accent_col = Color("#7ED4F5")
-			tree_col = Color("#2F5A4F")
-			lantern_col = Color("#72F0FF")
-		VoxelTypes.BiomeId.CLOCKWORK_GORGE:
-			apron_col = Color("#8E877B")
-			apron_alt = Color("#7A7368")
-			cliff_col = Color("#9A7553")
-			cliff_top = Color("#678D46")
-			accent_col = Color("#C98A42")
-			tree_col = Color("#466D38")
-			lantern_col = Color("#FFB844")
-		VoxelTypes.BiomeId.SUNSET_FORTRESS:
-			apron_col = Color("#857D76")
-			apron_alt = Color("#706963")
-			cliff_col = Color("#6E6566")
-			cliff_top = Color("#7A8447")
-			accent_col = Color("#C76D40")
-			tree_col = Color("#3E5E36")
-			lantern_col = Color("#FF9436")
-
-	var seed_val: int = 700 + biome_id * 97 + tier * 31
-
-	# Helper closure to append one box instance
-	var add_box := func(center: Vector3, box_size: Vector3, col: Color, emit: float = 0.0) -> void:
+	func add(center: Vector3, box_size: Vector3, col: Color, emit: float = 0.0) -> void:
 		transforms.append(Transform3D(Basis.IDENTITY.scaled(box_size), center))
 		positions.append(center)
 		sizes.append(box_size)
 		colors.append(col)
 		emissive.append(emit)
 
-	# 1. Batter's Apron deck (seamless join at grid_max_z = -3.0 out to court_max_z + 3.0, flush at 0.9375)
-	#    Uses 2x2 micro-voxel tiles (0.9375) on Tier 0 and 3x3 (1.40625) on Tiers 1..3+
-	#    so total MultiMesh instance count stays sleek (~950..1,350) across every monumental plot tier!
+
+static func build_scenic_skirt(biome_id: int, plot_tier: int = 2) -> Dictionary:
+	var tier: int = clampi(plot_tier, 0, 3)
+	var spec: Dictionary = get_plot_spec(tier)
+	var vs: float = VoxelTypes.GRID_VOXEL_SIZE # 0.46875
+	var origin: Vector3 = spec["origin"]
+	var grid_min_x: float = origin.x
+	var grid_max_x: float = grid_min_x + float(int(spec["w"])) * vs
+	var grid_min_z: float = origin.z
+	var grid_max_z: float = grid_min_z + float(int(spec["d"])) * vs # -3.0 across all tiers
+	var ctx: Dictionary = {
+		"biome_id": biome_id,
+		"tier": tier,
+		"vs": vs,
+		"top_y": VoxelTypes.APRON_GROUND_Y,
+		"grid_min_x": grid_min_x,
+		"grid_max_x": grid_max_x,
+		"grid_min_z": grid_min_z,
+		"grid_max_z": grid_max_z,
+		"half_w": float(spec["half_w"]),
+		"foul_z": float(spec["player_min_z"]),
+		"play_max_x": float(spec["player_max_x"]),
+		"play_max_z": float(spec["player_max_z"]),
+		"court_max_z": float(spec["court_max_z"]),
+		"apron_end_z": float(spec["court_max_z"]) + 3.0,
+		"spawn_z": VoxelTypes.PLAYER_SPAWN_POS.z,
+		"seed_val": 700 + biome_id * 97 + tier * 31,
+		"num_tiers_out": 4,
+		"height_scale": 0.88 if tier == 0 else (1.08 if tier == 1 else (1.24 if tier == 2 else 1.40)),
+		"tier_step_x": 2.6 if tier == 0 else (2.9 if tier == 1 else 3.2),
+	}
+	var cols: Dictionary = _scenic_biome_colors(biome_id)
+	var buf := _ScenicBuf.new()
+	_build_scenic_apron(buf, ctx, cols)
+	_build_scenic_canyon(buf, ctx, cols)
+	_build_scenic_horizon(buf, ctx, cols)
+	return {
+		"transforms": buf.transforms,
+		"positions": buf.positions,
+		"sizes": buf.sizes,
+		"colors": buf.colors,
+		"emissive": buf.emissive,
+		"voxel_size": vs,
+		"plot_tier": tier,
+	}
+
+
+static func _scenic_biome_colors(biome_id: int) -> Dictionary:
+	var cols: Dictionary = {
+		"apron_col": Color("#9A9386"),
+		"apron_alt": Color("#878073"),
+		"cliff_col": Color("#8F775E"),
+		"cliff_top": Color("#5A9B47"),
+		"accent_col": Color("#C9A474"),
+		"tree_col": Color("#396F3D"),
+		"lantern_col": Color("#FFD066"),
+		"line_col": Color("#EFECE4"),
+	}
+	match biome_id:
+		VoxelTypes.BiomeId.INDUSTRIAL_DEPOT:
+			cols["apron_col"] = Color("#4B505A")
+			cols["apron_alt"] = Color("#3F444D")
+			cols["cliff_col"] = Color("#6A7078")
+			cols["cliff_top"] = Color("#8C929B")
+			cols["accent_col"] = Color("#D69B2E")
+			cols["tree_col"] = Color("#5A6878")
+			cols["lantern_col"] = Color("#FFAA33")
+		VoxelTypes.BiomeId.NORDIC_FROSTSPIRE:
+			cols["apron_col"] = Color("#C2D5E4")
+			cols["apron_alt"] = Color("#A8C2D6")
+			cols["cliff_col"] = Color("#6C8094")
+			cols["cliff_top"] = Color("#EBF3FA")
+			cols["accent_col"] = Color("#7ED4F5")
+			cols["tree_col"] = Color("#2F5A4F")
+			cols["lantern_col"] = Color("#72F0FF")
+		VoxelTypes.BiomeId.CLOCKWORK_GORGE:
+			cols["apron_col"] = Color("#8E877B")
+			cols["apron_alt"] = Color("#7A7368")
+			cols["cliff_col"] = Color("#9A7553")
+			cols["cliff_top"] = Color("#678D46")
+			cols["accent_col"] = Color("#C98A42")
+			cols["tree_col"] = Color("#466D38")
+			cols["lantern_col"] = Color("#FFB844")
+		VoxelTypes.BiomeId.SUNSET_FORTRESS:
+			cols["apron_col"] = Color("#857D76")
+			cols["apron_alt"] = Color("#706963")
+			cols["cliff_col"] = Color("#6E6566")
+			cols["cliff_top"] = Color("#7A8447")
+			cols["accent_col"] = Color("#C76D40")
+			cols["tree_col"] = Color("#3E5E36")
+			cols["lantern_col"] = Color("#FF9436")
+	return cols
+
+
+static func _build_scenic_apron(buf: _ScenicBuf, ctx: Dictionary, cols: Dictionary) -> void:
+	var tier: int = int(ctx["tier"])
+	var vs: float = float(ctx["vs"])
+	var top_y: float = float(ctx["top_y"])
+	var grid_min_x: float = float(ctx["grid_min_x"])
+	var grid_max_x: float = float(ctx["grid_max_x"])
+	var grid_max_z: float = float(ctx["grid_max_z"])
+	var half_w: float = float(ctx["half_w"])
+	var foul_z: float = float(ctx["foul_z"])
+	var play_max_x: float = float(ctx["play_max_x"])
+	var play_max_z: float = float(ctx["play_max_z"])
+	var court_max_z: float = float(ctx["court_max_z"])
+	var apron_end_z: float = float(ctx["apron_end_z"])
+	var spawn_z: float = float(ctx["spawn_z"])
+	var seed_val: int = int(ctx["seed_val"])
+	var apron_col: Color = cols["apron_col"]
+	var apron_alt: Color = cols["apron_alt"]
+	var accent_col: Color = cols["accent_col"]
+	var lantern_col: Color = cols["lantern_col"]
+	var line_col: Color = cols["line_col"]
+
 	var tile: float = vs * (3.0 if tier >= 1 else 2.0)
 	var apron_min_x: float = grid_min_x - tile * 0.5
 	var nx: int = int(roundf((grid_max_x - grid_min_x + tile) / tile))
-	var apron_end_z: float = court_max_z + 3.0
 	var nz: int = int(ceilf((apron_end_z - grid_max_z) / tile))
 	for iz: int in range(nz):
 		var wz: float = grid_max_z + (float(iz) + 0.5) * tile
@@ -861,53 +888,57 @@ static func build_scenic_skirt(biome_id: int, plot_tier: int = 2) -> Dictionary:
 			var h: int = hash3(ix, 0, iz, seed_val)
 			var base_c: Color = apron_alt if (h % 3) == 0 else apron_col
 			var jit: float = 1.0 + (float(h % 17) / 16.0 - 0.5) * 0.09
-			var c := Color(
-				clampf(base_c.r * jit, 0.0, 1.0),
-				clampf(base_c.g * jit, 0.0, 1.0),
-				clampf(base_c.b * jit, 0.0, 1.0),
-				1.0
-			)
-			# Chalk sidelines along |X| = play_max_x, infield backline Z = play_max_z, out-of-bounds curb Z = court_max_z
+			var c := Color(clampf(base_c.r * jit, 0.0, 1.0), clampf(base_c.g * jit, 0.0, 1.0), clampf(base_c.b * jit, 0.0, 1.0), 1.0)
 			if absf(absf(wx) - play_max_x) < tile * 0.52 and wz <= play_max_z + 0.40:
 				c = line_col
 			elif absf(wz - play_max_z) < tile * 0.52 and absf(wx) <= play_max_x + 0.50:
 				c = accent_col
 			elif absf(wz - court_max_z) < tile * 0.52 and absf(wx) <= half_w + 0.35:
 				c = Color("#C9473A")
-			add_box.call(Vector3(wx, top_y * 0.5, wz), Vector3(tile - 0.02, top_y, tile - 0.02), c, 0.0)
+			buf.add(Vector3(wx, top_y * 0.5, wz), Vector3(tile - 0.02, top_y, tile - 0.02), c, 0.0)
 
-	# 1b. Inlaid crisp 0.46875 voxel Home Plate pentagon centered at (0, top_y, spawn_z = +3.0)
 	var plate_coords: Array[Vector2i] = [
 		Vector2i(-2, -1), Vector2i(-1, -1), Vector2i(0, -1), Vector2i(1, -1), Vector2i(2, -1),
 		Vector2i(-2, 0), Vector2i(-1, 0), Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0),
-		Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1),
-		Vector2i(0, 2),
+		Vector2i(-1, 1), Vector2i(0, 1), Vector2i(1, 1), Vector2i(0, 2),
 	]
 	for pc: Vector2i in plate_coords:
-		var px: float = float(pc.x) * vs
-		var pz: float = spawn_z + float(pc.y) * vs
-		add_box.call(Vector3(px, top_y + 0.025, pz), Vector3(vs - 0.015, 0.06, vs - 0.015), Color("#FAF8F2"), 0.35)
+		buf.add(Vector3(float(pc.x) * vs, top_y + 0.025, spawn_z + float(pc.y) * vs), Vector3(vs - 0.015, 0.06, vs - 0.015), Color("#FAF8F2"), 0.35)
 
-	# Subtle batter's box strike-line markers at Z = 0.0
 	var tick_x: float = minf(3.0, half_w * 0.36)
 	for bx_tick: float in [-tick_x, tick_x]:
-		add_box.call(Vector3(bx_tick, top_y + 0.02, VoxelTypes.STRIKE_Z), Vector3(vs * 1.4, 0.05, vs * 0.6), line_col, 0.25)
+		buf.add(Vector3(bx_tick, top_y + 0.02, VoxelTypes.STRIKE_Z), Vector3(vs * 1.4, 0.05, vs * 0.6), line_col, 0.25)
 
-	# 1c. Foul-line corner lantern pillars at X = ±(half_w + 0.25), Z = foul_z
 	for side: float in [-1.0, 1.0]:
-		add_box.call(Vector3(side * (half_w + 0.25), top_y + 0.65, foul_z), Vector3(0.60, 1.30, 0.60), accent_col, 0.0)
-		add_box.call(Vector3(side * (half_w + 0.25), top_y + 1.50, foul_z), Vector3(0.44, 0.44, 0.44), lantern_col, 1.8)
+		buf.add(Vector3(side * (half_w + 0.25), top_y + 0.65, foul_z), Vector3(0.60, 1.30, 0.60), accent_col, 0.0)
+		buf.add(Vector3(side * (half_w + 0.25), top_y + 1.50, foul_z), Vector3(0.44, 0.44, 0.44), lantern_col, 1.8)
 
-	# 2. Tier-scaled flanking monumental canyon perimeter framing (Tiers 0..3+)
+
+static func _build_scenic_canyon(buf: _ScenicBuf, ctx: Dictionary, cols: Dictionary) -> void:
+	var biome_id: int = int(ctx["biome_id"])
+	var tier: int = int(ctx["tier"])
+	var vs: float = float(ctx["vs"])
+	var top_y: float = float(ctx["top_y"])
+	var grid_min_z: float = float(ctx["grid_min_z"])
+	var grid_max_z: float = float(ctx["grid_max_z"])
+	var half_w: float = float(ctx["half_w"])
+	var court_max_z: float = float(ctx["court_max_z"])
+	var apron_end_z: float = float(ctx["apron_end_z"])
+	var seed_val: int = int(ctx["seed_val"])
+	var num_tiers_out: int = int(ctx["num_tiers_out"])
+	var height_scale: float = float(ctx["height_scale"])
+	var tier_step_x: float = float(ctx["tier_step_x"])
+	var cliff_col: Color = cols["cliff_col"]
+	var cliff_top: Color = cols["cliff_top"]
+	var accent_col: Color = cols["accent_col"]
+	var tree_col: Color = cols["tree_col"]
+	var lantern_col: Color = cols["lantern_col"]
+
 	var step_z: float = vs * (6.0 if tier >= 2 else 5.0)
-	var num_tiers_out: int = 4
-	var height_scale: float = 0.88 if tier == 0 else (1.08 if tier == 1 else (1.24 if tier == 2 else 1.40))
-	var tier_step_x: float = 2.6 if tier == 0 else (2.9 if tier == 1 else 3.2)
 	var z_cur: float = grid_min_z - 2.0
-	var z_end: float = apron_end_z
 	var depth_span: float = maxf(18.0, grid_max_z - grid_min_z)
 	var zi: int = 0
-	while z_cur <= z_end:
+	while z_cur <= apron_end_z:
 		var back_t: float = clampf((-z_cur - 3.0) / depth_span, 0.0, 1.0)
 		for side: float in [-1.0, 1.0]:
 			var s_idx: int = 0 if side < 0.0 else 1
@@ -919,33 +950,34 @@ static func build_scenic_skirt(biome_id: int, plot_tier: int = 2) -> Dictionary:
 				var col_w: float = tier_step_x * 0.96
 				var cx: float = side * (half_w + col_w * 0.5 + 0.45 + float(t_out) * tier_step_x)
 				var rock_jit: float = 1.0 + (float(h_hash % 13) / 12.0 - 0.5) * 0.14
-				var rc := Color(
-					clampf(cliff_col.r * rock_jit, 0.0, 1.0),
-					clampf(cliff_col.g * rock_jit, 0.0, 1.0),
-					clampf(cliff_col.b * rock_jit, 0.0, 1.0),
-					1.0
-				)
-				add_box.call(Vector3(cx, base_h * 0.5, z_cur), Vector3(col_w, base_h, step_z - 0.04), rc, 0.0)
-				add_box.call(Vector3(cx, base_h + 0.22, z_cur), Vector3(col_w + 0.06, 0.44, step_z - 0.03), cliff_top, 0.0)
-
-				# Scenic voxel pines / harbor cranes on outer tiers
+				var rc := Color(clampf(cliff_col.r * rock_jit, 0.0, 1.0), clampf(cliff_col.g * rock_jit, 0.0, 1.0), clampf(cliff_col.b * rock_jit, 0.0, 1.0), 1.0)
+				buf.add(Vector3(cx, base_h * 0.5, z_cur), Vector3(col_w, base_h, step_z - 0.04), rc, 0.0)
+				buf.add(Vector3(cx, base_h + 0.22, z_cur), Vector3(col_w + 0.06, 0.44, step_z - 0.03), cliff_top, 0.0)
 				if t_out >= 1 and z_cur < -6.0 and (h_hash % 7) == 0:
 					if biome_id == VoxelTypes.BiomeId.INDUSTRIAL_DEPOT:
-						add_box.call(Vector3(cx, base_h + 2.2, z_cur), Vector3(0.65, 4.0, 0.65), accent_col, 0.0)
-						add_box.call(Vector3(cx - side * 1.05, base_h + 4.1, z_cur), Vector3(2.6, 0.50, 0.55), accent_col, 0.0)
+						buf.add(Vector3(cx, base_h + 2.2, z_cur), Vector3(0.65, 4.0, 0.65), accent_col, 0.0)
+						buf.add(Vector3(cx - side * 1.05, base_h + 4.1, z_cur), Vector3(2.6, 0.50, 0.55), accent_col, 0.0)
 					else:
-						add_box.call(Vector3(cx, base_h + 1.10, z_cur), Vector3(0.50, 1.75, 0.50), Color("#634229"), 0.0)
-						add_box.call(Vector3(cx, base_h + 2.55, z_cur), Vector3(1.95, 1.45, 1.95), tree_col, 0.0)
-						add_box.call(Vector3(cx, base_h + 3.70, z_cur), Vector3(1.20, 1.20, 1.20), tree_col, 0.0)
-
-			# Voxelized boundary lantern bollards along X = ±(half_w + 0.35)
+						buf.add(Vector3(cx, base_h + 1.10, z_cur), Vector3(0.50, 1.75, 0.50), Color("#634229"), 0.0)
+						buf.add(Vector3(cx, base_h + 2.55, z_cur), Vector3(1.95, 1.45, 1.95), tree_col, 0.0)
+						buf.add(Vector3(cx, base_h + 3.70, z_cur), Vector3(1.20, 1.20, 1.20), tree_col, 0.0)
 			if (zi % 4) == 0 and z_cur >= grid_min_z + 2.0 and z_cur <= court_max_z:
-				add_box.call(Vector3(side * (half_w + 0.35), top_y + 0.65, z_cur), Vector3(0.44, 1.30, 0.44), cliff_col, 0.0)
-				add_box.call(Vector3(side * (half_w + 0.35), top_y + 1.48, z_cur), Vector3(0.32, 0.32, 0.32), lantern_col, 1.6)
+				buf.add(Vector3(side * (half_w + 0.35), top_y + 0.65, z_cur), Vector3(0.44, 1.30, 0.44), cliff_col, 0.0)
+				buf.add(Vector3(side * (half_w + 0.35), top_y + 1.48, z_cur), Vector3(0.32, 0.32, 0.32), lantern_col, 1.6)
 		z_cur += step_z
 		zi += 1
 
-	# 3. Distant stepped horizon backdrop behind grid_min_z
+
+static func _build_scenic_horizon(buf: _ScenicBuf, ctx: Dictionary, cols: Dictionary) -> void:
+	var grid_min_z: float = float(ctx["grid_min_z"])
+	var half_w: float = float(ctx["half_w"])
+	var num_tiers_out: int = int(ctx["num_tiers_out"])
+	var tier_step_x: float = float(ctx["tier_step_x"])
+	var height_scale: float = float(ctx["height_scale"])
+	var seed_val: int = int(ctx["seed_val"])
+	var cliff_col: Color = cols["cliff_col"]
+	var cliff_top: Color = cols["cliff_top"]
+
 	var horizon_span: float = half_w + float(num_tiers_out) * tier_step_x
 	var h_col_w: float = maxf(2.0, horizon_span / 10.5)
 	var h_steps: int = int(ceilf(horizon_span / h_col_w))
@@ -954,21 +986,6 @@ static func build_scenic_skirt(biome_id: int, plot_tier: int = 2) -> Dictionary:
 		var h_h: int = hash3(bx + 35, 7, 99, seed_val + 211)
 		var bh: float = (3.4 + float(h_h % 7) * 0.90 + absf(wx) * 0.12) * maxf(0.55, height_scale)
 		var rj: float = 1.0 + (float(h_h % 11) / 10.0 - 0.5) * 0.12
-		var bc := Color(
-			clampf(cliff_col.r * rj, 0.0, 1.0),
-			clampf(cliff_col.g * rj, 0.0, 1.0),
-			clampf(cliff_col.b * rj, 0.0, 1.0),
-			1.0
-		)
-		add_box.call(Vector3(wx, bh * 0.5, grid_min_z - 4.2), Vector3(h_col_w - 0.06, bh, 6.2), bc, 0.0)
-		add_box.call(Vector3(wx, bh + 0.26, grid_min_z - 4.2), Vector3(h_col_w - 0.02, 0.52, 6.24), cliff_top, 0.0)
-
-	return {
-		"transforms": transforms,
-		"positions": positions,
-		"sizes": sizes,
-		"colors": colors,
-		"emissive": emissive,
-		"voxel_size": vs,
-		"plot_tier": tier,
-	}
+		var bc := Color(clampf(cliff_col.r * rj, 0.0, 1.0), clampf(cliff_col.g * rj, 0.0, 1.0), clampf(cliff_col.b * rj, 0.0, 1.0), 1.0)
+		buf.add(Vector3(wx, bh * 0.5, grid_min_z - 4.2), Vector3(h_col_w - 0.06, bh, 6.2), bc, 0.0)
+		buf.add(Vector3(wx, bh + 0.26, grid_min_z - 4.2), Vector3(h_col_w - 0.02, 0.52, 6.24), cliff_top, 0.0)

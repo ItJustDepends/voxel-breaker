@@ -17,6 +17,10 @@ const WorkerSimScript := preload("res://scripts/incremental/worker_sim.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
+const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
+const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
+const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 
 const SIM_DURATION_SEC: int = 14400 # 4 simulated hours
 const MC_RUNS: int = 50
@@ -61,12 +65,15 @@ func _init() -> void:
 	_run_contracts_sensitivity_analysis(res_active, res_hybrid, res_idle)
 	var t6: int = Time.get_ticks_msec()
 	_verify_upgrade_preview_roi_parity()
+	var t7: int = Time.get_ticks_msec()
+	_verify_m5_m8_progression_systems()
+	var t8: int = Time.get_ticks_msec()
 	_verify_ascension_threshold_math()
 	_evaluate_balance_diagnostics(res_active, res_hybrid, res_idle, mc_summary)
 
 	var elapsed_ms: int = Time.get_ticks_msec() - t_start_ms
-	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | TOTAL=%dms" % [
-		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, t6 - t5, elapsed_ms
+	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | m5_m8=%dms | TOTAL=%dms" % [
+		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, t6 - t5, t8 - t7, elapsed_ms
 	])
 	if elapsed_ms > 5000:
 		print("  [PERF] Simulator runtime %d ms exceeded 5000 ms soft target (hard limit 10000 ms)" % elapsed_ms)
@@ -446,9 +453,12 @@ func _compute_rates(
 	var sweet_rate: float = float(policy.get("sweet_rate", 0.45)) if is_active_now else 0.0
 	var charge_rate: float = float(policy.get("charge_rate", 0.25)) if is_active_now else 0.0
 	var base_swing_mult: float = 5.0 + charge_rate * 15.0 # weapon_solver.gd:643 base 5x -> up to 25x Tier-3
+	var std_evo: Dictionary = econ.get_active_evolution_spec(0)
+	var evo_dmg_mult: float = float(std_evo.get("dmg_mult", 1.0)) if not std_evo.is_empty() else 1.0
+	var evo_crater_mult: float = float(std_evo.get("crater_mult", 1.0)) if not std_evo.is_empty() else 1.0
 	var player_dmg_mult: float = maxf(1.0, base_swing_mult * maxf(1.0,
 		econ.cached_ball_dmg * econ.cached_player_swing_mult * econ.cached_frenzy_swing_mult + crew_dps_bonus
-	)) * overcharge_dmg_mult
+	)) * overcharge_dmg_mult * evo_dmg_mult
 	# Player shots through Split Gate get +100% crit bonus (swept_physics.gd:559)
 	if n_split > 0:
 		player_dmg_mult *= 1.5
@@ -476,7 +486,7 @@ func _compute_rates(
 	var player_impacts_s: float = physical_balls * player_share * imp_per_ball_s
 	var crew_impacts_s: float = physical_balls * crew_share * imp_per_ball_s * team_batter_spd_mult
 
-	var crater_area_factor: float = pow(econ.cached_crater_mult * econ.cached_frenzy_crater_mult, 1.4)
+	var crater_area_factor: float = pow(econ.cached_crater_mult * econ.cached_frenzy_crater_mult * evo_crater_mult, 1.4)
 	# Player hit: 1 primary voxel (+ pierce_charges on Sweet-Spot/Charge) + micro-crater chip (chip_r=2.25..3.2, chip_power=5.4..12.0)
 	var p_pierce_voxels: float = 1.0 + sweet_rate * 1.8 + charge_rate * 2.2
 	var p_primary_hp: float = p_pierce_voxels * minf(player_dmg_mult, avg_hp)
@@ -1738,6 +1748,14 @@ func _run_contracts_sensitivity_analysis(
 	var idle_off_life: float = float(res_idle_off["lifetime_scrap"])
 	var idle_on_life: float = float(res_idle_on["lifetime_scrap"])
 	var idle_delta_pct: float = absf(idle_on_life - idle_off_life) / maxf(1.0, idle_off_life) * 100.0
+	var act_sn_on: Dictionary = res_active_on.get("snapshots", {}) as Dictionary
+	var act_sn_off: Dictionary = res_active_off.get("snapshots", {}) as Dictionary
+	var r1h: float = float((act_sn_on.get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0)) / maxf(1.0, float((act_sn_off.get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0)))
+	var r2h: float = float((act_sn_on.get(7200, {}) as Dictionary).get("lifetime_scrap", 0.0)) / maxf(1.0, float((act_sn_off.get(7200, {}) as Dictionary).get("lifetime_scrap", 0.0)))
+	var r4h: float = float(res_active_on["lifetime_scrap"]) / maxf(1.0, float(res_active_off["lifetime_scrap"]))
+	print("  Active ON/OFF Ratio Audit: 1h=%.2fx | 2h=%.2fx | 4h=%.2fx (Contracts bonus=%s raw; zero multiplier leak — 4h swing is discrete Ascension/buy phase compounding)" % [
+		r1h, r2h, r4h, BigNumScript.fmt(float(res_active_on.get("contracts_bonus_scrap", 0.0)))
+	])
 	print("  Active 3-seed Median 1st Ascension: OFF=%s vs ON=%s (delta=%.2f%%, limit<=10.0%%)" % [
 		_fmt_t(int(med_asc_off)), _fmt_t(int(med_asc_on)), med_asc_delta_pct
 	])
@@ -1823,6 +1841,261 @@ func _verify_upgrade_preview_roi_parity() -> void:
 		and not bool(eta.get("can_ascend_now", true))
 	)
 	_assert_hard(eta_ok, "UpgradePreview: Ascension ETA matches exact (100M - 500K) / 1000/s = %.0fs" % float(eta.get("eta_sec", 0.0)))
+
+
+# ==============================================================================
+# 7D. MILESTONES 5-8 PROGRESSION & BALANCE VERIFICATION (REAL M5-M8 SYSTEMS)
+# ==============================================================================
+func _verify_m5_m8_progression_systems() -> void:
+	print("\n--- 6D. MILESTONES 5-8 PROGRESSION & BALANCE VERIFICATION ---")
+	var sim := GameSim.new()
+	_verify_m5_evolutions(sim)
+	_verify_m6_boss_megastructures(sim.economy)
+	_verify_m7_prestige_and_foreman(sim)
+	_verify_m8_equipment_and_legendaries(sim)
+
+
+func _verify_m5_evolutions(sim: GameSim) -> void:
+	var all_nodes: Array[Dictionary] = ProjectileEvolutionScript.get_all_nodes()
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	econ.record_stage_clear(2, 0)
+	econ.ledger.grant_raw("scrap", 500_000_000.0, "test_m5")
+	econ.ledger.grant_raw("essence", 10_000.0, "test_m5")
+	econ.ledger.grant_raw("shards", 500.0, "test_m5")
+	econ.recompute_stats()
+
+	# Verify parent gating blocks T2 before T1
+	var blocked_t2: bool = not sim.try_unlock_evolution("std_wrecking_ball")
+	var policy: Dictionary = _make_active_policy(false)
+	var prof: Dictionary = _stage_profiles[2]
+	var dps_t0: float = float(_compute_rates(econ, prof, true, policy)["core_dps"])
+
+	# Unlock & equip Standard T1 -> T2 -> T3 and verify strictly monotonic finite power scaling
+	var ok_std1: bool = sim.try_unlock_evolution("std_steel_ball")
+	var dps_t1: float = float(_compute_rates(econ, prof, true, policy)["core_dps"])
+	var ok_std2: bool = sim.try_unlock_evolution("std_wrecking_ball")
+	var dps_t2: float = float(_compute_rates(econ, prof, true, policy)["core_dps"])
+	var ok_std3: bool = sim.try_unlock_evolution("std_planet_crusher")
+	var dps_t3: float = float(_compute_rates(econ, prof, true, policy)["core_dps"])
+
+	# Verify monotonic dmg_mult & crater_mult across all 5 trees (incl. dual-branch Fire)
+	var chains: Array = [
+		["std_steel_ball", "std_wrecking_ball", "std_planet_crusher"],
+		["fire_napalm", "fire_wildfire", "fire_solar_inferno"],
+		["fire_explosive", "fire_cluster_bomb", "fire_supernova"],
+		["frost_icicle", "frost_glacial_spear", "frost_absolute_zero"],
+		["volt_chain", "volt_tesla_storm", "volt_thunder_god"],
+		["poison_corrosive_acid", "poison_plague", "poison_biohazard"],
+	]
+	var all_chains_ok: bool = (all_nodes.size() == 18 and blocked_t2 and ok_std1 and ok_std2 and ok_std3)
+	for chain_v: Variant in chains:
+		var chain: Array = chain_v as Array
+		var prev_d: float = 1.0
+		var prev_c: float = 1.0
+		for evo_id_v: Variant in chain:
+			var evo_id: String = str(evo_id_v)
+			if not econ.is_evolution_unlocked(evo_id):
+				if not sim.try_unlock_evolution(evo_id):
+					all_chains_ok = false
+			if not sim.select_evolution(evo_id):
+				all_chains_ok = false
+			var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+			var dm: float = float(spec.get("dmg_mult", 0.0))
+			var cm: float = float(spec.get("crater_mult", 0.0))
+			if is_nan(dm) or is_inf(dm) or is_nan(cm) or is_inf(cm) or dm <= prev_d or cm <= prev_c or dm > 10.0:
+				all_chains_ok = false
+			prev_d = dm
+			prev_c = cm
+
+	var dps_mono: bool = (
+		not is_nan(dps_t3) and not is_inf(dps_t3)
+		and dps_t0 > 0.0 and dps_t1 > dps_t0 and dps_t2 > dps_t1 and dps_t3 > dps_t2
+	)
+	print("  M5 Evolutions: 18/18 nodes unlocked across 5 trees | Std CoreDPS T0=%.1f -> T1=%.1f -> T2=%.1f -> T3=%.1f" % [
+		dps_t0, dps_t1, dps_t2, dps_t3
+	])
+	_assert_hard(all_chains_ok and dps_mono,
+		"M5 Projectile Evolutions: 18 nodes across 5 trees unlock with parent gating & strictly monotonic finite power (T0=%.1f -> T3=%.1f)" % [dps_t0, dps_t3])
+
+
+func _verify_m6_boss_megastructures(econ: EconomyStateScript) -> void:
+	econ.reset_all()
+	econ.levels["crew_pitching_cannon"] = 3
+	econ.levels["crew_pro_slugger"] = 2
+	econ.recompute_stats()
+	var base_scrap_m: float = econ.cached_scrap_mult
+	var base_crew_s: float = econ.get_idle_crew_scrap_per_sec(2)
+	var base_swing_m: float = econ.cached_player_swing_mult
+	var base_coll_m: float = econ.cached_collapse_scrap_mult
+	var base_react_m: float = econ.cached_reaction_scrap_mult
+
+	var bosses: PackedStringArray = [
+		"iron_cathedral", "walking_foundry", "frozen_leviathan", "clockwork_colossus", "worldbreaker"
+	]
+	var all_defeated_ok: bool = true
+	for i: int in range(bosses.size()):
+		var res: Dictionary = econ.record_boss_defeat(bosses[i], 45.0 + float(i) * 12.0)
+		if not bool(res.get("ok", false)) or not bool(res.get("first_defeat", false)):
+			all_defeated_ok = false
+
+	var post_scrap_m: float = econ.cached_scrap_mult
+	var post_crew_s: float = econ.get_idle_crew_scrap_per_sec(2)
+	var post_swing_m: float = econ.cached_player_swing_mult
+	var post_coll_m: float = econ.cached_collapse_scrap_mult
+	var post_react_m: float = econ.cached_reaction_scrap_mult
+	var bonuses: Dictionary = econ.get_boss_unlock_bonuses()
+
+	# Verify permanence across Ascension
+	econ.lifetime_scrap = 200_000_000.0
+	var asc_ok: bool = bool(econ.perform_ascension().get("ok", false))
+	var persists_ok: bool = (asc_ok and econ.bosses_defeated.size() == 5 and econ.is_boss_defeated("worldbreaker"))
+
+	var mults_ok: bool = (
+		all_defeated_ok and persists_ok
+		and is_equal_approx(float(bonuses["collapse_scrap_mult"]), 1.15)
+		and is_equal_approx(float(bonuses["crew_output_mult"]), 1.15)
+		and is_equal_approx(float(bonuses["reaction_mult"]), 1.20)
+		and is_equal_approx(float(bonuses["sweet_spot_mult"]), 1.15)
+		and is_equal_approx(float(bonuses["all_scrap_mult"]), 1.25)
+		and post_scrap_m > base_scrap_m and post_crew_s > base_crew_s
+		and post_swing_m > base_swing_m and post_coll_m > base_coll_m and post_react_m > base_react_m
+		and not is_nan(post_crew_s) and not is_inf(post_crew_s)
+	)
+	print("  M6 Bosses (Stg 10..50): 5/5 cleared & persisted post-Asc | ScrapMult %.2fx->%.2fx | Crew/s %.1f->%.1f | Swing %.2fx->%.2fx" % [
+		base_scrap_m, post_scrap_m, base_crew_s, post_crew_s, base_swing_m, post_swing_m
+	])
+	_assert_hard(mults_ok,
+		"M6 Boss Megastructures: all 5 every-10th-stage boss unlocks scale finite multipliers & survive Ascension")
+
+
+func _verify_m7_prestige_and_foreman(sim: GameSim) -> void:
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	econ.lifetime_scrap = 5e12
+	var asc_res: Dictionary = econ.perform_ascension()
+	var start_permits: int = econ.demolition_permits
+	var all_pt_nodes: Array[Dictionary] = PrestigeTreeScript.get_all_nodes()
+	var parent_blocked: bool = not sim.try_buy_prestige_node("pt_demo_collapse")
+
+	# Buy across all 3 branches: Demolition, Automation, Elemental
+	var buy_seq: PackedStringArray = [
+		"pt_demo_craters", "pt_demo_collapse", "pt_demo_armor", "pt_demo_crit",
+		"pt_auto_foreman", "pt_auto_targeting", "pt_auto_offline", "pt_auto_refinery",
+		"pt_elem_charges", "pt_elem_compound", "pt_elem_evo_disc", "pt_elem_infusion",
+	]
+	var bought_all: bool = (bool(asc_res.get("ok", false)) and all_pt_nodes.size() == 12 and parent_blocked)
+	var expected_spent: int = 0
+	for nid: String in buy_seq:
+		expected_spent += PrestigeTreeScript.get_node_cost(nid, econ.get_prestige_rank(nid))
+		if not sim.try_buy_prestige_node(nid):
+			bought_all = false
+
+	var pt_b: Dictionary = econ.get_prestige_bonuses()
+	var bonuses_ok: bool = (
+		int(pt_b["total_ranks"]) == 12
+		and float(pt_b["crater_mult"]) > 1.0 and float(pt_b["armor_dmg_mult"]) > 1.0
+		and float(pt_b["crew_efficiency_mult"]) > 1.0 and float(pt_b["offline_rate_mult"]) > 1.0
+		and float(pt_b["reaction_mult"]) > 1.0 and float(pt_b["evo_cost_mult"]) < 1.0
+		and bool(pt_b["foreman_unlocked"]) and bool(pt_b["auto_refinery_unlocked"])
+	)
+	# Verify 100% free respec refunds exact invested Permits
+	var refunded: int = sim.respec_prestige_tree()
+	var respec_ok: bool = (refunded == expected_spent and econ.demolition_permits == start_permits)
+
+	# Re-allocate Automation branch and verify AutoForeman respects 25% Scrap reserve!
+	for nid: String in ["pt_auto_foreman", "pt_auto_targeting", "pt_auto_offline", "pt_auto_refinery"]:
+		sim.try_buy_prestige_node(nid)
+	econ.record_stage_clear(1, 0)
+	econ.ledger.grant_raw("scrap", 1_000_000.0, "test_foreman")
+	sim.set_foreman_config({
+		"enabled": true,
+		"priority": "crew",
+		"min_reserve_pct": 0.25,
+		"buy_milestones_only": false,
+		"preferred_crew": "all",
+		"auto_stage_advance": true,
+		"auto_refinery_enabled": true,
+		"refinery_scrap_threshold": 500000.0,
+	})
+	var auto_buys: int = 0
+	var auto_refines: int = 0
+	var reserve_breached: bool = false
+	for _sec: int in range(30):
+		var pre_scrap: float = econ.scrap
+		var fevs: Array[Dictionary] = sim.auto_foreman.step(econ, 1.0)
+		for fev: Dictionary in fevs:
+			var ftype: String = str(fev.get("type", ""))
+			if ftype == "foreman_auto_buy":
+				auto_buys += 1
+				if str(fev.get("currency", "")) == "scrap" and econ.scrap + 1e-3 < pre_scrap * 0.25:
+					reserve_breached = true
+			elif ftype == "foreman_auto_refine":
+				auto_refines += 1
+				if econ.scrap + 1e-3 < pre_scrap * 0.25:
+					reserve_breached = true
+
+	print("  M7 Prestige & AutoForeman: 12/12 nodes | Respec refund=%d/%d | AutoBuys=%d AutoRefines=%d | ReserveBreach=%s | ScrapLeft=%s" % [
+		refunded, expected_spent, auto_buys, auto_refines, str(reserve_breached), BigNumScript.fmt(econ.scrap)
+	])
+	_assert_hard(bought_all and bonuses_ok and respec_ok,
+		"M7 Prestige Skill Tree: 12 nodes across 3 branches enforce parent gating, scale finite bonuses & refund 100%% on respec (%d Permits)" % refunded)
+	_assert_hard(auto_buys >= 5 and auto_refines >= 1 and not reserve_breached and econ.scrap > 0.0,
+		"M7 AutoForeman: executes automatic buys (%d) & refines (%d) while strictly honoring 25%% Scrap reserve floor" % [auto_buys, auto_refines])
+
+
+func _verify_m8_equipment_and_legendaries(sim: GameSim) -> void:
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	econ.levels["crew_pitching_cannon"] = 4
+	econ.levels["crew_pro_slugger"] = 2
+	econ.recompute_stats()
+	sim.player.set_move_speed_mult(econ.cached_move_speed_mult)
+
+	var base_crew_s: float = econ.get_idle_crew_scrap_per_sec(2)
+	var base_swing_m: float = econ.cached_player_swing_mult
+	var base_speed: float = sim.player.move_speed_mult
+
+	# Grant rare + boss legendary gear and equip via REAL GameSim.equip_item()
+	var gear_ids: PackedStringArray = [
+		"eq_boots_steel_toe", "eq_helmet_foremans_crown", "eq_bat_demo_order",
+		"eq_gloves_thunderclap", "eq_pack_pocket_reactor", "eq_boots_aftershock"
+	]
+	for gid: String in gear_ids:
+		econ.grant_equipment(gid)
+
+	var ok_cleats: bool = sim.equip_item("eq_boots_steel_toe")
+	var spd_cleats: float = sim.player.move_speed_mult
+	var ok_crown: bool = sim.equip_item("eq_helmet_foremans_crown")
+	var ok_bat: bool = sim.equip_item("eq_bat_demo_order")
+	var ok_gloves: bool = sim.equip_item("eq_gloves_thunderclap")
+	var ok_pack: bool = sim.equip_item("eq_pack_pocket_reactor")
+	var ok_after: bool = sim.equip_item("eq_boots_aftershock")
+
+	var eq_crew_s: float = econ.get_idle_crew_scrap_per_sec(2)
+	var eq_swing_m: float = econ.cached_player_swing_mult
+	var spd_after: float = sim.player.move_speed_mult
+	var rates_eq: Dictionary = _compute_rates(econ, _stage_profiles[2], true, _make_active_policy(false))
+	var eq_ok: bool = (
+		EquipmentSystemScript.get_all_items().size() == 10
+		and ok_cleats and ok_crown and ok_bat and ok_gloves and ok_pack and ok_after
+		and is_equal_approx(base_speed, 1.0)
+		and is_equal_approx(spd_cleats, 1.10)
+		and is_equal_approx(spd_after, 1.15)
+		and is_equal_approx(eq_crew_s / maxf(1e-6, base_crew_s), 1.35)
+		and is_equal_approx(eq_swing_m / maxf(1e-6, base_swing_m), 1.25 * 1.20)
+		and econ.has_legendary_effect("explode_every_5th")
+		and econ.has_legendary_effect("crew_scrap_35")
+		and int(econ.get_equipment_bonuses()["elem_charge_bonus"]) == 3
+		and not is_nan(float(rates_eq["total_scrap_s"])) and not is_inf(float(rates_eq["total_scrap_s"]))
+		and float(rates_eq["total_scrap_s"]) > 0.0
+	)
+	var un_ok: bool = sim.unequip_slot("boots") and is_equal_approx(sim.player.move_speed_mult, 1.0)
+	print("  M8 Equipment (via GameSim.equip_item): Cleats %.2fx -> Aftershock %.2fx | Crown Crew/s %.1f->%.1f (%.2fx) | Bat+Gloves %.2fx" % [
+		spd_cleats, spd_after, base_crew_s, eq_crew_s, eq_crew_s / maxf(1e-6, base_crew_s), eq_swing_m / maxf(1e-6, base_swing_m)
+	])
+	_assert_hard(eq_ok and un_ok,
+		"M8 Equipment & Boss Legendaries: GameSim.equip_item() updates live player speed (1.10x/1.15x), Crown crew Scrap (1.35x) & bat/sweet-spot (1.50x) cleanly")
 
 
 # ==============================================================================

@@ -9,6 +9,8 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 
 signal resume_requested
@@ -60,6 +62,8 @@ var _master_slider: HSlider
 var _master_pct: Label
 var _sfx_slider: HSlider
 var _sfx_pct: Label
+var _music_slider: HSlider
+var _music_pct: Label
 var _rumble_chk: CheckButton
 
 var _heading: Label
@@ -157,16 +161,16 @@ func set_import_status(ok: bool, msg: String) -> void:
 		_validated_import_str = ""
 
 
-func _refresh_trail_buttons(econ: Object) -> void:
+func _refresh_trail_buttons(econ: EconomyStateScript) -> void:
 	if econ == null or _trail_btns.is_empty():
 		return
-	var active_id: String = str(econ.get("cosmetic_trail_id")) if "cosmetic_trail_id" in econ else "default"
+	var active_id: String = econ.cosmetic_trail_id
 	for tdef: Dictionary in BalanceConfigScript.COSMETIC_TRAILS:
 		var tid: String = str(tdef["id"])
 		if not _trail_btns.has(tid):
 			continue
 		var btn: Button = _trail_btns[tid]
-		var unlocked: bool = true if tid == "default" else (bool(econ.call("is_trail_unlocked", tid)) if econ.has_method("is_trail_unlocked") else false)
+		var unlocked: bool = true if tid == "default" else econ.is_trail_unlocked(tid)
 		var equipped: bool = (tid == active_id)
 		var label_name: String = str(tdef.get("name", tid))
 		var unlock_hint: String = str(tdef.get("unlock_hint", ""))
@@ -182,15 +186,15 @@ func _refresh_trail_buttons(econ: Object) -> void:
 			btn.add_theme_color_override("font_color", COL_MUTED)
 
 
-func _get_manager() -> Node:
-	return get_node_or_null("/root/SettingsManager")
+func _get_manager() -> SettingsManagerScript:
+	return get_node_or_null("/root/SettingsManager") as SettingsManagerScript
 
 
 func _sync_from_manager() -> void:
 	var mgr := _get_manager()
-	if mgr == null or not mgr.has_method("get_settings"):
+	if mgr == null:
 		return
-	var cfg: Dictionary = mgr.call("get_settings")
+	var cfg: Dictionary = mgr.get_settings()
 	_syncing_ui = true
 
 	_window_opt.selected = clampi(int(cfg.get("window_mode", 0)), 0, 2)
@@ -214,6 +218,10 @@ func _sync_from_manager() -> void:
 	_sfx_slider.value = s_vol
 	_sfx_pct.text = "%d%%" % int(round(s_vol * 100.0))
 
+	var mu_vol := clampf(float(cfg.get("music_vol", 0.65)), 0.0, 1.0)
+	_music_slider.value = mu_vol
+	_music_pct.text = "%d%%" % int(round(mu_vol * 100.0))
+
 	_rumble_chk.button_pressed = bool(cfg.get("rumble_enabled", true))
 
 	_motion.button_pressed = bool(cfg.get("reduce_menu_motion", false))
@@ -224,8 +232,8 @@ func _apply_setting(key: String, value: Variant) -> void:
 	if _syncing_ui:
 		return
 	var mgr := _get_manager()
-	if mgr != null and mgr.has_method("set_setting"):
-		mgr.call("set_setting", key, value, true)
+	if mgr != null:
+		mgr.set_setting(key, value, true)
 
 
 func _build_ui() -> void:
@@ -479,6 +487,29 @@ func _build_audio_section(right: VBoxContainer) -> void:
 	_sfx_pct.custom_minimum_size = Vector2(46, 0)
 	_sfx_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	sfx_row.add_child(_sfx_pct)
+
+	aud_grid.add_child(_make_row_label("Music Volume"))
+	var music_row := HBoxContainer.new()
+	music_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	music_row.add_theme_constant_override("separation", 10)
+	aud_grid.add_child(music_row)
+
+	_music_slider = HSlider.new()
+	_music_slider.min_value = 0.0
+	_music_slider.max_value = 1.0
+	_music_slider.step = 0.05
+	_music_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_music_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_music_slider.value_changed.connect(func(val: float) -> void:
+		_music_pct.text = "%d%%" % int(round(val * 100.0))
+		_apply_setting("music_vol", val)
+	)
+	music_row.add_child(_music_slider)
+
+	_music_pct = _make_label("65%", 14, COL_TEXT)
+	_music_pct.custom_minimum_size = Vector2(46, 0)
+	_music_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	music_row.add_child(_music_pct)
 
 	aud_grid.add_child(_make_row_label("Controller Rumble"))
 	_rumble_chk = CheckButton.new()

@@ -46,6 +46,7 @@ const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const MusicDirectorScript := preload("res://scripts/view/music_director.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -82,6 +83,7 @@ func _init() -> void:
 	_test_milestone6_boss_megastructures_and_modifiers()
 	_test_milestone7_prestige_tree_and_auto_foreman()
 	_test_milestone8_equipment_museum_and_custom_vox()
+	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
 	print("=== Sim Test Results: %d passed, %d failed ===" % [_passed, _failed])
@@ -3147,3 +3149,155 @@ func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 		"F6 CustomStageLoader & GameSim .vox: legend=10, sample loaded (%d cores, %d vox), invalid rejected with 0 grid clobber"
 		% [vox_cores, vox_rem]
 	)
+
+
+# ==============================================================================
+# 27. Wave 1 Steam Polish: Auto-Record Replays, MusicDirector & Hygiene Gate
+# ==============================================================================
+func _test_wave1_polish_and_architecture_hygiene() -> void:
+	print("--- Wave 1 Steam Polish: Auto-Record Replays, MusicDirector & Hygiene Gate ---")
+
+	# 1) Auto-Record Replays on stage load & has_valid_replay_recording()
+	var sim_r := GameSim.new()
+	sim_r.load_incremental_stage(0, 0, 1, false)
+	var auto_rec_started: bool = sim_r.replay.is_recording()
+	var valid_before_step: bool = sim_r.has_valid_replay_recording()
+	for _t: int in range(12):
+		sim_r.step(DT)
+	var valid_after_step: bool = sim_r.has_valid_replay_recording()
+	var rec_snap: Dictionary = sim_r.stop_replay_recording()
+	var play_ok: bool = sim_r.start_replay_playback(rec_snap)
+	var rec_not_clobbering_play: bool = sim_r.is_replay_playing() and not sim_r.replay.is_recording()
+	sim_r.stop_replay_playback()
+	_assert(
+		auto_rec_started and not valid_before_step and valid_after_step and play_ok and rec_not_clobbering_play,
+		"Wave1 Auto-Record Replays: auto-starts on stage load, valid after 12 ticks (%d) & playback never clobbered"
+		% int(rec_snap.get("total_ticks", 0))
+	)
+
+	# 2) MusicDirector 4-stem synthesis (bar-locked 32 kHz LOOP_FORWARD) & adaptive state mixing
+	var stems: Dictionary = MusicDirectorScript.build_all_stems()
+	var stems_ok: bool = (stems.size() == 4)
+	for sname: StringName in MusicDirectorScript.STEM_NAMES:
+		var wav: AudioStreamWAV = stems.get(sname, null) as AudioStreamWAV
+		if (
+			wav == null
+			or wav.mix_rate != MusicDirectorScript.SAMPLE_RATE
+			or wav.loop_mode != AudioStreamWAV.LOOP_FORWARD
+			or wav.loop_end != MusicDirectorScript.LOOP_SAMPLES
+			or wav.data.size() != MusicDirectorScript.LOOP_SAMPLES * 2
+		):
+			stems_ok = false
+	var md: Node = MusicDirectorScript.new()
+	root.add_child(md)
+	for _i: int in range(30):
+		md.call("sync_music_state", VoxelTypes.GamePhase.TITLE, 0, false, false, 0.08)
+	var g_title: PackedFloat32Array = md.call("get_stem_gains").duplicate()
+	for _i: int in range(30):
+		md.call("sync_music_state", VoxelTypes.GamePhase.PLAYING, 15, true, false, 0.08)
+	var g_hype: PackedFloat32Array = md.call("get_stem_gains").duplicate()
+	for _i: int in range(30):
+		md.call("sync_music_state", VoxelTypes.GamePhase.PLAYING, 4, false, true, 0.08)
+	var g_boss: PackedFloat32Array = md.call("get_stem_gains").duplicate()
+	md.call("set_music_volume_linear", 0.42)
+	var vol_set_ok: bool = is_equal_approx(float(md.get("_music_vol")), 0.42)
+	md.free()
+	_assert(
+		stems_ok
+		and g_title[0] > 0.70 and g_title[1] < 0.40
+		and g_hype[1] > 0.85 and g_hype[2] > 0.85
+		and g_boss[3] > 0.85 and g_boss[1] < 0.75
+		and vol_set_ok,
+		"Wave1 MusicDirector: 4 bar-locked 32kHz stems synthesized, Title/Hype/Boss fades verified & 0 leaks"
+	)
+
+	# 3) Architecture & Hygiene Gate: line caps, 35.00 KB caps, 0 first-party has_method, 0 stray verify_*.gd
+	var line_caps: Dictionary = {
+		"res://scripts/incremental/save_manager.gd": 950,
+		"res://scripts/sim/sim_event_ingestor.gd": 1000,
+		"res://scripts/incremental/economy_state.gd": 1200,
+		"res://scripts/sim/game_sim.gd": 1200,
+	}
+	var line_budget_ok: bool = true
+	var line_fail_msg: String = ""
+	for p: String in line_caps.keys():
+		var fa: FileAccess = FileAccess.open(p, FileAccess.READ)
+		if fa == null:
+			line_budget_ok = false
+			line_fail_msg = "missing " + p
+			break
+		var ln_cnt: int = fa.get_as_text().split("\n").size()
+		fa.close()
+		if ln_cnt >= int(line_caps[p]):
+			line_budget_ok = false
+			line_fail_msg = "%s=%dL>=%dL" % [p, ln_cnt, int(line_caps[p])]
+			break
+
+	var byte_caps: Array[String] = [
+		"res://scripts/ui/hud.gd",
+		"res://scripts/view/arena_controller.gd",
+		"res://scripts/view/audio_manager.gd",
+	]
+	var byte_budget_ok: bool = true
+	var byte_fail_msg: String = ""
+	for bp: String in byte_caps:
+		var fa2: FileAccess = FileAccess.open(bp, FileAccess.READ)
+		if fa2 == null or fa2.get_length() > 35840:
+			byte_budget_ok = false
+			byte_fail_msg = "%s=%dB" % [bp, fa2.get_length() if fa2 != null else -1]
+			break
+		fa2.close()
+
+	var first_party_has_method: Array[String] = []
+	var stray_verify: Array[String] = []
+	_scan_hygiene_dir("res://scripts", first_party_has_method, stray_verify)
+	_scan_hygiene_dir("res://tests", [], stray_verify)
+	var root_dir: DirAccess = DirAccess.open("res://")
+	if root_dir != null:
+		root_dir.list_dir_begin()
+		var rf: String = root_dir.get_next()
+		while not rf.is_empty():
+			if not root_dir.current_is_dir() and rf.begins_with("verify_") and rf.ends_with(".gd"):
+				stray_verify.append(rf)
+			rf = root_dir.get_next()
+		root_dir.list_dir_end()
+	_assert(
+		line_budget_ok and byte_budget_ok and first_party_has_method.is_empty() and stray_verify.is_empty(),
+		"Wave1 Hygiene Gate: line caps (%s), <=35KB caps (%s), 0 first-party has_method (%d), 0 stray verify_*.gd (%d)"
+		% [
+			"OK" if line_budget_ok else line_fail_msg,
+			"OK" if byte_budget_ok else byte_fail_msg,
+			first_party_has_method.size(),
+			stray_verify.size(),
+		]
+	)
+
+
+func _scan_hygiene_dir(dir_path: String, out_has_method: Array, out_stray_verify: Array) -> void:
+	var d: DirAccess = DirAccess.open(dir_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var fn: String = d.get_next()
+	while not fn.is_empty():
+		if not fn.begins_with("."):
+			var full: String = dir_path.path_join(fn)
+			if d.current_is_dir():
+				_scan_hygiene_dir(full, out_has_method, out_stray_verify)
+			elif fn.ends_with(".gd"):
+				if fn.begins_with("verify_"):
+					out_stray_verify.append(full)
+				if out_has_method != null and dir_path.begins_with("res://scripts"):
+					var fa: FileAccess = FileAccess.open(full, FileAccess.READ)
+					if fa != null:
+						var lines: PackedStringArray = fa.get_as_text().split("\n")
+						fa.close()
+						for li: int in range(lines.size()):
+							var s: String = lines[li].strip_edges()
+							if s.begins_with("#") or not s.contains("has_method("):
+								continue
+							if s.contains("_steam.has_method(") or s.contains("kernel.has_method(") or s.contains("_shared_kernel.has_method(") or s.contains("ClassDB.class_has_method("):
+								continue
+							out_has_method.append("%s:%d" % [full, li + 1])
+		fn = d.get_next()
+	d.list_dir_end()

@@ -11,6 +11,7 @@ const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
+const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
@@ -37,6 +38,7 @@ var foreman_report: ForemanReportScript
 var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
+var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 
 var _paused: bool = false
@@ -169,6 +171,12 @@ func _ready() -> void:
 		museum_panel.name = "MuseumPanel"
 		add_child(museum_panel)
 
+	command_deck = get_node_or_null("CommandDeckBar") as CommandDeckBarScript
+	if command_deck == null:
+		command_deck = CommandDeckBarScript.new()
+		command_deck.name = "CommandDeckBar"
+		add_child(command_deck)
+
 	_connect_signals()
 	_apply_m4_economy_settings()
 	if foreman_report != null and not sim.last_away_report.is_empty():
@@ -181,6 +189,8 @@ func _ready() -> void:
 		_apply_look_settings(cfg)
 		sim.set_tempo_preset(int(cfg.get("gameplay_tempo", VoxelTypes.TempoPreset.BALANCED)))
 		arena.apply_graphics_settings(cfg)
+		if arena.audio != null:
+			arena.audio.set_music_volume_linear(float(cfg.get("music_vol", 0.65)))
 	arena.warm_up_shaders()
 
 	# Populate backdrop behind the Title screen if grid is empty (O(1) check)
@@ -260,6 +270,9 @@ func _connect_signals() -> void:
 		museum_panel.play_sample_vox_requested.connect(_on_play_sample_vox_requested)
 		museum_panel.play_custom_vox_path_requested.connect(_on_play_custom_vox_path_requested)
 		museum_panel.closed.connect(_on_museum_closed)
+
+	if command_deck != null:
+		command_deck.panel_selected.connect(_open_panel_by_id)
 
 	if settings_menu != null:
 		settings_menu.resume_requested.connect(_on_resume_requested)
@@ -342,6 +355,19 @@ func _input(event: InputEvent) -> void:
 
 	if _paused or sim == null or arena == null:
 		return
+
+	# Gamepad LB/RB tab cycling across unified CommandDeckBar when any overlay panel is open
+	if _is_any_panel_open() and command_deck != null and event is InputEventJoypadButton:
+		var deck_jb := event as InputEventJoypadButton
+		if deck_jb.pressed:
+			if deck_jb.button_index == JOY_BUTTON_LEFT_SHOULDER:
+				command_deck.cycle_panel(-1)
+				get_viewport().set_input_as_handled()
+				return
+			elif deck_jb.button_index == JOY_BUTTON_RIGHT_SHOULDER:
+				command_deck.cycle_panel(1)
+				get_viewport().set_input_as_handled()
+				return
 
 	# Non-pausing Live Demolition Shop toggle (Tab / E / Gamepad Y)
 	if _has_shop_action and _is_action_just_pressed_event(event, "toggle_shop"):
@@ -560,6 +586,10 @@ func _process(delta: float) -> void:
 
 	if arena != null:
 		arena.sync_from_sim(sim, _pending_events, render_dt)
+		if arena.audio != null:
+			var frenzy_on: bool = sim.economy != null and not sim.economy.active_frenzies.is_empty()
+			var boss_on: bool = sim.boss != null and sim.boss.is_active()
+			arena.audio.sync_music_state(sim.phase, sim.combo, frenzy_on, boss_on, render_dt)
 	if hud != null:
 		hud.update_from_sim(sim, _pending_events)
 		var cam: Camera3D = get_viewport().get_camera_3d()
@@ -769,6 +799,7 @@ func _toggle_shop() -> void:
 		_refresh_shop_drawer()
 		shop_drawer.open_drawer()
 		_update_mouse_capture()
+		_sync_command_deck()
 		if hud != null:
 			hud.set_shop_open_state(true)
 		if arena != null:
@@ -777,6 +808,7 @@ func _toggle_shop() -> void:
 
 func _on_shop_closed() -> void:
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
 		hud.set_shop_open_state(false)
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
@@ -804,6 +836,7 @@ func _close_foreman_silent() -> void:
 
 func _on_foreman_closed() -> void:
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
@@ -819,6 +852,7 @@ func _close_evolution_silent() -> void:
 
 func _on_evolution_closed() -> void:
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
@@ -834,6 +868,7 @@ func _close_prestige_silent() -> void:
 
 func _on_prestige_closed() -> void:
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
@@ -849,6 +884,7 @@ func _close_museum_silent() -> void:
 
 func _on_museum_closed() -> void:
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 
@@ -861,12 +897,53 @@ func _is_any_panel_open() -> bool:
 	return _is_shop_open() or _is_modal_panel_open()
 
 
+func _get_active_panel_id() -> String:
+	if _is_shop_open():
+		return "shop"
+	if _is_foreman_open():
+		return "foreman"
+	if _is_evolution_open():
+		return "evolve"
+	if _is_prestige_open():
+		return "prestige"
+	if _is_museum_open():
+		return "museum"
+	return ""
+
+
+func _sync_command_deck() -> void:
+	if command_deck == null:
+		return
+	var active_id: String = "" if _paused else _get_active_panel_id()
+	var econ := sim.economy if sim != null else null
+	command_deck.sync_state(active_id, econ)
+
+
+func _open_panel_by_id(panel_id: String) -> void:
+	if _paused or sim == null or sim.phase == VoxelTypes.GamePhase.TITLE:
+		return
+	if panel_id == _get_active_panel_id():
+		return
+	match panel_id:
+		"shop":
+			_toggle_shop()
+		"foreman":
+			_toggle_foreman_report()
+		"evolve":
+			_toggle_evolution_panel()
+		"prestige":
+			_toggle_prestige_panel()
+		"museum":
+			_toggle_museum_panel()
+
+
 func _close_all_panels_silent() -> void:
 	_close_shop_silent()
 	_close_foreman_silent()
 	_close_evolution_silent()
 	_close_prestige_silent()
 	_close_museum_silent()
+	_sync_command_deck()
 
 
 func _refresh_shop_drawer() -> void:
@@ -1159,8 +1236,8 @@ func _set_paused(paused: bool) -> void:
 	if _paused:
 		_cancel_charge_input()
 	_update_mouse_capture()
+	_sync_command_deck()
 	if hud != null:
-		hud.visible = not _paused
 		hud.set_focus_blocked(_paused or _is_modal_panel_open())
 	if settings_menu != null:
 		if _paused:
@@ -1252,6 +1329,7 @@ func _toggle_foreman_report() -> void:
 		_close_all_panels_silent()
 		foreman_report.open_report(sim.economy, sim.last_away_report)
 		_update_mouse_capture()
+		_sync_command_deck()
 		if hud != null:
 			hud.set_focus_blocked(true)
 
@@ -1266,17 +1344,14 @@ func _toggle_evolution_panel() -> void:
 		_close_all_panels_silent()
 		evolution_panel.open_panel(sim.economy)
 		_update_mouse_capture()
+		_sync_command_deck()
 		if hud != null:
 			hud.set_focus_blocked(true)
 
 
 func _on_evolution_unlock_requested(evo_id: String) -> void:
-	if sim == null or sim.economy == null:
+	if sim == null or not sim.try_unlock_evolution(evo_id):
 		return
-	if not sim.economy.try_unlock_evolution(evo_id):
-		return
-	if arena != null and arena.audio != null:
-		arena.audio.play_evolution_unlock()
 	_steam_rumble(0.45, 0.78, 0.18, 3)
 	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
 	if hud != null and not spec.is_empty():
@@ -1284,13 +1359,12 @@ func _on_evolution_unlock_requested(evo_id: String) -> void:
 	if evolution_panel != null:
 		evolution_panel.refresh(sim.economy)
 	_refresh_shop_drawer()
+	_sync_command_deck()
 	_save_incremental_state()
 
 
 func _on_evolution_select_requested(evo_id: String) -> void:
-	if sim == null or sim.economy == null:
-		return
-	if not sim.economy.select_evolution(evo_id):
+	if sim == null or not sim.select_evolution(evo_id):
 		return
 	if evolution_panel != null:
 		evolution_panel.refresh(sim.economy)
@@ -1307,6 +1381,7 @@ func _toggle_prestige_panel() -> void:
 		_close_all_panels_silent()
 		prestige_panel.open_panel(sim.economy)
 		_update_mouse_capture()
+		_sync_command_deck()
 		if hud != null:
 			hud.set_focus_blocked(true)
 
@@ -1358,29 +1433,28 @@ func _toggle_museum_panel() -> void:
 		var ws_list: Array[Dictionary] = s_node.list_workshop_stages() if s_node != null else CustomStageLoaderScript.list_local_custom_stages()
 		museum_panel.open_panel(sim.economy, -1, ws_list)
 		_update_mouse_capture()
+		_sync_command_deck()
 		if hud != null:
 			hud.set_focus_blocked(true)
 
 
 func _on_equip_item_requested(item_id: String) -> void:
-	if sim == null or sim.economy == null:
-		return
-	if not sim.economy.equip_item(item_id):
+	if sim == null or not sim.equip_item(item_id):
 		return
 	if museum_panel != null:
 		museum_panel.refresh(sim.economy)
 	_refresh_shop_drawer()
+	_sync_command_deck()
 	_save_incremental_state()
 
 
 func _on_unequip_slot_requested(slot: String) -> void:
-	if sim == null or sim.economy == null:
-		return
-	if not sim.economy.unequip_slot(slot):
+	if sim == null or not sim.unequip_slot(slot):
 		return
 	if museum_panel != null:
 		museum_panel.refresh(sim.economy)
 	_refresh_shop_drawer()
+	_sync_command_deck()
 	_save_incremental_state()
 
 
@@ -1474,13 +1548,15 @@ func _toggle_collapse_replay() -> void:
 		return
 	if sim.is_replay_playing():
 		sim.stop_replay_playback()
+		sim.start_replay_recording()
 		if hud != null:
 			hud.trigger_callout("REPLAY STOPPED", Color(0.7, 0.85, 1.0), 4, 1.0)
 		return
-	var rec: Dictionary = sim.stop_replay_recording()
-	if not rec.is_empty():
-		_last_recording = rec
-	if _last_recording.is_empty():
+	if sim.has_valid_replay_recording():
+		var rec: Dictionary = sim.stop_replay_recording()
+		if int(rec.get("total_ticks", 0)) > 0:
+			_last_recording = rec
+	if _last_recording.is_empty() or int(_last_recording.get("total_ticks", 0)) <= 0:
 		sim.start_replay_recording()
 		if hud != null:
 			hud.trigger_callout("RECORDING REPLAY [F6]", Color(1.0, 0.82, 0.24), 4, 1.1)
@@ -1491,6 +1567,8 @@ func _toggle_collapse_replay() -> void:
 			sim.grid_rebuilt = false
 		if hud != null:
 			hud.trigger_callout("PLAYING REPLAY [F6 STOP]", Color(1.0, 0.82, 0.24), 4, 1.4)
+	else:
+		sim.start_replay_recording()
 
 
 func _set_photo_mode(enabled: bool) -> void:
@@ -1649,6 +1727,8 @@ func _on_settings_changed(cfg: Dictionary) -> void:
 			sim.set_tempo_preset(cfg_tempo)
 	if arena != null:
 		arena.apply_graphics_settings(cfg)
+		if arena.audio != null:
+			arena.audio.set_music_volume_linear(float(cfg.get("music_vol", 0.65)))
 
 
 func _switch_tempo_live(preset: int) -> void:

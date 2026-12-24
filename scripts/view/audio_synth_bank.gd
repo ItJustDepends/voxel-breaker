@@ -124,6 +124,20 @@ static func build_all_streams() -> Dictionary:
 	return streams
 
 
+static func infer_audio_mat(kind: int) -> int:
+	match kind:
+		VoxelTypes.BrickKind.ARMORED, VoxelTypes.BrickKind.INDESTRUCTIBLE, 6, 7, 9, 14:
+			return 3 # AUDIO_METAL
+		VoxelTypes.BrickKind.EXPLOSIVE:
+			return 5 # AUDIO_EXPLOSIVE
+		VoxelTypes.BrickKind.CORE:
+			return 6 # AUDIO_CORE
+		10, 11, 12:
+			return 4 # AUDIO_GLASS
+		_:
+			return 0 # AUDIO_STONE
+
+
 static func resolve_evo_stream_key(evo_id: String) -> StringName:
 	if evo_id.begins_with("fire_"):
 		return &"evo_fire_impact"

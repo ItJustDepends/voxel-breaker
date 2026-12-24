@@ -4,10 +4,13 @@ extends CanvasLayer
 const Club := preload("res://scripts/ui/clubhouse.gd")
 const BigNum := preload("res://scripts/incremental/big_num.gd")
 const BC := preload("res://scripts/config/balance_config.gd")
-const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
+const FP := preload("res://scripts/ui/floating_popups.gd")
 const IF := preload("res://scripts/ui/icon_factory.gd")
 const HO := preload("res://scripts/ui/hud_overlays.gd")
-const ContractCardScript := preload("res://scripts/ui/contract_card.gd")
+const CC := preload("res://scripts/ui/contract_card.gd")
+const OG := preload("res://scripts/ui/onboarding_guide.gd")
+const EconScript := preload("res://scripts/incremental/economy_state.gd")
+const LedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 
 signal play_requested
 signal daily_challenge_requested
@@ -31,7 +34,7 @@ const COL_FROST := Color(0.42, 0.94, 1.0); const COL_LIGHTNING := Color(0.84, 0.
 const COL_VOID := Color(0.72, 0.46, 1.0); const COL_MAGENTA := Color(1.0, 0.26, 0.72); const COL_GREEN := Color(0.28, 0.95, 0.56)
 const COL_TEXT := Color(0.96, 0.97, 1.0); const COL_MUTED := Color(0.65, 0.75, 0.88)
 
-var _root: Control; var _popups: FloatingPopupsScript; var _overlays: HO; var _contract_card: ContractCardScript
+var _root: Control; var _popups: FP; var _overlays: HO; var _contract_card: CC; var _onboarding: OG
 var _top_bar: MarginContainer; var _scrap_box: Control; var _scrap_val: Label; var _scrap_rate_val: Label
 var _cur_boxes := {}; var _cur_vals := {}; var _cur_last_vis := {}; var _cur_last_str := {}
 var _combo_pill: PanelContainer; var _combo_label: Label; var _balls_icon: TextureRect; var _balls_label: Label
@@ -136,18 +139,18 @@ func show_tempo_toast(code: String, lbl: String, p: int) -> void:
 	trigger_callout("TEMPO %s: %s" % [code, lbl], COL_GOLD if p == VoxelTypes.TempoPreset.FAST else (COL_LIGHTNING if p == VoxelTypes.TempoPreset.DELIBERATE else COL_GREEN), 4, 1.1)
 func trigger_callout(t: String, col: Color, prio: int = 1, dur: float = 0.95) -> void:
 	if _overlays != null: _overlays.trigger_callout(t, col, prio, dur)
-func get_contract_card() -> ContractCardScript: return _contract_card
+func get_contract_card() -> CC: return _contract_card
 func _trigger_hit_confirm(col: Color) -> void:
 	if _xh_hit == null: return
 	_fc(_xh_hit, col); _xh_ht = 0.22; _xh_hit.visible = true; _xh_hit.modulate.a = 1.0; _xh_ha = true
 
 func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	if sim == null or _root == null: return
-	var econ: Variant = sim.get("economy") if "economy" in sim else null
+	var econ: EconScript = sim.economy
 	var rem_cores: int = sim.grid.remaining_cores if sim.grid != null else 0
 	var tot_cores: int = sim.grid.total_cores if sim.grid != null else 0
 	var rem_destr: int = sim.get_remaining_building_voxels()
-	var plot_tier: int = int(sim.grid.get("plot_tier")) if (sim.grid != null and "plot_tier" in sim.grid) else 0
+	var plot_tier: int = sim.grid.plot_tier if sim.grid != null else 0
 	if not events.is_empty() and _overlays != null:
 		for ev: Dictionary in events:
 			var et: String = str(ev.get("type", ""))
@@ -166,10 +169,10 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xh_blm < 0.75: _xh_blm = 0.75; _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	_sync_charge_meter(sim)
 	var scrap_val_num: float = _sync_currency_bar(sim, econ)
-	_sync_combat_and_stage(sim, econ, rem_cores, tot_cores, rem_destr, plot_tier, phase, is_live, scrap_val_num, int(econ.get("core_shards")) if econ != null else 0)
+	_sync_combat_and_stage(sim, econ, rem_cores, tot_cores, rem_destr, plot_tier, phase, is_live, scrap_val_num, econ.core_shards if econ != null else 0, events)
 
 func _sync_charge_meter(sim: GameSim) -> void:
-	var cr: float = clampf(float(sim.get("charge_ratio")) if "charge_ratio" in sim else 0.0, 0.0, 1.0)
+	var cr: float = clampf(sim.charge_ratio, 0.0, 1.0)
 	var pct: int = int(roundf(cr * 100.0))
 	if pct == int(_c.get("chg_pct", -1)): return
 	_c["chg_pct"] = pct; var show_bar: bool = (cr > 0.02)
@@ -180,10 +183,10 @@ func _sync_charge_meter(sim: GameSim) -> void:
 		_xh_cfill.color = col; _xh_clbl.text = "CATACLYSM!" if cr >= 0.85 else ("POWER SWING" if cr >= 0.45 else "CHARGING"); _fc(_xh_clbl, col)
 
 
-func _sync_currency_bar(sim: GameSim, econ: Variant) -> float:
-	var ledger: Variant = econ.get("ledger") if (econ != null and "ledger" in econ) else null
-	var sv: float = float(econ.get("scrap")) if econ != null else float(sim.score)
-	var rv: float = float(econ.get("ema_scrap_per_sec")) if econ != null else 0.0
+func _sync_currency_bar(sim: GameSim, econ: EconScript) -> float:
+	var ledger: LedgerScript = econ.ledger if econ != null else null
+	var sv: float = econ.scrap if econ != null else float(sim.score)
+	var rv: float = econ.ema_scrap_per_sec if econ != null else 0.0
 	var ss: String = BigNum.fmt(sv)
 	if ss != str(_c.get("scr_s", "")): _c["scr_s"] = ss; _scrap_val.text = ss
 	var rs: String = BigNum.fmt_rate(rv)
@@ -191,15 +194,15 @@ func _sync_currency_bar(sim: GameSim, econ: Variant) -> float:
 	var rt: bool = (ledger != null and _tooltip_accum >= 0.5)
 	if rt: _tooltip_accum = 0.0; _scrap_box.tooltip_text = HO.format_currency_tooltip(ledger, "scrap")
 	for cid: String in EXTRA_CUR_IDS:
-		var bal: float = float(ledger.call("get_balance", cid)) if ledger != null else (float(econ.get("core_shards")) if (cid == "shards" and econ != null) else 0.0)
-		var vi: int = 1 if ((ledger != null and bool(ledger.call("is_unlocked", cid))) or bal > 0.0) else 0
+		var bal: float = ledger.get_balance(cid) if ledger != null else (float(econ.core_shards) if (cid == "shards" and econ != null) else 0.0)
+		var vi: int = 1 if ((ledger != null and ledger.is_unlocked(cid)) or bal > 0.0) else 0
 		if vi != int(_cur_last_vis.get(cid, -1)): _cur_last_vis[cid] = vi; (_cur_boxes[cid] as Control).visible = (vi == 1)
 		var bs: String = BigNum.fmt(bal) if cid == "essence" else ("%d" % int(round(bal)))
 		if bs != str(_cur_last_str.get(cid, "")): _cur_last_str[cid] = bs; (_cur_vals[cid] as Label).text = bs
 		if rt and vi == 1: (_cur_boxes[cid] as Control).tooltip_text = HO.format_currency_tooltip(ledger, cid)
 	return sv
 
-func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cores: int, rem_destr: int, plot_tier: int, phase: int, is_live: bool, scrap_val_num: float, shards_num: int) -> void:
+func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_cores: int, rem_destr: int, plot_tier: int, phase: int, is_live: bool, scrap_val_num: float, shards_num: int, events: Array[Dictionary]) -> void:
 	if sim.combo != int(_c.get("cmb", -1)):
 		_c["cmb"] = sim.combo; _combo_pill.visible = (sim.combo >= 2)
 		if sim.combo >= 2:
@@ -212,26 +215,25 @@ func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cor
 		active_elem = pb.element; active_charges = pb.elem_charges
 	elif sim.player != null and sim.player.state.bat_element != VoxelTypes.Element.NONE and sim.player.state.bat_elem_swings > 0:
 		active_elem = sim.player.state.bat_element; active_charges = sim.player.state.bat_elem_swings
-	var max_b: int = int(econ.call("get_effective_max_balls")) if (econ != null and econ.has_method("get_effective_max_balls")) else VoxelTypes.MAX_BALLS
+	var max_b: int = econ.get_effective_max_balls() if econ != null else VoxelTypes.MAX_BALLS
 	if sim.active_ball_count != int(_c.get("ab", -1)) or max_b != int(_c.get("mb", -1)):
 		_c["ab"] = sim.active_ball_count; _c["mb"] = max_b; _balls_label.text = "%d / %d" % [sim.active_ball_count, max_b]
 	var bkey: int = (100 if sim.meteor_active else 0) + (20 if sim.active_ball_count >= 2 else 0) + active_elem
 	if bkey != int(_c.get("bik", -1)): _c["bik"] = bkey; _balls_icon.texture = _pick_ball_texture(sim.meteor_active, active_elem, sim.active_ball_count)
-	var rv: float = float(econ.get("rally_fever")) if econ != null else 1.0
+	var rv: float = econ.rally_fever if econ != null else 1.0
 	var rt: int = int(roundf(rv * 10.0))
 	if rt != int(_c.get("rt", -1)):
 		_c["rt"] = rt; _rally_fill.size.x = 114.0 * clampf((rv - 1.0) / 9.0, 0.0, 1.0); _rally_label.text = "FEVER %.1fx" % rv
 		var rc: Color = COL_GOLD if rv >= 5.0 else (COL_ORANGE if rv >= 2.5 else COL_CYAN)
 		_rally_fill.color = rc; _fc(_rally_label, rc)
-	var upg_b: bool = bool(econ.call("has_any_affordable_upgrade")) if (econ != null and econ.has_method("has_any_affordable_upgrade")) else false
+	var upg_b: bool = econ.has_any_affordable_upgrade() if econ != null else false
 	var upg_i: int = 1 if upg_b else 0
 	if upg_i != int(_c.get("upg", -1)):
 		_c["upg"] = upg_i; _upgrade_ready = upg_b; _shop_btn.text = "UPGRADE!\nTab / Y" if upg_b else "SHOP\nTab / Y"
 		_shop_btn.add_theme_stylebox_override("normal", _sb["sh_1"] if upg_b else _sb["sh_0"])
 		_shop_btn.add_theme_stylebox_override("hover", _sb["sh_1h"] if upg_b else _sb["sh_0h"])
 		_fc(_shop_btn, Color.WHITE if upg_b else COL_CYAN)
-	var snum: int = int(sim.get("stage_number")) if "stage_number" in sim else (sim.stage_index + 1)
-	var mtier: int = int(sim.get("material_tier")) if "material_tier" in sim else 1
+	var snum: int = sim.stage_number; var mtier: int = sim.material_tier
 	var s_chg: bool = (snum != int(_c.get("sn", -1)) or plot_tier != int(_c.get("pt", -1)) or mtier != int(_c.get("mt", -1)) or sim.stage_name != str(_c.get("st_n", "")))
 	if s_chg:
 		_c["sn"] = snum; _c["pt"] = plot_tier; _c["mt"] = mtier; _c["st_n"] = sim.stage_name
@@ -253,19 +255,20 @@ func _sync_combat_and_stage(sim: GameSim, econ: Variant, rem_cores: int, tot_cor
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
 	if _contract_card != null:
 		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state)
+	if _onboarding != null:
+		var c_vis: bool = _contract_card != null and _contract_card._card_wrap != null and _contract_card._card_wrap.visible
+		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, c_vis)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
 		_overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), is_live, _photo_mode or _focus_blocked or _shop_open_state)
 
-func _sync_frenzy_and_right(sim: GameSim, econ: Variant, active_elem: int, active_charges: int) -> void:
+func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, active_charges: int) -> void:
 	var has_f: bool = false; var f_txt: String = ""; var f_frac: float = 0.0
-	if econ != null:
-		var fr: Variant = econ.get("active_frenzies")
-		if fr is Array and not (fr as Array).is_empty():
-			var f0: Dictionary = (fr as Array)[0]; var rem_t: float = float(f0.get("remaining", 0.0))
-			if rem_t > 0.0:
-				has_f = true; f_frac = clampf(rem_t / maxf(1.0, float(f0.get("duration", 30.0))), 0.0, 1.0)
-				f_txt = "%s  %.1fs" % [_frenzy_name(int(f0.get("type", 0))), rem_t]
+	if econ != null and not econ.active_frenzies.is_empty():
+		var f0: Dictionary = econ.active_frenzies[0]; var rem_t: float = float(f0.get("remaining", 0.0))
+		if rem_t > 0.0:
+			has_f = true; f_frac = clampf(rem_t / maxf(1.0, float(f0.get("duration", 30.0))), 0.0, 1.0)
+			f_txt = "%s  %.1fs" % [_frenzy_name(int(f0.get("type", 0))), rem_t]
 	var fvi: int = 1 if has_f else 0
 	if fvi != int(_c.get("fv", -1)): _c["fv"] = fvi; _frenzy_panel.visible = has_f
 	if has_f:
@@ -291,13 +294,12 @@ func _sync_frenzy_and_right(sim: GameSim, econ: Variant, active_elem: int, activ
 	if dt != int(_c.get("dt", -2)):
 		_c["dt"] = dt; _dash_label.text = "DASH READY" if dt == 0 else ("DASH %.1fs" % (float(dt) * 0.1))
 		_fc(_dash_label, COL_CYAN if dt == 0 else COL_MUTED); _psb(_dash_panel, "dsh_1" if dt == 0 else "dsh_0")
-	if _clone_panel != null and econ != null and econ.has_method("get_echo_clone_params"):
-		var ep: Dictionary = econ.call("get_echo_clone_params"); var unlocked: bool = bool(ep.get("unlocked", false))
+	if _clone_panel != null and econ != null:
+		var ep: Dictionary = econ.get_echo_clone_params(); var unlocked: bool = bool(ep.get("unlocked", false))
 		var ev_i: int = 1 if unlocked else 0
 		if ev_i != int(_c.get("cl_v", -1)): _c["cl_v"] = ev_i; _clone_panel.visible = unlocked
 		if unlocked:
-			var c_cd: float = float(sim.get("echo_clone_cooldown")) if "echo_clone_cooldown" in sim else 0.0
-			var c_act: int = int(sim.get("active_echo_clone_count")) if "active_echo_clone_count" in sim else 0
+			var c_cd: float = sim.echo_clone_cooldown; var c_act: int = sim.active_echo_clone_count
 			var c_max: int = int(ep.get("max_clones", 1))
 			var ct: int = (0 if c_cd <= 0.01 else int(ceil(c_cd * 10.0))) * 100 + c_act * 10 + c_max
 			if ct != int(_c.get("cl_t", -1)):
@@ -335,12 +337,13 @@ func _apply_xh_gap(g: float) -> void:
 func _build_ui() -> void:
 	_root = Control.new(); _root.name = "HudRoot"
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); _root.mouse_filter = Control.MOUSE_FILTER_IGNORE; add_child(_root)
-	_popups = FloatingPopupsScript.new(); _popups.name = "FloatingPopups"; _root.add_child(_popups)
+	_popups = FP.new(); _popups.name = "FloatingPopups"; _root.add_child(_popups)
 	_build_crosshair(); _build_top_bar()
-	_contract_card = ContractCardScript.new(); _contract_card.name = "ContractCard"
+	_contract_card = CC.new(); _contract_card.name = "ContractCard"
 	_contract_card.contract_accept_requested.connect(contract_accept_requested.emit)
 	_contract_card.contract_skip_requested.connect(contract_skip_requested.emit)
 	_root.add_child(_contract_card)
+	_onboarding = OG.new(); _onboarding.name = "OnboardingGuide"; _root.add_child(_onboarding)
 	_overlays = HO.new(); _overlays.name = "HudOverlays"
 	for sig: String in ["play_requested", "daily_challenge_requested", "exit_daily_requested", "photo_screenshot_requested", "photo_exit_requested", "next_stage_requested", "restart_requested", "settings_requested"]:
 		_overlays.connect(sig, Callable(self, "emit_signal").bind(sig))

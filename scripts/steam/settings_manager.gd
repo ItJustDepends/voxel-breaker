@@ -29,6 +29,7 @@ var _settings: Dictionary = {
 	"shadow_quality": 2,                      # 0=Low, 1=Med, 2=High
 	"master_vol": 0.85,                       # 0.0..1.0
 	"sfx_vol": 0.85,                          # 0.0..1.0
+	"music_vol": 0.65,                        # 0.0..1.0
 	"rumble_enabled": true,
 	"look_sensitivity": LOOK_SENSITIVITY_DEFAULT,
 	"gamepad_look_speed": GAMEPAD_LOOK_SPEED_DEFAULT,
@@ -40,6 +41,7 @@ var _settings: Dictionary = {
 func _ready() -> void:
 	_is_headless = (DisplayServer.get_name() == "headless")
 	ensure_sfx_bus()
+	ensure_music_bus()
 	_apply_platform_defaults()
 	load_settings()
 	apply_all_settings()
@@ -59,6 +61,16 @@ func ensure_sfx_bus() -> int:
 		AudioServer.add_bus()
 		idx = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(idx, "SFX")
+		AudioServer.set_bus_send(idx, "Master")
+	return idx
+
+
+func ensure_music_bus() -> int:
+	var idx := AudioServer.get_bus_index("Music")
+	if idx == -1:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, "Music")
 		AudioServer.set_bus_send(idx, "Master")
 	return idx
 
@@ -84,11 +96,13 @@ func set_setting(key: String, value: Variant, save_now: bool = true) -> void:
 
 func apply_all_settings() -> void:
 	ensure_sfx_bus()
+	ensure_music_bus()
 	_apply_window_mode()
 	_apply_vsync()
 	Engine.max_fps = int(_settings.get("fps_cap", 0))
 	_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
 	_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
+	_apply_bus_volume("Music", float(_settings.get("music_vol", 0.65)))
 	settings_changed.emit(get_settings())
 
 
@@ -105,6 +119,9 @@ func _apply_setting_key(key: String) -> void:
 		"sfx_vol":
 			ensure_sfx_bus()
 			_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
+		"music_vol":
+			ensure_music_bus()
+			_apply_bus_volume("Music", float(_settings.get("music_vol", 0.65)))
 		"look_sensitivity", "gamepad_look_speed", "invert_y", "rumble_enabled", "gameplay_tempo":
 			# Propagated immediately via settings_changed signal to MainController / SteamBridge
 			pass
@@ -167,7 +184,7 @@ func save_settings() -> void:
 
 func _section_for_key(key: String) -> String:
 	match key:
-		"master_vol", "sfx_vol":
+		"master_vol", "sfx_vol", "music_vol":
 			return "audio"
 		"rumble_enabled", "look_sensitivity", "gamepad_look_speed", "invert_y":
 			return "input"
@@ -188,7 +205,7 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 			return cap if cap in FPS_CAP_OPTIONS else 0
 		"shadow_quality", "gameplay_tempo":
 			return clampi(int(value), 0, 2)
-		"master_vol", "sfx_vol":
+		"master_vol", "sfx_vol", "music_vol":
 			return clampf(float(value), 0.0, 1.0)
 		"look_sensitivity":
 			return clampf(float(value), LOOK_SENSITIVITY_MIN, LOOK_SENSITIVITY_MAX)

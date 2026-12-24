@@ -1,0 +1,148 @@
+name: CI & Native Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: 4.7.2-stable
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-ci-and-native:
+    name: Rust Clippy, Tests & Release (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+            artifact_name: voxel_kernel-windows-x86_64
+            lib_path: native/voxel_kernel/target/release/voxel_kernel.dll
+          - label: linux-x86_64
+            os: ubuntu-latest
+            artifact_name: voxel_kernel-linux-x86_64
+            lib_path: native/voxel_kernel/target/release/libvoxel_kernel.so
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/voxel_kernel
+
+      - name: Rust Clippy (-D warnings)
+        working-directory: native/voxel_kernel
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust Unit Tests
+        working-directory: native/voxel_kernel
+        run: cargo test
+
+      - name: Rust Release Build
+        working-directory: native/voxel_kernel
+        run: cargo build --release
+
+      - name: Verify release native library exists
+        shell: bash
+        run: |
+          test -f "${{ matrix.lib_path }}"
+          ls -lh "${{ matrix.lib_path }}"
+
+      - name: Upload native library artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.lib_path }}
+          if-no-files-found: error
+
+  godot-headless-tests:
+    name: Godot 4.7.2 Headless Verification (Windows)
+    needs: rust-ci-and-native
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download freshly built Windows voxel_kernel.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: voxel_kernel-windows-x86_64
+          path: bin
+
+      - name: Cache Godot ${{ env.GODOT_VERSION }}
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\godot
+          key: godot-${{ env.GODOT_VERSION }}-win64
+
+      - name: Install Godot ${{ env.GODOT_VERSION }}
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'godot'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir "Godot_v$($env:GODOT_VERSION)_win64.zip"
+          $url = "https://github.com/godotengine/godot/releases/download/$($env:GODOT_VERSION)/Godot_v$($env:GODOT_VERSION)_win64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Remove-Item -LiteralPath $zip -Force
+
+      - name: Run GDScript --check-only sweep and all headless test suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $godotConsole = Join-Path $env:RUNNER_TEMP "godot\Godot_v$($env:GODOT_VERSION)_win64_console.exe"
+          if (-not (Test-Path -LiteralPath $godotConsole)) {
+            throw "Godot console executable missing at $godotConsole"
+          }
+          & $godotConsole --version
+
+          $gdFiles = Get-ChildItem -Path 'scripts', 'tests' -Recurse -Filter '*.gd' -File | Sort-Object FullName
+          foreach ($f in $gdFiles) {
+            $rel = $f.FullName.Substring((Get-Location).Path.Length).TrimStart('\', '/').Replace('\', '/')
+            & $godotConsole --headless --path . --check-only --script "res://$rel"
+            if ($LASTEXITCODE -ne 0) {
+              throw "--check-only failed for res://$rel (exit $LASTEXITCODE)"
+            }
+          }
+          Write-Host "All $($gdFiles.Count) GDScript files passed --check-only."
+
+          $suites = @(
+            'res://tests/run_sim_tests.gd',
+            'res://tests/run_integration_smoke.gd',
+            'res://tests/run_save_hardening_tests.gd',
+            'res://tests/run_progression_sim.gd',
+            'res://tests/run_clubhouse.gd',
+            'res://tests/run_projectile_models.gd'
+          )
+          foreach ($suite in $suites) {
+            Write-Host "=== Running $suite ==="
+            & $godotConsole --headless --path . -s $suite
+            if ($LASTEXITCODE -ne 0) {
+              throw "Headless suite failed: $suite (exit $LASTEXITCODE)"
+            }
+          }
+
+          Write-Host "=== Headless 15-frame main.tscn boot check ==="
+          & $godotConsole --headless --path . --quit-after 15 res://scenes/main.tscn
+          if ($LASTEXITCODE -ne 0) {
+            throw "Headless boot check failed (exit $LASTEXITCODE)"
+          }

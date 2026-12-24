@@ -35,6 +35,7 @@ const LEADERBOARD_DAILY := "DAILY_HIGH_SCORE"
 const SAVE_PATH := "user://save.cfg"
 const CLOUD_SAVE_FILE := "voxel_slugger_save.json"
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 
 var steam_available: bool = false
 var is_steam_deck: bool = false
@@ -50,7 +51,7 @@ var _pending_leaderboard_score: int = -1
 var _pending_daily_uploads: Dictionary = {} # leaderboard_name -> {"score": int, "clear_ms": int}
 var _is_headless: bool = false
 var _rumble_enabled: bool = true
-var _settings_mgr: Node = null
+var _settings_mgr: SettingsManagerScript = null
 var _test_cloud_store: Dictionary = {}
 var _use_test_cloud_store: bool = false
 
@@ -85,10 +86,9 @@ func _exit_tree() -> void:
 
 
 func _bind_settings_manager() -> void:
-	_settings_mgr = get_node_or_null("/root/SettingsManager")
+	_settings_mgr = get_node_or_null("/root/SettingsManager") as SettingsManagerScript
 	if _settings_mgr != null:
-		if _settings_mgr.has_method("get_value"):
-			_rumble_enabled = bool(_settings_mgr.call("get_value", "rumble_enabled", true))
+		_rumble_enabled = bool(_settings_mgr.get_value("rumble_enabled", true))
 		if _settings_mgr.has_signal("settings_changed"):
 			var cb := Callable(self, "_on_settings_changed")
 			if not _settings_mgr.is_connected("settings_changed", cb):

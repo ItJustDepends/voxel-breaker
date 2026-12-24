@@ -11,10 +11,7 @@ const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
-const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
-const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
-const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
-const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const MetaProgressionStateScript := preload("res://scripts/incremental/meta_progression_state.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 
 const BUY_MODE_ONE: int = 1
@@ -27,88 +24,47 @@ const PERMIT_DIVISOR: float = 100000000.0 # 100M lifetime Scrap for 1st Demoliti
 const MAX_SAFE_PERMITS: float = 9.0e15 # Prevent signed int64 overflow at extreme late-game Scrap
 const PERMIT_SOFTCAP: int = 100
 const MILESTONE_STEPS: PackedInt32Array = [10, 25, 50, 100, 150, 200, 300, 500]
-const VALID_BOSS_IDS: PackedStringArray = [
-	"iron_cathedral",
-	"walking_foundry",
-	"frozen_leviathan",
-	"clockwork_colossus",
-	"worldbreaker",
-]
+const VALID_BOSS_IDS: PackedStringArray = MetaProgressionStateScript.VALID_BOSS_IDS
 
 var ledger: CurrencyLedgerScript
+var meta: MetaProgressionStateScript
 
 # Zero-drift properties backed directly by CurrencyLedger
 var scrap: float:
-	get:
-		return ledger.get_account("scrap").current if ledger != null else 0.0
+	get: return ledger.get_account("scrap").current if ledger != null else 0.0
 	set(v):
 		if ledger != null:
 			var a := ledger.get_account("scrap")
 			a.current = maxf(0.0, v)
-			if a.current > a.peak_balance:
-				a.peak_balance = a.current
-
+			a.peak_balance = maxf(a.peak_balance, a.current)
 var lifetime_scrap: float:
-	get:
-		return ledger.get_account("scrap").lifetime_earned if ledger != null else 0.0
+	get: return ledger.get_account("scrap").lifetime_earned if ledger != null else 0.0
 	set(v):
-		if ledger != null:
-			ledger.get_account("scrap").lifetime_earned = maxf(0.0, v)
-
+		if ledger != null: ledger.get_account("scrap").lifetime_earned = maxf(0.0, v)
 var run_scrap: float:
-	get:
-		return ledger.get_account("scrap").run_earned if ledger != null else 0.0
+	get: return ledger.get_account("scrap").run_earned if ledger != null else 0.0
 	set(v):
-		if ledger != null:
-			ledger.get_account("scrap").run_earned = maxf(0.0, v)
-
+		if ledger != null: ledger.get_account("scrap").run_earned = maxf(0.0, v)
 var core_shards: int:
-	get:
-		return int(round(ledger.get_account("shards").current)) if ledger != null else 0
+	get: return int(round(ledger.get_account("shards").current)) if ledger != null else 0
 	set(v):
-		if ledger != null:
-			var a := ledger.get_account("shards")
-			a.current = maxf(0.0, float(v))
-			if a.current > 0.0:
-				a.unlocked = true
-				a.discovered = true
-
+		if ledger != null: _set_int_currency("shards", v)
 var essence: float:
-	get:
-		return ledger.get_account("essence").current if ledger != null else 0.0
+	get: return ledger.get_account("essence").current if ledger != null else 0.0
 	set(v):
-		if ledger != null:
-			var a := ledger.get_account("essence")
-			a.current = maxf(0.0, v)
-
+		if ledger != null: ledger.get_account("essence").current = maxf(0.0, v)
 var demolition_permits: int:
-	get:
-		return int(round(ledger.get_account("permits").current)) if ledger != null else 0
+	get: return int(round(ledger.get_account("permits").current)) if ledger != null else 0
 	set(v):
-		if ledger != null:
-			var a := ledger.get_account("permits")
-			a.current = maxf(0.0, float(v))
-			if a.current > 0.0:
-				a.unlocked = true
-				a.discovered = true
-
+		if ledger != null: _set_int_currency("permits", v)
 var relics: int:
-	get:
-		return int(round(ledger.get_account("relics").current)) if ledger != null else 0
+	get: return int(round(ledger.get_account("relics").current)) if ledger != null else 0
 	set(v):
-		if ledger != null:
-			var a := ledger.get_account("relics")
-			a.current = maxf(0.0, float(v))
-			if a.current > 0.0:
-				a.unlocked = true
-				a.discovered = true
-
+		if ledger != null: _set_int_currency("relics", v)
 var ema_scrap_per_sec: float:
-	get:
-		return ledger.get_account("scrap").ema_rate if ledger != null else 0.0
+	get: return ledger.get_account("scrap").ema_rate if ledger != null else 0.0
 	set(v):
-		if ledger != null:
-			ledger.get_account("scrap").ema_rate = maxf(0.0, v)
+		if ledger != null: ledger.get_account("scrap").ema_rate = maxf(0.0, v)
 
 var total_permits_earned: int = 0
 var total_ascensions: int = 0
@@ -125,25 +81,50 @@ var auto_advance_enabled: bool = true
 var contracts_enabled: bool = true
 var hide_contract_offers: bool = false
 
-# Milestone 4: Stage Personal Records, Cosmetic Trails & M4 Quality-of-Life Settings
-var stage_records: Dictionary = {} # str(stage_idx) -> {"best_sec": float, "last_sec": float, "clears": int}
-var avg_clear_sec: float = 0.0
-var total_clears_timed: int = 0
-var cosmetic_trail_id: String = "default"
-var unlocked_trails: Array[String] = ["default"]
-# Milestone 5: Projectile Evolution Trees (permanent across Ascensions)
-var evolutions_unlocked: Array[String] = []
-var active_evolutions: Dictionary = {} # str(elem_id) -> evo_id
-# Milestone 6: Boss Megastructures (permanent across Ascensions)
-var bosses_defeated: Array[String] = []
-var boss_records: Dictionary = {} # boss_id -> {"best_sec": float, "defeats": int}
-# Milestone 7: 3-Branch Prestige Skill Tree & Programmable Foreman (permanent across Ascensions)
-var prestige_ranks: Dictionary = {} # node_id -> rank (int)
-var foreman_config: Dictionary = AutoForemanScript.default_config()
-# Milestone 8: 5-Slot Equipment & Lifetime Collection Museum (permanent across Ascensions)
-var equipment_owned: Array[String] = []
-var equipped_gear: Dictionary = {} # slot -> item_id
-var collection: CollectionTrackerScript
+# Zero-drift forwarding properties backed by MetaProgressionState (M4-M8)
+var stage_records: Dictionary:
+	get: return meta.stage_records
+	set(v): meta.stage_records = v
+var avg_clear_sec: float:
+	get: return meta.avg_clear_sec
+	set(v): meta.avg_clear_sec = v
+var total_clears_timed: int:
+	get: return meta.total_clears_timed
+	set(v): meta.total_clears_timed = v
+var cosmetic_trail_id: String:
+	get: return meta.cosmetic_trail_id
+	set(v): meta.cosmetic_trail_id = v
+var unlocked_trails: Array[String]:
+	get: return meta.unlocked_trails
+	set(v): meta.unlocked_trails = v
+var evolutions_unlocked: Array[String]:
+	get: return meta.evolutions_unlocked
+	set(v): meta.evolutions_unlocked = v
+var active_evolutions: Dictionary:
+	get: return meta.active_evolutions
+	set(v): meta.active_evolutions = v
+var bosses_defeated: Array[String]:
+	get: return meta.bosses_defeated
+	set(v): meta.bosses_defeated = v
+var boss_records: Dictionary:
+	get: return meta.boss_records
+	set(v): meta.boss_records = v
+var prestige_ranks: Dictionary:
+	get: return meta.prestige_ranks
+	set(v): meta.prestige_ranks = v
+var foreman_config: Dictionary:
+	get: return meta.foreman_config
+	set(v): meta.foreman_config = v
+var equipment_owned: Array[String]:
+	get: return meta.equipment_owned
+	set(v): meta.equipment_owned = v
+var equipped_gear: Dictionary:
+	get: return meta.equipped_gear
+	set(v): meta.equipped_gear = v
+var collection: CollectionTrackerScript:
+	get: return meta.collection
+	set(v): meta.collection = v
+
 var damage_number_density: int = 2 # 0=Off, 1=Compact, 2=Full
 var camera_shake_scale: float = 1.0 # 0.0..1.0
 var colorblind_mode: bool = false
@@ -224,10 +205,18 @@ var _frenzy_dirty: bool = false
 
 func _init() -> void:
 	ledger = CurrencyLedgerScript.new()
-	collection = CollectionTrackerScript.new()
+	meta = MetaProgressionStateScript.new()
 	unit_counts.resize(VoxelTypes.CREW_UNIT_COUNT)
 	unit_counts.fill(0)
 	recompute_stats()
+
+
+func _set_int_currency(cur_id: String, v: int) -> void:
+	var a := ledger.get_account(cur_id)
+	a.current = maxf(0.0, float(v))
+	if a.current > 0.0:
+		a.unlocked = true
+		a.discovered = true
 
 
 static func base_scrap_for_kind(kind: int, audio_mat: int = VoxelTypes.AudioMaterial.STONE) -> float:
@@ -252,29 +241,7 @@ static func base_scrap_for_kind(kind: int, audio_mat: int = VoxelTypes.AudioMate
 
 
 static func milestone_info(owned: int) -> Dictionary:
-	var prev_target: int = 0
-	var next_target: int = MILESTONE_STEPS[MILESTONE_STEPS.size() - 1]
-	var mult: float = 1.0
-	for step_val: int in MILESTONE_STEPS:
-		if owned >= step_val:
-			prev_target = step_val
-			mult *= 2.0
-		else:
-			next_target = step_val
-			break
-	if owned >= MILESTONE_STEPS[MILESTONE_STEPS.size() - 1]:
-		var extra: int = (owned - MILESTONE_STEPS[MILESTONE_STEPS.size() - 1]) / 100
-		prev_target = MILESTONE_STEPS[MILESTONE_STEPS.size() - 1] + extra * 100
-		next_target = prev_target + 100
-		mult *= pow(2.0, float(extra))
-	var span: int = maxi(1, next_target - prev_target)
-	var ratio: float = clampf(float(owned - prev_target) / float(span), 0.0, 1.0)
-	return {
-		"prev": prev_target,
-		"next": next_target,
-		"ratio": ratio,
-		"mult": mult,
-	}
+	return MetaProgressionStateScript.milestone_info(owned, MILESTONE_STEPS)
 
 
 func reset_all() -> void:
@@ -292,21 +259,7 @@ func reset_all() -> void:
 	auto_advance_enabled = true
 	contracts_enabled = true
 	hide_contract_offers = false
-	stage_records.clear()
-	avg_clear_sec = 0.0
-	total_clears_timed = 0
-	cosmetic_trail_id = "default"
-	unlocked_trails = ["default"]
-	evolutions_unlocked.clear()
-	active_evolutions.clear()
-	bosses_defeated.clear()
-	boss_records.clear()
-	prestige_ranks.clear()
-	foreman_config = AutoForemanScript.default_config()
-	equipment_owned.clear()
-	equipped_gear.clear()
-	if collection != null:
-		collection.reset()
+	meta.reset_all()
 	damage_number_density = 2
 	camera_shake_scale = 1.0
 	colorblind_mode = false
@@ -331,14 +284,11 @@ static func permit_scrap_bonus_mult(permits: int) -> float:
 func has_turbo_advance() -> bool:
 	return get_level("exp_auto_advance") > 0
 
-
 func get_superconduct_grid_mult() -> float:
 	return 1.0 + 0.20 * float(get_level("syn_superconduct_grid"))
 
-
 func get_recycle_speed_mult() -> float:
 	return BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC / maxf(BalanceConfigScript.RECYCLE_COOLDOWN_MIN_SEC, cached_recycle_cd)
-
 
 func get_twin_cannons_mult() -> float:
 	var lv: int = get_level("syn_twin_cannons")
@@ -346,7 +296,6 @@ func get_twin_cannons_mult() -> float:
 		return 1.0
 	var rookies: int = mini(50, unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER])
 	return 1.0 + float(lv) * (0.35 + 0.08 * float(rookies))
-
 
 func get_avalanche_bonus_mult() -> float:
 	return cached_collapse_scrap_mult
@@ -385,18 +334,14 @@ func get_idle_crew_scrap_per_sec(material_tier: int = 1) -> float:
 func get_echo_clone_params() -> Dictionary:
 	return BalanceConfigScript.get_echo_clone_rank(get_level("upg_echo_clone"))
 
-
 func is_poison_unlocked() -> bool:
 	return get_level("elem_poison_unlock") > 0
-
 
 func get_poison_dps_mult() -> float:
 	return BalanceConfigScript.poison_dps_multiplier(get_level("elem_poison_corrosion"))
 
-
 func is_void_unlocked() -> bool:
 	return get_level("elem_void_unlock") > 0
-
 
 func get_void_gravity_rank() -> int:
 	return clampi(get_level("elem_void_gravity"), 0, BalanceConfigScript.VOID_GRAVITY_MAX_RANK)
@@ -414,86 +359,17 @@ func add_contract_bonus_scrap(amount: float) -> float:
 
 # --- Milestone 4: Stage Personal Records, Cosmetic Trails & Visual Evolution Tiers ---
 
-func record_stage_personal_best(stage_idx: int, clear_sec: float) -> Dictionary:
-	var sec: float = clampf(clear_sec, 0.01, 86400.0) if (not is_nan(clear_sec) and not is_inf(clear_sec)) else 0.01
-	var key: String = str(maxi(0, stage_idx))
-	var prev_entry: Dictionary = stage_records.get(key, {}) as Dictionary
-	var prev_best: float = float(prev_entry.get("best_sec", 0.0))
-	var prev_clears: int = int(prev_entry.get("clears", 0))
-	var is_new_record: bool = (prev_best <= 0.0 or sec < prev_best)
-	var new_best: float = sec if is_new_record else prev_best
-	var new_clears: int = prev_clears + 1
-	stage_records[key] = {
-		"best_sec": new_best,
-		"last_sec": sec,
-		"clears": new_clears,
-	}
-	var prev_total_sec: float = avg_clear_sec * float(total_clears_timed)
-	total_clears_timed += 1
-	avg_clear_sec = (prev_total_sec + sec) / float(total_clears_timed)
-	return {
-		"is_new_record": is_new_record,
-		"best_sec": new_best,
-		"prev_best_sec": prev_best,
-		"clears": new_clears,
-	}
-
-
-func is_trail_unlocked(trail_id: String) -> bool:
-	if trail_id == "default":
-		return true
-	return unlocked_trails.has(trail_id)
-
-
-static func _is_valid_trail_id(trail_id: String) -> bool:
-	var clean_id: String = trail_id.strip_edges()
-	if clean_id.is_empty():
-		return false
-	return str(BalanceConfigScript.get_cosmetic_trail(clean_id).get("id", "")) == clean_id
-
-
-func unlock_cosmetic_trail(trail_id: String) -> bool:
-	var clean_id: String = trail_id.strip_edges()
-	if not _is_valid_trail_id(clean_id):
-		return false
-	if unlocked_trails.has(clean_id):
-		return false
-	unlocked_trails.append(clean_id)
-	return true
-
-
-func set_cosmetic_trail(trail_id: String) -> bool:
-	var clean_id: String = trail_id.strip_edges()
-	if not _is_valid_trail_id(clean_id):
-		return false
-	if not is_trail_unlocked(clean_id):
-		return false
-	cosmetic_trail_id = clean_id
-	return true
-
-
-func get_cannon_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(get_level("crew_pitching_cannon"))
-
-
-func get_bat_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(maxi(get_level("upg_ball_dmg"), get_level("upg_charge_swing")))
-
-
-func get_armor_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(get_level("upg_charge_swing") + get_level("upg_crater_radius"))
-
-
-func get_crew_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(maxi(get_level("crew_rookie_batter"), get_level("crew_pro_slugger")))
-
-
-func get_drone_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(get_level("crew_magnet_drone"))
-
-
-func get_orbital_visual_tier() -> int:
-	return BalanceConfigScript.get_visual_tier(get_level("crew_orbital_beam"))
+func record_stage_personal_best(stage_idx: int, clear_sec: float) -> Dictionary: return meta.record_stage_personal_best(stage_idx, clear_sec)
+func is_trail_unlocked(trail_id: String) -> bool: return meta.is_trail_unlocked(trail_id)
+static func _is_valid_trail_id(trail_id: String) -> bool: return MetaProgressionStateScript.is_valid_trail_id(trail_id)
+func unlock_cosmetic_trail(trail_id: String) -> bool: return meta.unlock_cosmetic_trail(trail_id)
+func set_cosmetic_trail(trail_id: String) -> bool: return meta.set_cosmetic_trail(trail_id)
+func get_cannon_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(get_level("crew_pitching_cannon"))
+func get_bat_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(maxi(get_level("upg_ball_dmg"), get_level("upg_charge_swing")))
+func get_armor_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(get_level("upg_charge_swing") + get_level("upg_crater_radius"))
+func get_crew_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(maxi(get_level("crew_rookie_batter"), get_level("crew_pro_slugger")))
+func get_drone_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(get_level("crew_magnet_drone"))
+func get_orbital_visual_tier() -> int: return BalanceConfigScript.get_visual_tier(get_level("crew_orbital_beam"))
 
 
 func try_buy_next_milestone(upgrade_id: String) -> Dictionary:
@@ -795,18 +671,12 @@ func get_refinery_quote(id: String) -> Dictionary:
 	var unlocked: bool = _is_entry_unlocked(entry)
 	var cost_map: Dictionary = _scaled_cost_map(entry, count_done, 1)
 	var can_aff: bool = unlocked and ledger.can_afford(cost_map)
+	var cur: String = str(entry.get("currency", "scrap"))
 	return {
-		"ok": can_aff,
-		"id": id,
-		"count": 1,
-		"owned": count_done,
-		"costs": cost_map,
-		"grants": entry.get("grants", {}).duplicate(),
-		"can_afford": can_aff,
-		"unlocked": unlocked,
-		"maxed": false,
-		"currency": str(entry.get("currency", "scrap")),
-		"cost": float(cost_map.get(str(entry.get("currency", "scrap")), 0.0)),
+		"ok": can_aff, "id": id, "count": 1, "owned": count_done,
+		"costs": cost_map, "grants": entry.get("grants", {}).duplicate(),
+		"can_afford": can_aff, "unlocked": unlocked, "maxed": false,
+		"currency": cur, "cost": float(cost_map.get(cur, 0.0)),
 	}
 
 
@@ -817,26 +687,18 @@ func try_buy_refinery(id: String) -> Dictionary:
 	var cost_map: Dictionary = q["costs"]
 	if not ledger.spend(cost_map):
 		return {"ok": false, "id": id, "costs": cost_map, "grants": {}, "unlocked_events": []}
-
 	var grants: Dictionary = q["grants"]
 	var credited: Dictionary = {}
 	for k: Variant in grants.keys():
 		var out_cur: String = str(k)
-		var out_amt: float = float(grants[k]) * cached_prestige_refinery_mult
-		credited[out_cur] = ledger.grant_raw(out_cur, out_amt, "refinery")
-
+		credited[out_cur] = ledger.grant_raw(out_cur, float(grants[k]) * cached_prestige_refinery_mult, "refinery")
 	refinery_counts[id] = int(refinery_counts.get(id, 0)) + 1
 	total_refinery_transmutes += 1
 	var unlocked_events: Array[Dictionary] = evaluate_currency_unlocks()
 	recompute_stats()
 	return {
-		"ok": true,
-		"id": id,
-		"bought": 1,
-		"costs": cost_map,
-		"grants": credited,
-		"new_level": int(refinery_counts[id]),
-		"total_transmutes": total_refinery_transmutes,
+		"ok": true, "id": id, "bought": 1, "costs": cost_map, "grants": credited,
+		"new_level": int(refinery_counts[id]), "total_transmutes": total_refinery_transmutes,
 		"unlocked_events": unlocked_events,
 	}
 
@@ -857,18 +719,9 @@ func get_buy_quote(id: String, mode: int = BUY_MODE_ONE) -> Dictionary:
 
 	if maxed:
 		return {
-			"ok": false,
-			"id": id,
-			"count": 0,
-			"cost": 0.0,
-			"scrap_cost": 0.0,
-			"costs": {},
-			"can_afford": false,
-			"maxed": true,
-			"unlocked": true,
-			"currency": primary_cur,
-			"owned": owned,
-			"max_level": max_lv,
+			"ok": false, "id": id, "count": 0, "cost": 0.0, "scrap_cost": 0.0, "costs": {},
+			"can_afford": false, "maxed": true, "unlocked": true,
+			"currency": primary_cur, "owned": owned, "max_level": max_lv,
 		}
 
 	var remaining_cap: int = (max_lv - owned) if max_lv > 0 else 1000
@@ -889,30 +742,19 @@ func get_buy_quote(id: String, mode: int = BUY_MODE_ONE) -> Dictionary:
 			var base_c: float = float(base_map[k])
 			if is_expand:
 				base_c = maxf(1.0 if cur_id != "scrap" else 1000.0, base_c * cached_expand_discount)
-			var bal: float = ledger.get_balance(cur_id)
-			var aff_k: int = BigNumScript.max_affordable(base_c, growth, owned, bal, remaining_cap)
-			max_aff = mini(max_aff, aff_k)
+			max_aff = mini(max_aff, BigNumScript.max_affordable(base_c, growth, owned, ledger.get_balance(cur_id), remaining_cap))
 		count = maxi(1, max_aff)
 	else:
 		count = mini(mode, remaining_cap)
 
 	var cost_map: Dictionary = _scaled_cost_map(entry, owned, count)
 	var can_afford: bool = unlocked and count > 0 and ledger.can_afford(cost_map)
-	var primary_cost: float = float(cost_map.get(primary_cur, 0.0))
-	var extra_scrap: float = float(cost_map.get("scrap", 0.0)) if primary_cur != "scrap" else 0.0
 	return {
-		"ok": can_afford,
-		"id": id,
-		"count": count,
-		"cost": primary_cost,
-		"scrap_cost": extra_scrap,
-		"costs": cost_map,
-		"can_afford": can_afford,
-		"maxed": false,
-		"unlocked": unlocked,
-		"currency": primary_cur,
-		"owned": owned,
-		"max_level": max_lv,
+		"ok": can_afford, "id": id, "count": count,
+		"cost": float(cost_map.get(primary_cur, 0.0)),
+		"scrap_cost": float(cost_map.get("scrap", 0.0)) if primary_cur != "scrap" else 0.0,
+		"costs": cost_map, "can_afford": can_afford, "maxed": false,
+		"unlocked": unlocked, "currency": primary_cur, "owned": owned, "max_level": max_lv,
 	}
 
 
@@ -920,44 +762,28 @@ func try_buy(id: String, mode: int = BUY_MODE_ONE) -> Dictionary:
 	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
 	if bool(entry.get("is_refinery", false)):
 		return try_buy_refinery(id)
-
 	var q: Dictionary = get_buy_quote(id, mode)
 	if not bool(q.get("can_afford", false)):
 		return {
-			"ok": false,
-			"id": id,
-			"bought": 0,
-			"cost": float(q.get("cost", 0.0)),
-			"scrap_cost": float(q.get("scrap_cost", 0.0)),
-			"costs": q.get("costs", {}),
-			"new_level": get_level(id),
-			"currency": str(q.get("currency", "scrap")),
-			"plot_tier_changed": false,
-			"new_plot_tier": plot_tier_unlocked,
+			"ok": false, "id": id, "bought": 0, "cost": float(q.get("cost", 0.0)),
+			"scrap_cost": float(q.get("scrap_cost", 0.0)), "costs": q.get("costs", {}),
+			"new_level": get_level(id), "currency": str(q.get("currency", "scrap")),
+			"plot_tier_changed": false, "new_plot_tier": plot_tier_unlocked,
 		}
-
 	var count: int = int(q["count"])
 	var cost_map: Dictionary = q["costs"]
 	if not ledger.spend(cost_map):
 		return {
-			"ok": false,
-			"id": id,
-			"bought": 0,
-			"cost": float(q.get("cost", 0.0)),
-			"costs": cost_map,
-			"new_level": get_level(id),
+			"ok": false, "id": id, "bought": 0, "cost": float(q.get("cost", 0.0)),
+			"costs": cost_map, "new_level": get_level(id),
 			"currency": str(q.get("currency", "scrap")),
-			"plot_tier_changed": false,
-			"new_plot_tier": plot_tier_unlocked,
+			"plot_tier_changed": false, "new_plot_tier": plot_tier_unlocked,
 		}
-
 	var new_lv: int = get_level(id) + count
 	levels[id] = new_lv
-
 	var unit_id: int = int(entry.get("unit_id", -1))
 	if unit_id >= 0 and unit_id < unit_counts.size():
 		unit_counts[unit_id] = new_lv
-
 	var old_tier: int = plot_tier_unlocked
 	if id == "exp_plot_tier_1":
 		plot_tier_unlocked = maxi(plot_tier_unlocked, 1)
@@ -967,19 +793,12 @@ func try_buy(id: String, mode: int = BUY_MODE_ONE) -> Dictionary:
 		plot_tier_unlocked = maxi(plot_tier_unlocked, 3)
 	elif id == "exp_auto_advance":
 		auto_advance_enabled = true
-
 	recompute_stats()
 	return {
-		"ok": true,
-		"id": id,
-		"bought": count,
-		"cost": float(q["cost"]),
-		"scrap_cost": float(q.get("scrap_cost", 0.0)),
-		"costs": cost_map,
-		"new_level": new_lv,
-		"currency": str(q["currency"]),
-		"plot_tier_changed": (plot_tier_unlocked != old_tier),
-		"new_plot_tier": plot_tier_unlocked,
+		"ok": true, "id": id, "bought": count, "cost": float(q["cost"]),
+		"scrap_cost": float(q.get("scrap_cost", 0.0)), "costs": cost_map,
+		"new_level": new_lv, "currency": str(q["currency"]),
+		"plot_tier_changed": (plot_tier_unlocked != old_tier), "new_plot_tier": plot_tier_unlocked,
 	}
 
 
@@ -997,312 +816,49 @@ func has_any_affordable_upgrade() -> bool:
 	return false
 
 
-func _evolution_cost_map(node: Dictionary) -> Dictionary:
-	var cost_map: Dictionary = {}
-	var disc: float = clampf(cached_prestige_evo_discount, 0.50, 1.0)
-	var c_scrap: float = float(node.get("cost_scrap", 0.0))
-	var c_essence: float = float(node.get("cost_essence", 0.0))
-	var c_shards: int = int(node.get("cost_shards", 0))
-	if c_scrap > 0.0:
-		cost_map["scrap"] = floor(c_scrap * disc)
-	if c_essence > 0.0:
-		cost_map["essence"] = floor(c_essence * disc)
-	if c_shards > 0:
-		cost_map["shards"] = float(maxi(1, int(round(float(c_shards) * disc))))
-	return cost_map
+# --- Milestone 5-8 Meta-Progression Delegations (owned by MetaProgressionState) ---
 
-
-func is_evolution_unlocked(evo_id: String) -> bool:
-	if evo_id.is_empty():
-		return false
-	return evolutions_unlocked.has(evo_id)
-
-
-func can_unlock_evolution(evo_id: String) -> bool:
-	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
-	if node.is_empty() or is_evolution_unlocked(evo_id):
-		return false
-	var parent_id: String = str(node.get("parent_id", ""))
-	if not parent_id.is_empty() and not is_evolution_unlocked(parent_id):
-		return false
-	var cost_map: Dictionary = _evolution_cost_map(node)
-	return ledger.can_afford(cost_map)
-
-
+func is_evolution_unlocked(evo_id: String) -> bool: return meta.is_evolution_unlocked(evo_id)
+func can_unlock_evolution(evo_id: String) -> bool: return meta.can_unlock_evolution(evo_id, ledger, cached_prestige_evo_discount)
 func try_unlock_evolution(evo_id: String) -> bool:
-	if not can_unlock_evolution(evo_id):
-		return false
-	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
-	var cost_map: Dictionary = _evolution_cost_map(node)
-	if not cost_map.is_empty() and not ledger.spend(cost_map):
-		return false
-	evolutions_unlocked.append(evo_id)
-	var elem_key: String = str(int(node.get("element", 0)))
-	var cur_id: String = str(active_evolutions.get(elem_key, ""))
-	var cur_tier: int = int(ProjectileEvolutionScript.get_node(cur_id).get("tier", 0)) if not cur_id.is_empty() else 0
-	var new_tier: int = int(node.get("tier", 1))
-	if cur_id.is_empty() or new_tier >= cur_tier:
-		active_evolutions[elem_key] = evo_id
+	if not meta.try_unlock_evolution(evo_id, ledger, cached_prestige_evo_discount): return false
 	recompute_stats()
 	return true
-
-
-func select_evolution(evo_id: String) -> bool:
-	if not ProjectileEvolutionScript.is_valid_id(evo_id) or not is_evolution_unlocked(evo_id):
-		return false
-	var node: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
-	active_evolutions[str(int(node.get("element", 0)))] = evo_id
-	return true
-
-
-func get_active_evolution_id(elem_id: int) -> String:
-	var evo_id: String = str(active_evolutions.get(str(elem_id), ""))
-	if evo_id.is_empty() or not is_evolution_unlocked(evo_id):
-		return ""
-	return evo_id
-
-
-func get_active_evolution_spec(elem_id: int) -> Dictionary:
-	var evo_id: String = get_active_evolution_id(elem_id)
-	if evo_id.is_empty():
-		return {}
-	return ProjectileEvolutionScript.get_node(evo_id)
-
-
-# --- Milestone 6: Boss Megastructure Defeats & Permanent Unlocks ---
-
-func is_boss_defeated(boss_id: String) -> bool:
-	if boss_id.is_empty():
-		return false
-	return bosses_defeated.has(boss_id)
-
-
+func select_evolution(evo_id: String) -> bool: return meta.select_evolution(evo_id)
+func get_active_evolution_id(elem_id: int) -> String: return meta.get_active_evolution_id(elem_id)
+func get_active_evolution_spec(elem_id: int) -> Dictionary: return meta.get_active_evolution_spec(elem_id)
+func is_boss_defeated(boss_id: String) -> bool: return meta.is_boss_defeated(boss_id)
 func record_boss_defeat(boss_id: String, clear_sec: float) -> Dictionary:
-	var bid: String = boss_id.strip_edges()
-	if not VALID_BOSS_IDS.has(bid):
-		return {"ok": false, "boss_id": bid, "first_defeat": false, "new_record": false, "best_sec": 0.0, "defeats": 0}
-	var clamped_sec: float = clampf(clear_sec if not (is_nan(clear_sec) or is_inf(clear_sec)) else 0.0, 0.0, 86400.0)
-	var first_defeat: bool = not bosses_defeated.has(bid)
-	if first_defeat:
-		bosses_defeated.append(bid)
-
-	var prev_v: Variant = boss_records.get(bid, {})
-	var prev: Dictionary = (prev_v as Dictionary) if prev_v is Dictionary else {}
-	var prev_best: float = float(prev.get("best_sec", 0.0))
-	var defeats: int = maxi(0, int(prev.get("defeats", 0))) + 1
-	var new_record: bool = false
-	var best_sec: float = prev_best
-	if clamped_sec > 0.0 and (prev_best <= 0.0 or clamped_sec < prev_best):
-		best_sec = clamped_sec
-		new_record = true
-	boss_records[bid] = {
-		"best_sec": best_sec,
-		"defeats": defeats,
-	}
-	recompute_stats()
-	return {
-		"ok": true,
-		"boss_id": bid,
-		"first_defeat": first_defeat,
-		"new_record": new_record,
-		"best_sec": best_sec,
-		"defeats": defeats,
-		"bonuses": get_boss_unlock_bonuses(),
-	}
-
-
-func get_boss_unlock_bonuses() -> Dictionary:
-	return {
-		"collapse_scrap_mult": 1.15 if is_boss_defeated("iron_cathedral") else 1.0,
-		"crew_output_mult": 1.15 if is_boss_defeated("walking_foundry") else 1.0,
-		"reaction_mult": 1.20 if is_boss_defeated("frozen_leviathan") else 1.0,
-		"sweet_spot_mult": 1.15 if is_boss_defeated("clockwork_colossus") else 1.0,
-		"all_scrap_mult": 1.25 if is_boss_defeated("worldbreaker") else 1.0,
-		"defeated_count": bosses_defeated.size(),
-	}
-
-
-# --- Milestone 7: 3-Branch Prestige Skill Tree ---
-
-func get_prestige_rank(id: String) -> int:
-	if id.is_empty():
-		return 0
-	return maxi(0, int(prestige_ranks.get(id, 0)))
-
-
-func can_buy_prestige_node(id: String) -> bool:
-	var node: Dictionary = PrestigeTreeScript.get_node(id)
-	if node.is_empty():
-		return false
-	var cur_rk: int = get_prestige_rank(id)
-	if cur_rk >= int(node.get("max_rank", 1)):
-		return false
-	var parent_id: String = str(node.get("parent_id", ""))
-	if not parent_id.is_empty() and get_prestige_rank(parent_id) <= 0:
-		return false
-	var cost: int = PrestigeTreeScript.get_node_cost(id, cur_rk)
-	return cost > 0 and ledger.can_afford({"permits": float(cost)})
-
-
+	var res: Dictionary = meta.record_boss_defeat(boss_id, clear_sec)
+	if bool(res.get("ok", false)): recompute_stats()
+	return res
+func get_boss_unlock_bonuses() -> Dictionary: return meta.get_boss_unlock_bonuses()
+func get_prestige_rank(id: String) -> int: return meta.get_prestige_rank(id)
+func can_buy_prestige_node(id: String) -> bool: return meta.can_buy_prestige_node(id, ledger)
 func try_buy_prestige_node(id: String) -> bool:
-	if not can_buy_prestige_node(id):
-		return false
-	var cur_rk: int = get_prestige_rank(id)
-	var cost: int = PrestigeTreeScript.get_node_cost(id, cur_rk)
-	if not ledger.spend({"permits": float(cost)}):
-		return false
-	prestige_ranks[id] = cur_rk + 1
+	if not meta.try_buy_prestige_node(id, ledger): return false
 	recompute_stats()
 	return true
-
-
 func respec_prestige_tree() -> int:
-	var refunded: int = 0
-	for k: Variant in prestige_ranks.keys():
-		var nid: String = str(k)
-		refunded += PrestigeTreeScript.get_total_invested_cost(nid, int(prestige_ranks[k]))
-	prestige_ranks.clear()
-	if refunded > 0:
-		var acct := ledger.get_account("permits")
-		acct.current += float(refunded)
-		if acct.current > acct.peak_balance:
-			acct.peak_balance = acct.current
-		acct.unlocked = true
-		acct.discovered = true
+	var refunded: int = meta.respec_prestige_tree(ledger)
 	recompute_stats()
 	return refunded
-
-
-func get_prestige_bonuses() -> Dictionary:
-	var r_crater: int = get_prestige_rank("pt_demo_craters")
-	var r_coll: int = get_prestige_rank("pt_demo_collapse")
-	var r_armor: int = get_prestige_rank("pt_demo_armor")
-	var r_crit: int = get_prestige_rank("pt_demo_crit")
-	var r_fore: int = get_prestige_rank("pt_auto_foreman")
-	var r_targ: int = get_prestige_rank("pt_auto_targeting")
-	var r_off: int = get_prestige_rank("pt_auto_offline")
-	var r_ref: int = get_prestige_rank("pt_auto_refinery")
-	var r_chg: int = get_prestige_rank("pt_elem_charges")
-	var r_comp: int = get_prestige_rank("pt_elem_compound")
-	var r_disc: int = get_prestige_rank("pt_elem_evo_disc")
-	var r_inf: int = get_prestige_rank("pt_elem_infusion")
-	return {
-		"crater_mult": 1.0 + 0.10 * float(r_crater),
-		"collapse_scrap_mult": 1.0 + 0.25 * float(r_coll),
-		"armor_dmg_mult": 1.0 + 0.20 * float(r_armor),
-		"crit_chance": clampf(0.12 * float(r_crit), 0.0, 0.75),
-		"crit_mult": 2.5,
-		"foreman_unlocked": (total_ascensions >= 1 or r_fore > 0),
-		"crew_efficiency_mult": 1.0 + 0.15 * float(r_targ),
-		"offline_rate_mult": 1.0 + 0.20 * float(r_off),
-		"offline_cap_hours_bonus": 2.0 * float(r_off),
-		"auto_refinery_unlocked": (r_ref > 0),
-		"refinery_yield_mult": 1.0 + 0.15 * float(r_ref),
-		"bat_charge_bonus": r_chg,
-		"reaction_mult": 1.0 + 0.25 * float(r_comp),
-		"evo_cost_mult": clampf(1.0 - 0.10 * float(r_disc), 0.50, 1.0),
-		"starting_elem_charge": r_inf,
-		"elem_dmg_mult": 1.0 + 0.20 * float(r_inf),
-		"total_ranks": r_crater + r_coll + r_armor + r_crit + r_fore + r_targ + r_off + r_ref + r_chg + r_comp + r_disc + r_inf,
-	}
-
-
-# --- Milestone 8: 5-Slot Equipment & Boss Legendaries ---
-
+func get_prestige_bonuses() -> Dictionary: return meta.get_prestige_bonuses(total_ascensions)
 func grant_equipment(item_id: String) -> bool:
-	var iid: String = item_id.strip_edges()
-	if not EquipmentSystemScript.is_valid_id(iid) or equipment_owned.has(iid):
-		return false
-	equipment_owned.append(iid)
-	var item: Dictionary = EquipmentSystemScript.get_item(iid)
-	var slot: String = str(item.get("slot", ""))
-	if not slot.is_empty():
-		var cur_id: String = get_equipped_item(slot)
-		if cur_id.is_empty():
-			equipped_gear[slot] = iid
-		elif str(item.get("rarity", "")) == "legendary":
-			var cur_item: Dictionary = EquipmentSystemScript.get_item(cur_id)
-			if str(cur_item.get("rarity", "")) != "legendary":
-				equipped_gear[slot] = iid
+	if not meta.grant_equipment(item_id): return false
 	recompute_stats()
 	return true
-
-
 func equip_item(item_id: String) -> bool:
-	var iid: String = item_id.strip_edges()
-	if not EquipmentSystemScript.is_valid_id(iid) or not equipment_owned.has(iid):
-		return false
-	var item: Dictionary = EquipmentSystemScript.get_item(iid)
-	var slot: String = str(item.get("slot", ""))
-	if slot.is_empty():
-		return false
-	equipped_gear[slot] = iid
+	if not meta.equip_item(item_id): return false
 	recompute_stats()
 	return true
-
-
 func unequip_slot(slot: String) -> bool:
-	var key: String = slot.strip_edges().to_lower()
-	if not EquipmentSystemScript.SLOTS.has(key) or not equipped_gear.has(key):
-		return false
-	equipped_gear.erase(key)
+	if not meta.unequip_slot(slot): return false
 	recompute_stats()
 	return true
-
-
-func get_equipped_item(slot: String) -> String:
-	var key: String = slot.strip_edges().to_lower()
-	var iid: String = str(equipped_gear.get(key, ""))
-	if iid.is_empty() or not equipment_owned.has(iid) or not EquipmentSystemScript.is_valid_id(iid):
-		return ""
-	return iid
-
-
-func has_legendary_effect(effect_key: String) -> bool:
-	if effect_key.is_empty():
-		return false
-	for slot: String in EquipmentSystemScript.SLOTS:
-		var iid: String = get_equipped_item(slot)
-		if iid.is_empty():
-			continue
-		var item: Dictionary = EquipmentSystemScript.get_item(iid)
-		if str(item.get("effect", "")) == effect_key:
-			return true
-	return false
-
-
-func get_equipment_bonuses() -> Dictionary:
-	var bat_dmg_mult: float = 1.0
-	var sweet_spot_mult: float = 1.0
-	var crew_scrap_mult: float = 1.0
-	var move_speed_mult: float = 1.0
-	var elem_charge_bonus: int = 0
-	var eq_count: int = 0
-	for slot: String in EquipmentSystemScript.SLOTS:
-		var iid: String = get_equipped_item(slot)
-		if iid.is_empty():
-			continue
-		eq_count += 1
-		var sb: Dictionary = EquipmentSystemScript.get_item(iid).get("stat_bonus", {})
-		if sb.has("bat_dmg_mult"):
-			bat_dmg_mult *= float(sb["bat_dmg_mult"])
-		if sb.has("sweet_spot_mult"):
-			sweet_spot_mult *= float(sb["sweet_spot_mult"])
-		if sb.has("crew_scrap_mult"):
-			crew_scrap_mult *= float(sb["crew_scrap_mult"])
-		if sb.has("move_speed_mult"):
-			move_speed_mult *= float(sb["move_speed_mult"])
-		if sb.has("elem_charge_bonus"):
-			elem_charge_bonus += int(sb["elem_charge_bonus"])
-	return {
-		"bat_dmg_mult": bat_dmg_mult,
-		"sweet_spot_mult": sweet_spot_mult,
-		"crew_scrap_mult": crew_scrap_mult,
-		"move_speed_mult": move_speed_mult,
-		"elem_charge_bonus": elem_charge_bonus,
-		"equipped_count": eq_count,
-		"owned_count": equipment_owned.size(),
-	}
+func get_equipped_item(slot: String) -> String: return meta.get_equipped_item(slot)
+func has_legendary_effect(effect_key: String) -> bool: return meta.has_legendary_effect(effect_key)
+func get_equipment_bonuses() -> Dictionary: return meta.get_equipment_bonuses()
 
 
 func calc_pending_permits() -> int:
@@ -1381,102 +937,49 @@ func recompute_stats() -> void:
 		if uid >= 0 and uid < unit_counts.size():
 			unit_counts[uid] = get_level(str(entry["id"]))
 
-	# Elemental Mastery & Obsidian Relic caches
-	cached_elem_burn_gen_bonus = get_level("elem_burn_depth")
-	cached_elem_frost_mult = 2.0 + 0.30 * float(get_level("elem_frost_shatter"))
-	cached_elem_arc_bonus = get_level("elem_arc_chain") * 2
-	cached_elem_specialist_mult = 1.0 + 0.35 * float(get_level("elem_specialist_overclock"))
-	cached_elem_bat_charge_bonus = get_level("elem_bat_reservoir") * 2
-	cached_elem_magma_mult = pow(2.0, float(get_level("elem_magma_harvest")))
-	cached_elem_trinity_lv = get_level("elem_trinity_overclock")
-	cached_poison_unlocked = get_level("elem_poison_unlock") > 0
-	cached_poison_dps_mult = 1.0 + 0.35 * float(get_level("elem_poison_corrosion"))
-	cached_void_unlocked = get_level("elem_void_unlock") > 0
-	cached_void_gravity_rank = get_void_gravity_rank()
-	cached_echo_clone_rank = clampi(get_level("upg_echo_clone"), 0, 5)
-
-	cached_relic_twin_pinata = get_level("rel_twin_pinata")
-	cached_relic_overcharge_lv = get_level("rel_overcharge_cascade")
-	cached_relic_essence_retain = clampf(0.30 * float(get_level("rel_essence_memory")), 0.0, 0.90)
-	cached_relic_auto_refine_lv = get_level("rel_auto_refinery")
-	cached_relic_split_bonus = get_level("rel_prism_singularity")
-	cached_relic_all_yield_mult = 1.0 + 1.0 * float(get_level("rel_mythic_armory"))
-
-	var boss_bonuses: Dictionary = get_boss_unlock_bonuses()
-	var pt_bonuses: Dictionary = get_prestige_bonuses()
-	var eq_bonuses: Dictionary = get_equipment_bonuses()
-	cached_prestige_crit_chance = float(pt_bonuses["crit_chance"])
-	cached_prestige_crit_mult = float(pt_bonuses["crit_mult"])
-	cached_prestige_elem_dmg_mult = float(pt_bonuses["elem_dmg_mult"])
-	cached_prestige_starting_charge = int(pt_bonuses["starting_elem_charge"])
-	cached_prestige_refinery_mult = float(pt_bonuses["refinery_yield_mult"])
-	cached_prestige_evo_discount = float(pt_bonuses["evo_cost_mult"])
-	cached_move_speed_mult = float(eq_bonuses["move_speed_mult"])
-	cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"]) + int(eq_bonuses["elem_charge_bonus"])
+	var meta_b: Dictionary = meta.apply_meta_caches(self)
+	var boss_bonuses: Dictionary = meta_b["boss"]
+	var pt_bonuses: Dictionary = meta_b["prestige"]
+	var eq_bonuses: Dictionary = meta_b["equipment"]
 
 	var elem_surge_lv: int = get_level("elem_reaction_surge")
 	var react_meta_mult: float = float(boss_bonuses["reaction_mult"]) * float(pt_bonuses["reaction_mult"])
 	cached_elem_essence_mult = (1.0 + 0.50 * float(elem_surge_lv)) * cached_relic_all_yield_mult * react_meta_mult
-
-	var upg_balls: int = get_level("upg_max_balls")
-	var asc_balls: int = get_level("asc_starter_balls") * 2
-	cached_max_balls = clampi(1 + upg_balls + asc_balls, 1, VoxelTypes.MAX_SIM_BALLS)
+	cached_max_balls = clampi(1 + get_level("upg_max_balls") + get_level("asc_starter_balls") * 2, 1, VoxelTypes.MAX_SIM_BALLS)
 
 	var dmg_lv: int = get_level("upg_ball_dmg")
-	var dmg_ms: float = float(milestone_info(dmg_lv)["mult"])
 	var asc_bp: int = get_level("asc_blueprint_mastery")
 	var permit_dmg_mult: float = (
 		1.0 + 0.15 * float(total_permits_earned)
 		if total_permits_earned <= PERMIT_SOFTCAP
 		else 1.0 + 15.0 + 0.75 * log(1.0 + float(total_permits_earned - PERMIT_SOFTCAP))
 	)
-	cached_ball_dmg = pow(1.30, float(dmg_lv)) * dmg_ms * permit_dmg_mult * float(pt_bonuses["armor_dmg_mult"])
+	cached_ball_dmg = pow(1.30, float(dmg_lv)) * float(milestone_info(dmg_lv)["mult"]) * permit_dmg_mult * float(pt_bonuses["armor_dmg_mult"])
 
 	var bat_lv: int = get_level("upg_charge_swing")
-	var bat_ms: float = float(milestone_info(bat_lv)["mult"])
 	var asc_bat: int = get_level("asc_cataclysm_bat")
 	cached_player_swing_mult = (
-		pow(1.40, float(bat_lv))
-		* bat_ms
-		* (1.0 + 0.40 * float(asc_bat))
-		* float(boss_bonuses["sweet_spot_mult"])
-		* float(eq_bonuses["bat_dmg_mult"])
-		* float(eq_bonuses["sweet_spot_mult"])
+		pow(1.40, float(bat_lv)) * float(milestone_info(bat_lv)["mult"]) * (1.0 + 0.40 * float(asc_bat))
+		* float(boss_bonuses["sweet_spot_mult"]) * float(eq_bonuses["bat_dmg_mult"]) * float(eq_bonuses["sweet_spot_mult"])
 	)
-
-	var crater_lv: int = get_level("upg_crater_radius")
-	cached_crater_mult = (1.0 + 0.12 * float(crater_lv)) * (1.0 + 0.08 * float(asc_bat)) * float(pt_bonuses["crater_mult"])
+	cached_crater_mult = (1.0 + 0.12 * float(get_level("upg_crater_radius"))) * (1.0 + 0.08 * float(asc_bat)) * float(pt_bonuses["crater_mult"])
 
 	var ref_lv: int = mini(get_level("upg_scrap_magnet"), 25)
-	var ref_ms: float = float(milestone_info(ref_lv)["mult"])
 	var lab_lv: int = get_level("exp_elem_lab")
-	var upg_scrap_mult: float = pow(1.18, float(ref_lv)) * ref_ms * (1.0 + 0.30 * float(lab_lv))
+	var upg_scrap_mult: float = pow(1.18, float(ref_lv)) * float(milestone_info(ref_lv)["mult"]) * (1.0 + 0.30 * float(lab_lv))
 	var permit_mult: float = (1.0 + 0.50 * float(asc_bp)) * permit_scrap_bonus_mult(total_permits_earned)
 	var tier_mult: float = get_plot_tier_scrap_mult(plot_tier_unlocked)
 	var boss_scrap_mult: float = float(boss_bonuses["all_scrap_mult"])
 	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult * boss_scrap_mult
 
-	# Push exact multiplier breakdowns into CurrencyLedger for hover tooltips
 	ledger.set_multiplier_breakdown("scrap", {
-		"base": 1.0,
-		"upgrades": upg_scrap_mult,
-		"permits": permit_mult,
-		"plot_tier": tier_mult,
-		"relics": cached_relic_all_yield_mult,
-		"bosses": boss_scrap_mult,
-		"total": cached_scrap_mult,
+		"base": 1.0, "upgrades": upg_scrap_mult, "permits": permit_mult,
+		"plot_tier": tier_mult, "relics": cached_relic_all_yield_mult, "bosses": boss_scrap_mult, "total": cached_scrap_mult,
 	})
-	ledger.set_multiplier_breakdown("shards", {
-		"base": 1.0,
-		"relics": cached_relic_all_yield_mult,
-		"total": cached_relic_all_yield_mult,
-	})
+	ledger.set_multiplier_breakdown("shards", {"base": 1.0, "relics": cached_relic_all_yield_mult, "total": cached_relic_all_yield_mult})
 	ledger.set_multiplier_breakdown("essence", {
-		"base": 1.0,
-		"upgrades": 1.0 + 0.50 * float(elem_surge_lv),
-		"relics": cached_relic_all_yield_mult,
-		"bosses": react_meta_mult,
-		"total": cached_elem_essence_mult,
+		"base": 1.0, "upgrades": 1.0 + 0.50 * float(elem_surge_lv),
+		"relics": cached_relic_all_yield_mult, "bosses": react_meta_mult, "total": cached_elem_essence_mult,
 	})
 	ledger.set_multiplier_breakdown("permits", {"base": 1.0, "total": 1.0})
 	ledger.set_multiplier_breakdown("relics", {"base": 1.0, "total": 1.0})
@@ -1594,7 +1097,7 @@ func _recompute_min_upgrade_costs() -> void:
 
 
 func to_dict() -> Dictionary:
-	return {
+	var out: Dictionary = {
 		"version": 3,
 		"ledger": ledger.to_dict(),
 		"scrap": scrap,
@@ -1615,21 +1118,7 @@ func to_dict() -> Dictionary:
 		"auto_advance_enabled": auto_advance_enabled,
 		"contracts_enabled": contracts_enabled,
 		"hide_contract_offers": hide_contract_offers,
-		"stage_records": stage_records.duplicate(true),
-		"avg_clear_sec": avg_clear_sec,
-		"total_clears_timed": total_clears_timed,
 		"best_scrap_per_sec": ledger.best_scrap_per_sec if ledger != null else 0.0,
-		"cosmetic_trail_id": cosmetic_trail_id,
-		"unlocked_trails": unlocked_trails.duplicate(),
-		"evolutions_unlocked": evolutions_unlocked.duplicate(),
-		"active_evolutions": active_evolutions.duplicate(true),
-		"bosses_defeated": bosses_defeated.duplicate(),
-		"boss_records": boss_records.duplicate(true),
-		"prestige_ranks": prestige_ranks.duplicate(true),
-		"foreman_config": AutoForemanScript.sanitize_config(foreman_config),
-		"equipment_owned": equipment_owned.duplicate(),
-		"equipped_gear": equipped_gear.duplicate(true),
-		"collection": collection.to_dict() if collection != null else {},
 		"settings": {
 			"damage_number_density": damage_number_density,
 			"camera_shake_scale": camera_shake_scale,
@@ -1639,42 +1128,19 @@ func to_dict() -> Dictionary:
 		"ema_scrap_per_sec": ema_scrap_per_sec,
 		"levels": levels.duplicate(true),
 	}
+	meta.write_to_dict(out)
+	return out
 
 
 func from_dict(d: Dictionary) -> void:
 	if d.is_empty():
 		return
 	ledger.reset_all()
-
 	var saved_ledger: Variant = d.get("ledger", null)
 	if saved_ledger is Dictionary and not (saved_ledger as Dictionary).is_empty():
 		ledger.from_dict(saved_ledger as Dictionary)
 	else:
-		# Seamless schema v1 -> v2 migration
-		var s_acct := ledger.get_account("scrap")
-		s_acct.current = maxf(0.0, float(d.get("scrap", 0.0)))
-		s_acct.lifetime_earned = maxf(s_acct.current, float(d.get("lifetime_scrap", s_acct.current)))
-		s_acct.run_earned = maxf(0.0, float(d.get("run_scrap", s_acct.current)))
-		s_acct.ema_rate = maxf(0.0, float(d.get("ema_scrap_per_sec", 0.0)))
-		s_acct.unlocked = true
-		s_acct.discovered = true
-
-		var sh_val: int = maxi(0, int(d.get("core_shards", 0)))
-		if sh_val > 0:
-			var sh_acct := ledger.get_account("shards")
-			sh_acct.current = float(sh_val)
-			sh_acct.lifetime_earned = float(sh_val)
-			sh_acct.unlocked = true
-			sh_acct.discovered = true
-
-		var prm_val: int = maxi(0, int(d.get("demolition_permits", 0)))
-		var asc_val: int = maxi(0, int(d.get("total_ascensions", 0)))
-		if prm_val > 0 or asc_val > 0:
-			var p_acct := ledger.get_account("permits")
-			p_acct.current = float(prm_val)
-			p_acct.lifetime_earned = float(maxi(prm_val, int(d.get("total_permits_earned", prm_val))))
-			p_acct.unlocked = true
-			p_acct.discovered = true
+		MetaProgressionStateScript.migrate_legacy_ledger(ledger, d)
 
 	total_permits_earned = maxi(demolition_permits, int(d.get("total_permits_earned", demolition_permits)))
 	total_ascensions = maxi(0, int(d.get("total_ascensions", 0)))
@@ -1686,70 +1152,11 @@ func from_dict(d: Dictionary) -> void:
 	auto_advance_enabled = bool(d.get("auto_advance_enabled", true))
 	contracts_enabled = bool(d.get("contracts_enabled", true))
 	hide_contract_offers = bool(d.get("hide_contract_offers", false))
-
-	stage_records.clear()
-	var sr_v: Variant = d.get("stage_records", {})
-	if sr_v is Dictionary:
-		for k: Variant in (sr_v as Dictionary).keys():
-			var ks: String = str(k)
-			var val: Variant = (sr_v as Dictionary)[k]
-			if val is Dictionary:
-				var vd: Dictionary = val as Dictionary
-				stage_records[ks] = {
-					"best_sec": maxf(0.0, float(vd.get("best_sec", 0.0))),
-					"last_sec": maxf(0.0, float(vd.get("last_sec", vd.get("best_sec", 0.0)))),
-					"clears": maxi(0, int(vd.get("clears", 1))),
-				}
-			elif val is float or val is int:
-				var fval: float = maxf(0.0, float(val))
-				if fval > 0.0:
-					stage_records[ks] = {"best_sec": fval, "last_sec": fval, "clears": 1}
-	avg_clear_sec = maxf(0.0, float(d.get("avg_clear_sec", 0.0)))
-	total_clears_timed = maxi(0, int(d.get("total_clears_timed", 0)))
 	if ledger != null and d.has("best_scrap_per_sec"):
 		ledger.best_scrap_per_sec = maxf(ledger.best_scrap_per_sec, maxf(0.0, float(d.get("best_scrap_per_sec", 0.0))))
 
-	unlocked_trails = ["default"]
-	var ut_v: Variant = d.get("unlocked_trails", [])
-	if ut_v is Array:
-		for item: Variant in (ut_v as Array):
-			var tid: String = str(item).strip_edges()
-			if _is_valid_trail_id(tid) and not unlocked_trails.has(tid):
-				unlocked_trails.append(tid)
-	var saved_tid: String = str(d.get("cosmetic_trail_id", "default")).strip_edges()
-	cosmetic_trail_id = saved_tid if (_is_valid_trail_id(saved_tid) and unlocked_trails.has(saved_tid)) else "default"
-	_load_m5_m6_collections(d)
-
-	var m4_cfg_v: Variant = d.get("settings", {})
-	var m4_cfg: Dictionary = (m4_cfg_v as Dictionary) if m4_cfg_v is Dictionary else {}
-	damage_number_density = clampi(int(m4_cfg.get("damage_number_density", d.get("damage_number_density", 2))), 0, 2)
-	camera_shake_scale = clampf(float(m4_cfg.get("camera_shake_scale", d.get("camera_shake_scale", 1.0))), 0.0, 1.0)
-	colorblind_mode = bool(m4_cfg.get("colorblind_mode", d.get("colorblind_mode", false)))
-	cinematics_enabled = bool(m4_cfg.get("cinematics_enabled", d.get("cinematics_enabled", true)))
-
-	first_clear_stages.clear()
-	var fcs: Variant = d.get("first_clear_stages", {})
-	if fcs is Dictionary:
-		for k: Variant in (fcs as Dictionary).keys():
-			first_clear_stages[int(str(k))] = true
-
-	first_post_asc_stages.clear()
-	var fpas: Variant = d.get("first_post_asc_stages", {})
-	if fpas is Dictionary:
-		for k: Variant in (fpas as Dictionary).keys():
-			first_post_asc_stages[int(str(k))] = true
-
-	refinery_counts.clear()
-	var rc: Variant = d.get("refinery_counts", {})
-	if rc is Dictionary:
-		for k: Variant in (rc as Dictionary).keys():
-			refinery_counts[str(k)] = maxi(0, int((rc as Dictionary)[k]))
-
-	levels.clear()
-	var saved_lv: Variant = d.get("levels", {})
-	if saved_lv is Dictionary:
-		for k: Variant in (saved_lv as Dictionary).keys():
-			levels[str(k)] = maxi(0, int((saved_lv as Dictionary)[k]))
+	meta.load_from_dict(d)
+	MetaProgressionStateScript.load_core_settings_and_maps(self, d)
 
 	active_frenzies.clear()
 	team_hype_timer = 0.0
@@ -1757,88 +1164,3 @@ func from_dict(d: Dictionary) -> void:
 	rally_fever = 1.0
 	evaluate_currency_unlocks()
 	recompute_stats()
-
-
-func _load_m5_m6_collections(d: Dictionary) -> void:
-	evolutions_unlocked.clear()
-	active_evolutions.clear()
-	var ev_u_v: Variant = d.get("evolutions_unlocked", [])
-	if ev_u_v is Array:
-		for item: Variant in (ev_u_v as Array):
-			var eid: String = str(item).strip_edges()
-			if ProjectileEvolutionScript.is_valid_id(eid) and not evolutions_unlocked.has(eid):
-				evolutions_unlocked.append(eid)
-	var ev_a_v: Variant = d.get("active_evolutions", {})
-	if ev_a_v is Dictionary:
-		for k: Variant in (ev_a_v as Dictionary).keys():
-			var eid: String = str((ev_a_v as Dictionary)[k]).strip_edges()
-			if ProjectileEvolutionScript.is_valid_id(eid) and evolutions_unlocked.has(eid):
-				var node: Dictionary = ProjectileEvolutionScript.get_node(eid)
-				active_evolutions[str(int(node.get("element", 0)))] = eid
-
-	bosses_defeated.clear()
-	boss_records.clear()
-	var bd_v: Variant = d.get("bosses_defeated", [])
-	if bd_v is Array:
-		for item: Variant in (bd_v as Array):
-			var bid: String = str(item).strip_edges()
-			if VALID_BOSS_IDS.has(bid) and not bosses_defeated.has(bid):
-				bosses_defeated.append(bid)
-	var br_v: Variant = d.get("boss_records", {})
-	if br_v is Dictionary:
-		for k: Variant in (br_v as Dictionary).keys():
-			var bid: String = str(k).strip_edges()
-			var rec_v: Variant = (br_v as Dictionary)[k]
-			if not VALID_BOSS_IDS.has(bid) or not (rec_v is Dictionary):
-				continue
-			var rec: Dictionary = rec_v as Dictionary
-			var bsec: float = float(rec.get("best_sec", 0.0))
-			if is_nan(bsec) or is_inf(bsec):
-				bsec = 0.0
-			var def_cnt: int = maxi(0, int(rec.get("defeats", 0)))
-			boss_records[bid] = {
-				"best_sec": clampf(bsec, 0.0, 86400.0),
-				"defeats": def_cnt,
-			}
-			if def_cnt > 0 and not bosses_defeated.has(bid):
-				bosses_defeated.append(bid)
-
-	prestige_ranks.clear()
-	var pr_v: Variant = d.get("prestige_ranks", {})
-	if pr_v is Dictionary:
-		for k: Variant in (pr_v as Dictionary).keys():
-			var nid: String = str(k).strip_edges()
-			if not PrestigeTreeScript.is_valid_id(nid):
-				continue
-			var node: Dictionary = PrestigeTreeScript.get_node(nid)
-			var rk: int = clampi(int((pr_v as Dictionary)[k]), 0, int(node.get("max_rank", 1)))
-			if rk > 0:
-				prestige_ranks[nid] = rk
-	var fc_v: Variant = d.get("foreman_config", {})
-	foreman_config = AutoForemanScript.sanitize_config(fc_v as Dictionary if fc_v is Dictionary else {})
-	_load_m8_collections(d)
-
-
-func _load_m8_collections(d: Dictionary) -> void:
-	equipment_owned.clear()
-	equipped_gear.clear()
-	var eo_v: Variant = d.get("equipment_owned", [])
-	if eo_v is Array:
-		for item: Variant in (eo_v as Array):
-			var iid: String = str(item).strip_edges()
-			if EquipmentSystemScript.is_valid_id(iid) and not equipment_owned.has(iid):
-				equipment_owned.append(iid)
-	var eg_v: Variant = d.get("equipped_gear", {})
-	if eg_v is Dictionary:
-		for k: Variant in (eg_v as Dictionary).keys():
-			var slot: String = str(k).strip_edges().to_lower()
-			var iid: String = str((eg_v as Dictionary)[k]).strip_edges()
-			if not EquipmentSystemScript.SLOTS.has(slot) or not equipment_owned.has(iid):
-				continue
-			var spec: Dictionary = EquipmentSystemScript.get_item(iid)
-			if str(spec.get("slot", "")) == slot:
-				equipped_gear[slot] = iid
-	if collection == null:
-		collection = CollectionTrackerScript.new()
-	var col_v: Variant = d.get("collection", {})
-	collection.from_dict(col_v as Dictionary if col_v is Dictionary else {})

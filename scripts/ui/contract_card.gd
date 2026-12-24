@@ -435,7 +435,12 @@ func _build_ui() -> void:
 	_hdr_reward = HudOverlaysScript.make_label("+10% CLEAR SCRAP", 11, COL_GREEN)
 	hdr.add_child(_hdr_reward)
 
-	# Offer rows (2 pre-allocated)
+	_build_offer_rows(root_v)
+	_build_active_tracker(root_v)
+	_build_payout_banner()
+
+
+func _build_offer_rows(root_v: VBoxContainer) -> void:
 	_offer_box = VBoxContainer.new()
 	_offer_box.add_theme_constant_override("separation", 5)
 	_offer_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -522,7 +527,8 @@ func _build_ui() -> void:
 	Club.dress(_skip_btn, false, true)
 	_offer_hint_row.add_child(_skip_btn)
 
-	# Active / Completed / Unavailable compact tracker
+
+func _build_active_tracker(root_v: VBoxContainer) -> void:
 	_active_box = VBoxContainer.new()
 	_active_box.add_theme_constant_override("separation", 4)
 	_active_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -560,8 +566,8 @@ func _build_ui() -> void:
 	_act_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ah.add_child(_act_status)
 
-	# Separate compact Contract Complete Payout Banner in upper-left Contract slot
-	# (left=14..418 < 434 ShopDrawer edge, 100% clear of Stage Objective Banner, Crosshair & Landing Ring at 1280x800)
+
+func _build_payout_banner() -> void:
 	_payout_wrap = MarginContainer.new()
 	_payout_wrap.name = "ContractPayoutWrap"
 	_payout_wrap.anchor_left = 0.0

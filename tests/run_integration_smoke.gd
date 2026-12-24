@@ -683,6 +683,141 @@ func _run_all() -> void:
 		"M8 + F6 Integration: MuseumPanel 3 tabs fit 1280x800, equip/unequip, Sample .vox loaded (%s) & Legendary VFX routed" % main.sim.stage_name
 	)
 
+	# Wave 1 Steam Polish Integration: main.gd bugfixes, CommandDeckBar, OnboardingGuide, Music Volume & BossRigOverlay
+	# 1) Live main.gd bugfixes: equip_item -> player speed & crew, try_unlock_evolution -> sim event, F6 auto-record Replay
+	main.sim.load_incremental_stage(0, 0, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	main.sim.economy.grant_equipment("eq_boots_steel_toe")
+	main.sim.economy.grant_equipment("eq_helmet_foremans_crown")
+	main.call("_on_equip_item_requested", "eq_boots_steel_toe")
+	main.call("_on_equip_item_requested", "eq_helmet_foremans_crown")
+	var live_spd_ok: bool = main.sim.player.move_speed_mult >= 1.09
+	var live_crown_ok: bool = main.sim.economy.has_legendary_effect("crew_scrap_35")
+	main.sim.economy.scrap = 1e14
+	main.sim.economy.run_scrap = 1e14
+	main.sim.economy.lifetime_scrap = 1e14
+	main.sim.economy.add_core_shards(500)
+	main.sim.economy.record_stage_clear(2, 0)
+	main.sim.economy.ledger.grant_raw("essence", 1e6, "smoke")
+	main.call("_on_evolution_unlock_requested", "frost_icicle")
+	var evo_via_sim_ok: bool = main.sim.economy.is_evolution_unlocked("frost_icicle")
+	# F6 Auto-Record Replay: step 14 ticks -> press F6 -> plays back -> press F6 -> stops & resumes -> 0-tick press preserves _last_recording
+	main.sim.load_incremental_stage(0, 0, 1, false)
+	main.arena.setup_from_sim(main.sim)
+	for _rt: int in range(14):
+		main.step_simulation(DT)
+	var valid_rec_pre: bool = main.sim.has_valid_replay_recording()
+	main.call("_toggle_collapse_replay")
+	var replay_started_ok: bool = main.sim.is_replay_playing() and int(main._last_recording.get("total_ticks", 0)) >= 14
+	var saved_rec_ticks: int = int(main._last_recording.get("total_ticks", 0))
+	main.call("_toggle_collapse_replay")
+	var replay_stopped_resumed: bool = not main.sim.is_replay_playing() and main.sim.replay.is_recording()
+	main.call("_toggle_collapse_replay") # 0 new ticks -> must NOT clobber _last_recording!
+	var replay_preserved_ok: bool = int(main._last_recording.get("total_ticks", 0)) == saved_rec_ticks and main.sim.is_replay_playing()
+	main.call("_toggle_collapse_replay")
+	_check(
+		live_spd_ok and live_crown_ok and evo_via_sim_ok and valid_rec_pre and replay_started_ok and replay_stopped_resumed and replay_preserved_ok,
+		"Wave1 Bugfixes: live equip speed/crown, sim evolution unlock & F6 auto-record/playback/0-tick preservation verified"
+	)
+
+	# 2) CommandDeckBar: mounts @ 1280x800, 5-panel click & LB/RB cycling, progressive disclosure
+	var prev_vp_w1: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	var orig_hc: int = main.sim.economy.highest_stage_cleared
+	var orig_life: float = main.sim.economy.lifetime_scrap
+	var orig_asc: int = main.sim.economy.total_ascensions
+	var orig_prm: int = main.sim.economy.total_permits_earned
+	main.sim.economy.highest_stage_cleared = 0
+	main.sim.economy.lifetime_scrap = 0.0
+	main.sim.economy.total_ascensions = 0
+	main.sim.economy.total_permits_earned = 0
+	main.call("_toggle_shop")
+	await process_frame
+	var deck_vis: bool = main.command_deck != null and main.command_deck.is_visible_deck()
+	var deck_rect_ok: bool = false
+	if main.command_deck != null and main.command_deck._panel != null:
+		var dr: Rect2 = main.command_deck._panel.get_global_rect()
+		deck_rect_ok = dr.position.x >= -1.0 and dr.position.y >= -1.0 and dr.end.x <= 1281.0 and dr.end.y <= 801.0
+	var fresh_prestige_hint: bool = not (main.command_deck._btns["prestige"] as Button).tooltip_text.is_empty()
+	main.sim.economy.highest_stage_cleared = maxi(2, orig_hc)
+	main.sim.economy.lifetime_scrap = maxf(1e9, orig_life)
+	main.sim.economy.total_ascensions = maxi(1, orig_asc)
+	main.sim.economy.total_permits_earned = maxi(1, orig_prm)
+	var cycled_all: bool = true
+	for exp_id: String in ["foreman", "evolve", "prestige", "museum", "shop"]:
+		main.command_deck.cycle_panel(1)
+		if main.command_deck.get_active_panel() != exp_id:
+			cycled_all = false
+	var unlocked_prestige_hint: bool = (main.command_deck._btns["prestige"] as Button).tooltip_text.is_empty()
+	main.call("_toggle_shop") # close shop -> deck hides
+	var deck_hidden: bool = not main.command_deck.is_visible_deck()
+	_check(
+		deck_vis and deck_rect_ok and fresh_prestige_hint and cycled_all and unlocked_prestige_hint and deck_hidden,
+		"Wave1 CommandDeckBar: 1280x800 bounds, 5-panel LB/RB cycling & progressive disclosure verified"
+	)
+
+	# 3) OnboardingGuide: visible on fresh save, 4-step progression, ContractCard non-overlap, hides on veteran save
+	var ob_node: Control = main.hud._onboarding
+	var ob_ok: bool = false
+	if ob_node != null:
+		ob_node._dismissed = false
+		ob_node._all_done_timer = -1.0
+		ob_node._done_flags.assign([false, false, false, false])
+		ob_node._last_sig = -1
+		var fresh_sim := GameSim.new()
+		fresh_sim.load_incremental_stage(0, 0, 1, false)
+		var empty_evs: Array[Dictionary] = []
+		ob_node.update_from_sim(fresh_sim, empty_evs, true, false, false)
+		var ob_vis_fresh: bool = ob_node.is_guide_visible()
+		ob_node.update_from_sim(fresh_sim, empty_evs, true, false, true)
+		var ob_shifted_ok: bool = ob_node._wrap.offset_top >= 300.0 # cleanly below ContractCard
+		fresh_sim.phase = VoxelTypes.GamePhase.PLAYING
+		fresh_sim.sweet_spot_streak = 1
+		fresh_sim.economy.levels["upg_ball_dmg"] = 1
+		fresh_sim.economy.unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER] = 1
+		ob_node.update_from_sim(fresh_sim, empty_evs, true, false, false)
+		var ob_all4_done: bool = ob_node._done_flags[0] and ob_node._done_flags[1] and ob_node._done_flags[2] and ob_node._done_flags[3]
+		fresh_sim.economy.highest_stage_cleared = 2
+		ob_node.update_from_sim(fresh_sim, empty_evs, true, false, false)
+		var ob_vet_hidden: bool = not ob_node.is_guide_visible()
+		ob_ok = ob_vis_fresh and ob_shifted_ok and ob_all4_done and ob_vet_hidden
+	root.size = prev_vp_w1
+	_check(ob_ok, "Wave1 OnboardingGuide: fresh-save visible, 4-step progress, ContractCard non-overlap & veteran hide verified")
+
+	# 4) Settings Music Volume -> MusicDirector & "Music" AudioServer bus + BossRigOverlay 5-boss cycling
+	settings_mgr.call("set_setting", "music_vol", 0.35, false)
+	var m_bus_idx: int = AudioServer.get_bus_index(&"Music")
+	var m_dir_vol: float = float(main.arena.audio._music.get("_music_vol")) if main.arena.audio._music != null else -1.0
+	var m_bus_lin: float = db_to_linear(AudioServer.get_bus_volume_db(m_bus_idx)) if m_bus_idx >= 0 else -1.0
+	settings_mgr.call("set_setting", "music_vol", 0.0, false)
+	var m_bus_muted: bool = AudioServer.is_bus_mute(m_bus_idx) if m_bus_idx >= 0 else false
+	settings_mgr.call("set_setting", "music_vol", 0.65, false)
+	main.arena.audio.sync_music_state(VoxelTypes.GamePhase.PLAYING, 12, true, true, 0.05)
+	_check(
+		m_bus_idx >= 0 and absf(m_dir_vol - 0.35) < 0.02 and absf(m_bus_lin - 0.35) < 0.02 and m_bus_muted,
+		"Wave1 Music Volume Wiring: SettingsManager 'music_vol' updates MusicDirector (%.2f) & 'Music' bus (%.2f, mute=%s)"
+		% [m_dir_vol, m_bus_lin, str(m_bus_muted)]
+	)
+
+	var rig_ov: Node3D = main.arena.get_boss_rig_overlay()
+	var rig_ok: bool = rig_ov != null
+	if rig_ok:
+		for bid: String in ["iron_cathedral", "walking_foundry", "frozen_leviathan", "clockwork_colossus", "worldbreaker"]:
+			var bsnap: Dictionary = {"active": true, "boss_id": bid, "components_intact": 3, "phase": 1, "weak_point_open": false, "integrity_pct": 0.75}
+			rig_ov.call("sync_from_boss_snapshot", bsnap, main.sim.grid, 0.05)
+			if str(rig_ov.call("get_active_boss_id")) != bid or int(rig_ov.call("get_visible_group_count")) != 1:
+				rig_ok = false
+		# Clockwork weak-point open + Worldbreaker phase 3 ring shatter
+		rig_ov.call("sync_from_boss_snapshot", {"active": true, "boss_id": "clockwork_colossus", "weak_point_open": true, "components_intact": 2, "phase": 1, "integrity_pct": 0.6}, main.sim.grid, 0.05)
+		rig_ov.call("sync_from_boss_snapshot", {"active": true, "boss_id": "worldbreaker", "weak_point_open": true, "components_intact": 0, "phase": 3, "integrity_pct": 0.2}, main.sim.grid, 0.05)
+		var p3_rings_vis: int = 0
+		for rn: Node3D in rig_ov._world_rings:
+			if rn.visible:
+				p3_rings_vis += 1
+		rig_ov.call("sync_from_boss_snapshot", {"active": false}, main.sim.grid, 0.05)
+		rig_ok = rig_ok and p3_rings_vis == 1 and not rig_ov.visible and int(rig_ov.call("get_visible_group_count")) == 0
+	_check(rig_ok, "Wave1 BossRigOverlay: All 5 bosses render, Clockwork aperture & Worldbreaker P3 ring shatter, hidden on non-boss")
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

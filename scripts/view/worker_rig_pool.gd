@@ -171,131 +171,141 @@ func _build_ai_batters() -> void:
 	visor_mat.emission = Color(1.0, 0.78, 0.16)
 	visor_mat.emission_energy_multiplier = 2.8
 
+	var shared := {
+		"rookie": rookie_mesh, "pro": pro_mesh, "leg": leg_mesh,
+		"cap": cap_box, "brim": brim_box, "visor": visor_box,
+		"handle": bat_handle, "barrel": bat_barrel,
+		"grip_mat": grip_mat, "visor_mat": visor_mat,
+	}
 	for i: int in range(MAX_AI_BATTERS):
-		var root := Node3D.new()
-		root.name = "AIBatter_%d" % i
-		root.visible = false
-		add_child(root)
+		_create_ai_batter_rig(i, shared)
 
-		var hat_mat := StandardMaterial3D.new()
-		hat_mat.albedo_color = RANK_COLORS[0]
-		hat_mat.roughness = 0.32
-		hat_mat.metallic = 0.65
-		hat_mat.emission_enabled = true
-		hat_mat.emission = RANK_COLORS[0]
-		hat_mat.emission_energy_multiplier = 0.0
 
-		var bat_mat := StandardMaterial3D.new()
-		bat_mat.albedo_color = Color(0.84, 0.64, 0.36)
-		bat_mat.vertex_color_use_as_albedo = true
-		bat_mat.roughness = 0.48
-		bat_mat.metallic = 0.20
-		bat_mat.emission_enabled = true
-		bat_mat.emission = RANK_COLORS[0]
-		bat_mat.emission_energy_multiplier = 0.0
+func _create_ai_batter_rig(i: int, shared: Dictionary) -> void:
+	var root := Node3D.new()
+	root.name = "AIBatter_%d" % i
+	root.visible = false
+	add_child(root)
 
-		var torso := Node3D.new()
-		torso.position = Vector3(0.0, 0.64, 0.0)
-		root.add_child(torso)
+	var hat_mat := StandardMaterial3D.new()
+	hat_mat.albedo_color = RANK_COLORS[0]
+	hat_mat.roughness = 0.32
+	hat_mat.metallic = 0.65
+	hat_mat.emission_enabled = true
+	hat_mat.emission = RANK_COLORS[0]
+	hat_mat.emission_energy_multiplier = 0.0
 
-		var rookie_mi := MeshInstance3D.new()
-		rookie_mi.mesh = rookie_mesh
-		if _voxel_mat != null:
-			rookie_mi.material_override = _voxel_mat
-		rookie_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		torso.add_child(rookie_mi)
+	var bat_mat := StandardMaterial3D.new()
+	bat_mat.albedo_color = Color(0.84, 0.64, 0.36)
+	bat_mat.vertex_color_use_as_albedo = true
+	bat_mat.roughness = 0.48
+	bat_mat.metallic = 0.20
+	bat_mat.emission_enabled = true
+	bat_mat.emission = RANK_COLORS[0]
+	bat_mat.emission_energy_multiplier = 0.0
 
-		var pro_mi := MeshInstance3D.new()
-		pro_mi.mesh = pro_mesh
-		if _voxel_mat != null:
-			pro_mi.material_override = _voxel_mat
-		pro_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		pro_mi.visible = false
-		torso.add_child(pro_mi)
+	var torso := Node3D.new()
+	torso.position = Vector3(0.0, 0.64, 0.0)
+	root.add_child(torso)
 
-		# Peaked Rank Cap / Helmet Top + Front Brim
-		var hat_mi := MeshInstance3D.new()
-		hat_mi.mesh = cap_box
-		hat_mi.material_override = hat_mat
-		hat_mi.position = Vector3(0.0, 0.86, 0.0)
-		hat_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		torso.add_child(hat_mi)
+	var rookie_mi := MeshInstance3D.new()
+	rookie_mi.mesh = shared["rookie"]
+	if _voxel_mat != null:
+		rookie_mi.material_override = _voxel_mat
+	rookie_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	torso.add_child(rookie_mi)
 
-		var brim_mi := MeshInstance3D.new()
-		brim_mi.mesh = brim_box
-		brim_mi.material_override = hat_mat
-		brim_mi.position = Vector3(0.0, 0.825, -0.24)
-		torso.add_child(brim_mi)
+	var pro_mi := MeshInstance3D.new()
+	pro_mi.mesh = shared["pro"]
+	if _voxel_mat != null:
+		pro_mi.material_override = _voxel_mat
+	pro_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	pro_mi.visible = false
+	torso.add_child(pro_mi)
 
-		# Glowing tactical visor & helmet crest shown for Pro Sluggers
-		var visor_mi := MeshInstance3D.new()
-		visor_mi.mesh = visor_box
-		visor_mi.material_override = visor_mat
-		visor_mi.position = Vector3(0.0, 0.71, -0.165)
-		visor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		visor_mi.visible = false
-		torso.add_child(visor_mi)
+	# Peaked Rank Cap / Helmet Top + Front Brim
+	var hat_mi := MeshInstance3D.new()
+	hat_mi.mesh = shared["cap"]
+	hat_mi.material_override = hat_mat
+	hat_mi.position = Vector3(0.0, 0.86, 0.0)
+	hat_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	torso.add_child(hat_mi)
 
-		var crest_box := BoxMesh.new()
-		crest_box.size = Vector3(0.09, 0.14, 0.42)
-		var crest_mi := MeshInstance3D.new()
-		crest_mi.mesh = crest_box
-		crest_mi.material_override = visor_mat
-		crest_mi.position = Vector3(0.0, 0.96, 0.02)
-		crest_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		crest_mi.visible = false
-		torso.add_child(crest_mi)
+	var brim_mi := MeshInstance3D.new()
+	brim_mi.mesh = shared["brim"]
+	brim_mi.material_override = hat_mat
+	brim_mi.position = Vector3(0.0, 0.825, -0.24)
+	torso.add_child(brim_mi)
 
-		# Sculpted two-piece Slugger Bat
-		var bat_pivot := Node3D.new()
-		bat_pivot.position = Vector3(0.32, 0.30, -0.16)
-		torso.add_child(bat_pivot)
+	# Glowing tactical visor & helmet crest shown for Pro Sluggers
+	var visor_mi := MeshInstance3D.new()
+	visor_mi.mesh = shared["visor"]
+	visor_mi.material_override = shared["visor_mat"]
+	visor_mi.position = Vector3(0.0, 0.71, -0.165)
+	visor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	visor_mi.visible = false
+	torso.add_child(visor_mi)
 
-		var h_mi := MeshInstance3D.new()
-		h_mi.mesh = bat_handle
-		h_mi.material_override = grip_mat
-		h_mi.position = Vector3(0.28, 0.0, 0.0)
-		bat_pivot.add_child(h_mi)
+	var crest_box := BoxMesh.new()
+	crest_box.size = Vector3(0.09, 0.14, 0.42)
+	var crest_mi := MeshInstance3D.new()
+	crest_mi.mesh = crest_box
+	crest_mi.material_override = shared["visor_mat"]
+	crest_mi.position = Vector3(0.0, 0.96, 0.02)
+	crest_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	crest_mi.visible = false
+	torso.add_child(crest_mi)
 
-		var b_mi := MeshInstance3D.new()
-		b_mi.mesh = bat_barrel
-		b_mi.material_override = bat_mat
-		b_mi.position = Vector3(1.06, 0.0, 0.0)
-		b_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		bat_pivot.add_child(b_mi)
+	# Sculpted two-piece Slugger Bat
+	var bat_pivot := Node3D.new()
+	bat_pivot.position = Vector3(0.32, 0.30, -0.16)
+	torso.add_child(bat_pivot)
 
-		# Articulated voxel legs with boots
-		var l_leg := Node3D.new()
-		l_leg.position = Vector3(-0.14, 0.60, 0.0)
-		root.add_child(l_leg)
-		var l_mi := MeshInstance3D.new()
-		l_mi.mesh = leg_mesh
-		l_mi.position = Vector3(-0.5, 0, -0.5) * SUB_VOX
-		if _voxel_mat != null:
-			l_mi.material_override = _voxel_mat
-		l_leg.add_child(l_mi)
+	var h_mi := MeshInstance3D.new()
+	h_mi.mesh = shared["handle"]
+	h_mi.material_override = shared["grip_mat"]
+	h_mi.position = Vector3(0.28, 0.0, 0.0)
+	bat_pivot.add_child(h_mi)
 
-		var r_leg := Node3D.new()
-		r_leg.position = Vector3(0.14, 0.60, 0.0)
-		root.add_child(r_leg)
-		var r_mi := MeshInstance3D.new()
-		r_mi.mesh = leg_mesh
-		r_mi.position = l_mi.position
-		if _voxel_mat != null:
-			r_mi.material_override = _voxel_mat
-		r_leg.add_child(r_mi)
+	var b_mi := MeshInstance3D.new()
+	b_mi.mesh = shared["barrel"]
+	b_mi.material_override = bat_mat
+	b_mi.position = Vector3(1.06, 0.0, 0.0)
+	b_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bat_pivot.add_child(b_mi)
 
-		_batter_roots.append(root)
-		_batter_torsos.append(torso)
-		_batter_rookie_bodies.append(rookie_mi)
-		_batter_pro_bodies.append(pro_mi)
-		_batter_bats.append(bat_pivot)
-		_batter_l_legs.append(l_leg)
-		_batter_r_legs.append(r_leg)
-		_batter_hat_mats.append(hat_mat)
-		_batter_bat_mats.append(bat_mat)
-		_batter_visor_nodes.append(visor_mi)
-		_batter_crest_nodes.append(crest_mi)
+	# Articulated voxel legs with boots
+	var l_leg := Node3D.new()
+	l_leg.position = Vector3(-0.14, 0.60, 0.0)
+	root.add_child(l_leg)
+	var l_mi := MeshInstance3D.new()
+	l_mi.mesh = shared["leg"]
+	l_mi.position = Vector3(-0.5, 0, -0.5) * SUB_VOX
+	if _voxel_mat != null:
+		l_mi.material_override = _voxel_mat
+	l_leg.add_child(l_mi)
+
+	var r_leg := Node3D.new()
+	r_leg.position = Vector3(0.14, 0.60, 0.0)
+	root.add_child(r_leg)
+	var r_mi := MeshInstance3D.new()
+	r_mi.mesh = shared["leg"]
+	r_mi.position = l_mi.position
+	if _voxel_mat != null:
+		r_mi.material_override = _voxel_mat
+	r_leg.add_child(r_mi)
+
+	_batter_roots.append(root)
+	_batter_torsos.append(torso)
+	_batter_rookie_bodies.append(rookie_mi)
+	_batter_pro_bodies.append(pro_mi)
+	_batter_bats.append(bat_pivot)
+	_batter_l_legs.append(l_leg)
+	_batter_r_legs.append(r_leg)
+	_batter_hat_mats.append(hat_mat)
+	_batter_bat_mats.append(bat_mat)
+	_batter_visor_nodes.append(visor_mi)
+	_batter_crest_nodes.append(crest_mi)
 
 
 func _build_echo_clones() -> void:

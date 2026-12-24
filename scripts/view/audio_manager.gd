@@ -8,6 +8,7 @@ extends Node
 ## - Delegates pure PCM synthesis to AudioSynthBank; headless / Dummy driver safe (0 ObjectDB leaks).
 
 const AudioSynthBankScript = preload("res://scripts/view/audio_synth_bank.gd")
+const MusicDirectorScript = preload("res://scripts/view/music_director.gd")
 
 const SAMPLE_RATE: int = 32000
 const IMPACT_POOL_SIZE: int = 10
@@ -16,31 +17,10 @@ const DEBRIS_POOL_SIZE: int = 12
 const MAX_GRAINS: int = 48
 const PENTATONIC_SEMITONES: Array[int] = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
 
-const AUDIO_STONE: int = 0
-const AUDIO_DIRT: int = 1
-const AUDIO_WOOD: int = 2
-const AUDIO_METAL: int = 3
-const AUDIO_GLASS: int = 4
-const AUDIO_EXPLOSIVE: int = 5
-const AUDIO_CORE: int = 6
-const AUDIO_MAT_COUNT: int = 7
-
-const ELEM_NONE: int = 0
-const ELEM_FIRE: int = 1
-const ELEM_FROST: int = 2
-const ELEM_LIGHTNING: int = 3
-const ELEM_POISON: int = 4
-const ELEM_VOID: int = 5
-
-const GRAIN_DEBRIS: int = 0
-const GRAIN_FIRE_CRACKLE: int = 1
-const GRAIN_LIGHTNING_TICK: int = 2
-const GRAIN_TTI_TICK: int = 3
-
-const SRC_BALL: int = 1
-const SRC_EXPLOSION: int = 2
-const SRC_COLLAPSE: int = 4
-const SRC_ELEMENT: int = 8
+enum { AUDIO_STONE, AUDIO_DIRT, AUDIO_WOOD, AUDIO_METAL, AUDIO_GLASS, AUDIO_EXPLOSIVE, AUDIO_CORE, AUDIO_MAT_COUNT }
+enum { ELEM_NONE, ELEM_FIRE, ELEM_FROST, ELEM_LIGHTNING, ELEM_POISON, ELEM_VOID }
+enum { GRAIN_DEBRIS, GRAIN_FIRE_CRACKLE, GRAIN_LIGHTNING_TICK, GRAIN_TTI_TICK }
+enum { SRC_BALL = 1, SRC_EXPLOSION = 2, SRC_COLLAPSE = 4, SRC_ELEMENT = 8 }
 
 enum {
 	CD_HIT, CD_SHATTER, CD_COLLAPSE, CD_BOUNCE, CD_WALL, CD_SPLIT, CD_SHOP, CD_REFINERY,
@@ -60,6 +40,7 @@ var _world_voices: Array[AudioStreamPlayer3D] = []
 var _debris_voices: Array[AudioStreamPlayer3D] = []
 var _tti_voice: AudioStreamPlayer3D = null
 var _collapse_voice: AudioStreamPlayer3D = null
+var _music: MusicDirectorScript = null
 var _impact_cursor: int = 0
 var _world_cursor: int = 0
 var _debris_cursor: int = 0
@@ -109,25 +90,26 @@ func _exit_tree() -> void:
 			p.stream = null
 	_clear_3d_pool(_world_voices)
 	_clear_3d_pool(_debris_voices)
-	if is_instance_valid(_tti_voice):
-		_tti_voice.stop()
-		_tti_voice.stream = null
-	if is_instance_valid(_collapse_voice):
-		_collapse_voice.stop()
-		_collapse_voice.stream = null
+	_stop_3d(_tti_voice)
+	_stop_3d(_collapse_voice)
 	_impact_voices.clear()
 	_tti_voice = null
 	_collapse_voice = null
+	_music = null
 	_streams.clear()
 	_reset_grain_pool()
 	_reset_frame_aggregator()
 
 
+func _stop_3d(p: AudioStreamPlayer3D) -> void:
+	if is_instance_valid(p):
+		p.stop()
+		p.stream = null
+
+
 func _clear_3d_pool(pool: Array[AudioStreamPlayer3D]) -> void:
 	for p: AudioStreamPlayer3D in pool:
-		if is_instance_valid(p):
-			p.stop()
-			p.stream = null
+		_stop_3d(p)
 	pool.clear()
 
 
@@ -153,6 +135,7 @@ func _ensure_initialized() -> void:
 
 	_is_silent_env = AudioServer.get_driver_name() == "Dummy" or DisplayServer.get_name() == "headless"
 	var sfx_idx: int = _ensure_bus(&"SFX", &"Master")
+	_ensure_music_director()
 	if _is_silent_env:
 		return
 
@@ -210,6 +193,30 @@ func _ensure_initialized() -> void:
 
 func _generate_all_streams() -> void:
 	_streams = AudioSynthBankScript.build_all_streams()
+
+
+func _ensure_music_director() -> void:
+	if is_instance_valid(_music):
+		return
+	var existing: Node = get_node_or_null("MusicDirector")
+	if existing is MusicDirectorScript:
+		_music = existing as MusicDirectorScript
+		return
+	_music = MusicDirectorScript.new()
+	_music.name = "MusicDirector"
+	add_child(_music)
+
+
+func sync_music_state(phase: int, combo: int, frenzy_active: bool, boss_active: bool, dt: float) -> void:
+	_ensure_initialized()
+	if is_instance_valid(_music):
+		_music.sync_music_state(phase, combo, frenzy_active, boss_active, dt)
+
+
+func set_music_volume_linear(vol: float) -> void:
+	_ensure_initialized()
+	if is_instance_valid(_music):
+		_music.set_music_volume_linear(vol)
 
 
 func _ready_to_play() -> bool:
@@ -300,13 +307,13 @@ func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int =
 	var duck_db: float = _try_ball_impact_slot(CD_HIT, 36)
 	if duck_db < -100.0:
 		return
-	var am: int = clampi(audio_mat if audio_mat >= 0 else _infer_audio_mat_from_kind(mat_kind), 0, AUDIO_MAT_COUNT - 1)
+	var am: int = clampi(audio_mat if audio_mat >= 0 else AudioSynthBankScript.infer_audio_mat(mat_kind), 0, AUDIO_MAT_COUNT - 1)
 	_play_world(AudioSynthBankScript.HIT_STREAM_BY_MAT[am], _world_pos(pos), AudioSynthBankScript.HIT_VOL_BY_MAT[am] + duck_db, _rng.randf_range(0.90, 1.15))
 
 
 func play_brick_break(combo: int, kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
 	_ensure_initialized()
-	var am: int = audio_mat if audio_mat >= 0 else _infer_audio_mat_from_kind(kind)
+	var am: int = audio_mat if audio_mat >= 0 else AudioSynthBankScript.infer_audio_mat(kind)
 	if kind == VoxelTypes.BrickKind.CORE or am == AUDIO_CORE:
 		_play_impact(&"core_break", -0.8, 1.0)
 		return
@@ -829,20 +836,6 @@ func _try_ball_impact_slot(slot: int, min_ms: int) -> float:
 	return duck_db
 
 
-func _infer_audio_mat_from_kind(kind: int) -> int:
-	match kind:
-		VoxelTypes.BrickKind.ARMORED, VoxelTypes.BrickKind.INDESTRUCTIBLE, 6, 7, 9, 14:
-			return AUDIO_METAL
-		VoxelTypes.BrickKind.EXPLOSIVE:
-			return AUDIO_EXPLOSIVE
-		VoxelTypes.BrickKind.CORE:
-			return AUDIO_CORE
-		10, 11, 12:
-			return AUDIO_GLASS
-		_:
-			return AUDIO_STONE
-
-
 func _play_impact(key: StringName, volume_db: float, pitch_scale: float) -> void:
 	if _is_silent_env or not _streams.has(key) or _impact_voices.is_empty():
 		return
@@ -907,31 +900,19 @@ func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:
 
 
 func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat: int, spread_x: float) -> void:
-	var grain_count: int = clampi(int(4.0 + sqrt(float(maxi(1, count))) * 2.4), 6, 34)
-	var wave1_count: int = maxi(2, int(roundf(float(grain_count) * 0.35)))
+	var n: int = clampi(int(4.0 + sqrt(float(maxi(1, count))) * 2.4), 6, 34)
+	var w1: int = maxi(2, int(roundf(float(n) * 0.35)))
 	var t_fall: float = clampf(sqrt(2.0 * maxf(0.8, centroid.y) / GRAVITY_REF), 0.24, 0.92)
-	var half_x: float = maxf(1.0, spread_x * 0.65)
-	for k: int in range(grain_count):
-		var g_mat: int = sec_mat if ((sec_mat != dom_mat) and ((k % 3) == 1)) else dom_mat
-		var delay: float
-		var vol_db: float
-		var pitch: float
-		var gy: float
-		if k < wave1_count:
-			var u1: float = float(k) / float(maxi(1, wave1_count))
-			delay = lerpf(0.055, 0.34, u1) + _rng.randf_range(0.0, 0.04)
-			vol_db = lerpf(-7.8, -12.8, u1)
-			pitch = _rng.randf_range(1.04, 1.36)
-			gy = maxf(0.5, centroid.y * _rng.randf_range(0.5, 1.05))
-		else:
-			var u2: float = float(k - wave1_count) / float(maxi(1, grain_count - wave1_count))
-			delay = clampf(t_fall + u2 * u2 * 0.72 + _rng.randf_range(-0.08, 0.16), 0.16, 1.48)
-			vol_db = lerpf(-7.0, -19.5, u2)
-			pitch = _rng.randf_range(0.78, 1.24)
-			gy = 0.25
-		var gx: float = clampf(centroid.x + _rng.randf_range(-half_x, half_x), -22.5, 22.5)
-		var gz: float = clampf(centroid.z + _rng.randf_range(-2.6, 2.6), -63.0, 9.0)
-		_enqueue_grain(delay, Vector3(gx, gy, gz), g_mat, vol_db, pitch, GRAIN_DEBRIS)
+	var hx: float = maxf(1.0, spread_x * 0.65)
+	for k: int in range(n):
+		var g_mat: int = sec_mat if (sec_mat != dom_mat and (k % 3) == 1) else dom_mat
+		var is_w1: bool = k < w1
+		var u: float = float(k) / float(maxi(1, w1)) if is_w1 else float(k - w1) / float(maxi(1, n - w1))
+		var delay: float = lerpf(0.055, 0.34, u) + _rng.randf_range(0.0, 0.04) if is_w1 else clampf(t_fall + u * u * 0.72 + _rng.randf_range(-0.08, 0.16), 0.16, 1.48)
+		var vol: float = lerpf(-7.8, -12.8, u) if is_w1 else lerpf(-7.0, -19.5, u)
+		var pit: float = _rng.randf_range(1.04, 1.36) if is_w1 else _rng.randf_range(0.78, 1.24)
+		var gy: float = maxf(0.5, centroid.y * _rng.randf_range(0.5, 1.05)) if is_w1 else 0.25
+		_enqueue_grain(delay, Vector3(clampf(centroid.x + _rng.randf_range(-hx, hx), -22.5, 22.5), gy, clampf(centroid.z + _rng.randf_range(-2.6, 2.6), -63.0, 9.0)), g_mat, vol, pit, GRAIN_DEBRIS)
 
 
 func _consume_ball_impact_budget(now_ms: int) -> float:

@@ -11,6 +11,9 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
+const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
+const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal play_requested
@@ -268,13 +271,9 @@ func focus_active_button(phase: int) -> void:
 func refresh_steam_status() -> void:
 	if _steam_status_label == null:
 		return
-	var steam_node: Node = get_node_or_null("/root/SteamBridge")
-	var online: bool = false
-	var status_text: String = "OFFLINE MODE"
-	if steam_node != null:
-		online = bool(steam_node.get("steam_available"))
-		if steam_node.has_method("get_status_text"):
-			status_text = str(steam_node.call("get_status_text"))
+	var steam_node := get_node_or_null("/root/SteamBridge") as SteamBridgeScript
+	var online: bool = steam_node.steam_available if steam_node != null else false
+	var status_text: String = steam_node.get_status_text() if steam_node != null else "OFFLINE MODE"
 	_steam_status_label.text = status_text
 	_steam_status_dot.add_theme_stylebox_override("panel", _sb_steam_online if online else _sb_steam_offline)
 
@@ -954,7 +953,7 @@ func _make_ctrl_row(icon_id: String, text: String, col: Color) -> HBoxContainer:
 	return r
 
 
-func _handle_milestone_event_callout(ev: Dictionary, popups: Object) -> Color:
+func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScript) -> Color:
 	var ev_type: String = str(ev.get("type", ""))
 	match ev_type:
 		"boss_intro":
@@ -976,7 +975,7 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: Object) -> Color:
 		"crit_demolition":
 			trigger_callout("2.5x CRITICAL DEMOLITION!", COL_GOLD, 5, 1.1)
 			if popups != null and ev.has("pos"):
-				popups.call("spawn_tagged", ev["pos"], "2.5x CRIT!", COL_GOLD, 24, 1.1, 3)
+				popups.spawn_tagged(ev["pos"], "2.5x CRIT!", COL_GOLD, 24, 1.1, 3)
 			return COL_GOLD
 		"equipment_dropped":
 			var is_leg: bool = (str(ev.get("rarity", "rare")) == "legendary")
@@ -998,7 +997,7 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: Object) -> Color:
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
-func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: Object) -> Color:
+func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: FloatingPopupsScript) -> Color:
 	## Routes sim events to callouts, banners & floating popups.
 	## Returns non-transparent hit-confirm Color if crosshair X should flash.
 	var m_col: Color = _handle_milestone_event_callout(ev, popups)
@@ -1024,7 +1023,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var combo_val: int = int(ev.get("combo", 0))
 			var scrap_add: float = float(ev.get("scrap_add", ev.get("score_add", 0.0)))
 			if popups != null and scrap_add > 0.0 and ev.has("pos"):
-				popups.call("spawn_scrap", ev["pos"], scrap_add, kind == VoxelTypes.BrickKind.CORE)
+				popups.spawn_scrap(ev["pos"], scrap_add, kind == VoxelTypes.BrickKind.CORE)
 			if kind == VoxelTypes.BrickKind.CORE:
 				trigger_callout("FINAL CORE SHATTERED!" if rem_cores <= 0 else "CORE SHATTERED! %d LEFT" % rem_cores, Color(1.0, 0.26, 0.72, 1.0), 5, 1.25)
 				return Color(1.0, 0.26, 0.72, 1.0)
@@ -1037,13 +1036,13 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var rlbl: String = ("QUENCH SHATTER!" if bool(ev.get("quench", false)) else rname) + " +%s" % BigNumScript.fmt(rscrap)
 			trigger_callout(rlbl, rcol, 5, 1.15)
 			if popups != null and ev.has("pos"):
-				popups.call("spawn_tagged", ev["pos"], "%s +%s!" % [rname, BigNumScript.fmt(rscrap)], rcol, 22, 1.2, 3)
+				popups.spawn_tagged(ev["pos"], "%s +%s!" % [rname, BigNumScript.fmt(rscrap)], rcol, 22, 1.2, 3)
 			return rcol
 		"collapse":
 			var c_cnt: int = int(ev.get("count", ev.get("voxel_count", 0)))
 			var c_scrap: float = float(ev.get("scrap_add", 0.0))
 			if popups != null and ev.has("pos") and c_scrap > 0.0:
-				popups.call("spawn_tagged", ev["pos"], "COLLAPSE +%s!" % BigNumScript.fmt(c_scrap), Color(1.0, 0.48, 0.14, 1.0), 24, 1.35, 2)
+				popups.spawn_tagged(ev["pos"], "COLLAPSE +%s!" % BigNumScript.fmt(c_scrap), Color(1.0, 0.48, 0.14, 1.0), 24, 1.35, 2)
 			if c_cnt >= 12:
 				trigger_callout("COLLAPSE! +%s SCRAP" % BigNumScript.fmt(c_scrap) if c_scrap > 0.0 else "COLLAPSE! %d VOXELS" % c_cnt, COL_GOLD, 4, 1.1)
 				return COL_GOLD
@@ -1053,17 +1052,17 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var f_lbl: String = str(ev.get("frenzy_label", "GOLDEN 7x FRENZY!"))
 			trigger_callout(f_lbl, COL_GOLD, 6, 1.65)
 			if popups != null and ev.has("pos"):
-				popups.call("spawn_tagged", ev["pos"], f_lbl, COL_GOLD, 28, 1.45, 4)
+				popups.spawn_tagged(ev["pos"], f_lbl, COL_GOLD, 28, 1.45, 4)
 			return COL_GOLD
 		"orbital_strike":
 			var o_scrap: float = float(ev.get("scrap_add", 0.0))
 			trigger_callout("ORBITAL WRECKING BEAM!", COL_CYAN, 5, 1.25)
 			if popups != null and ev.has("pos"):
-				popups.call("spawn_tagged", ev["pos"], "ORBITAL +%s!" % BigNumScript.fmt(o_scrap) if o_scrap > 0.0 else "ORBITAL STRIKE!", COL_CYAN, 26, 1.4, 5)
+				popups.spawn_tagged(ev["pos"], "ORBITAL +%s!" % BigNumScript.fmt(o_scrap) if o_scrap > 0.0 else "ORBITAL STRIKE!", COL_CYAN, 26, 1.4, 5)
 		"split_gate":
 			var mult: int = int(ev.get("mult", 2))
 			if popups != null and ev.has("pos"):
-				popups.call("spawn_tagged", ev["pos"], "SPLIT x%d!" % mult, Color(1.0, 0.26, 0.72, 1.0) if mult >= 5 else COL_CYAN, 20, 0.95, 3)
+				popups.spawn_tagged(ev["pos"], "SPLIT x%d!" % mult, Color(1.0, 0.26, 0.72, 1.0) if mult >= 5 else COL_CYAN, 20, 0.95, 3)
 		"stage_expand":
 			var spec := VoxelTypes.PlotTierSpec.for_tier(int(ev.get("plot_tier", plot_tier)))
 			trigger_callout("PLOT EXPANDED: %s!" % spec.name.to_upper(), COL_GOLD, 6, 1.8)
@@ -1079,7 +1078,7 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 		"currency_gain":
 			var cg_amt: float = float(ev.get("amount", 0.0))
 			if popups != null and cg_amt > 0.0 and ev.has("pos"):
-				popups.call("spawn_currency", ev["pos"], str(ev.get("currency", "scrap")), cg_amt)
+				popups.spawn_currency(ev["pos"], str(ev.get("currency", "scrap")), cg_amt)
 		"refinery_transmute":
 			trigger_callout("REFINERY TRANSMUTED!", COL_CYAN, 4, 1.0)
 		"turret_frozen":
@@ -1128,10 +1127,10 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 	return Color.TRANSPARENT
 
 
-static func format_currency_tooltip(ledger: Object, cur_id: String) -> String:
-	if ledger == null or not ledger.has_method("get_tooltip_breakdown"):
+static func format_currency_tooltip(ledger: CurrencyLedgerScript, cur_id: String) -> String:
+	if ledger == null:
 		return ""
-	var info: Dictionary = ledger.call("get_tooltip_breakdown", cur_id)
+	var info: Dictionary = ledger.get_tooltip_breakdown(cur_id)
 	var lines := PackedStringArray()
 	lines.append("%s: %s" % [str(info.get("display_name", cur_id)), BigNumScript.fmt(float(info.get("balance", 0.0)))])
 	lines.append("Rate: %s  |  Peak: %s" % [
