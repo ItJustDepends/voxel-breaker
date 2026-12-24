@@ -62,8 +62,12 @@ func handle_special_brick_impact(
 	if hit_elem != VoxelTypes.Element.NONE:
 		var overcharged: bool = bool(ev.get("overcharged", false))
 		if hit_elem == BalanceConfigScript.ELEM_VOID:
+			var void_evo: String = evo_id if evo_id.begins_with("void_") else (sim.economy.get_active_evolution_id(BalanceConfigScript.ELEM_VOID) if sim.economy != null else "")
+			var extra_wells: int = sim.economy.cached_void_max_wells_bonus if sim.economy != null else 0
+			var imp_mult: float = sim.economy.cached_void_implode_mult if sim.economy != null else 1.0
 			var void_evs: Array[Dictionary] = sim.void_wells.spawn(
-				sim.grid, pos, cell, sim.economy.get_void_gravity_rank(), overcharged, sim.economy.get_poison_dps_mult()
+				sim.grid, pos, cell, sim.economy.get_void_gravity_rank(), overcharged,
+				sim.economy.get_poison_dps_mult(), void_evo, extra_wells, imp_mult
 			)
 			ingestor.ingest_secondary_events(sim, void_evs, out_events, true)
 		elif hit_elem == BalanceConfigScript.ELEM_POISON:
@@ -158,6 +162,9 @@ func apply_evolution_impact_special(
 				_carve_evo_crater(sim, pos + Vector3(0.0, 0.0, -vs), minf(6.0, 3.6 * c_mult), 32.0 * d_mult, BalanceConfigScript.ELEM_POISON, out_events, ingestor)
 		"heavy_momentum", "wrecking_cleave", "planet_crusher_quake":
 			_apply_standard_evo_special(sim, special, cell, pos, c_mult, d_mult, out_events, ingestor)
+		"void_singularity", "void_event_horizon", "void_devourer":
+			# Core Void evolution behavior executes directly in VoidWellSystem.spawn() / step() / _implode().
+			pass
 
 
 func _apply_frost_evo_special(
@@ -448,6 +455,8 @@ func step_ball_recycling(
 	out_events: Array[Dictionary]
 ) -> void:
 	var max_owned: int = mini(VoxelTypes.MAX_SIM_BALLS, sim.economy.get_effective_max_balls() + sim.get_active_modifier_bonus_balls())
+	if sim.trials != null and sim.trials.get_max_balls_cap() > 0:
+		max_owned = mini(max_owned, sim.trials.get_max_balls_cap())
 	var active_owned: int = 0
 	for b: VoxelTypes.BallState in sim.balls:
 		if b.active and not b.is_split_echo:

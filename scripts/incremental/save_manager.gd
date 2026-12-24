@@ -117,7 +117,7 @@ static func _build_raw_payload_from_sim(
 		"cosmetic_trail_id", "unlocked_trails", "evolutions_unlocked", "active_evolutions",
 		"bosses_defeated", "boss_records", "prestige_ranks", "foreman_config",
 		"equipment_owned", "equipped_gear", "collection",
-		"characters_unlocked", "active_character_id",
+		"characters_unlocked", "active_character_id", "trials_completed",
 	]:
 		if econ_dict.has(k):
 			raw_payload[k] = econ_dict[k]

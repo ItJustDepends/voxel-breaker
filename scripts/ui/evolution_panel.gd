@@ -1,8 +1,8 @@
 class_name EvolutionPanel
 extends CanvasLayer
 
-## Non-pausing Milestone 5 Projectile Evolution Trees overlay (F7 / Workshop EVOLVE button).
-## Displays all 5 Element Trees (Standard, dual-branch Fire, Frost, Lightning, Poison) with
+## Non-pausing Milestone 5 & 12 Projectile Evolution Trees overlay (F7 / Workshop EVOLVE button).
+## Displays all 6 Element Trees (Standard, dual-branch Fire, Frost, Lightning, Poison, Void) with
 ## parent->child progression, tier badges, stat deltas, atomic Unlock, and Equip toggle.
 ## Crisp at 1280x800; every function <= 150 lines; zero per-frame Node/StyleBox allocations.
 
@@ -28,6 +28,7 @@ const TREE_ICONS: Dictionary = {
 	2: "ball_frost",
 	3: "ball_lightning",
 	4: "poison",
+	5: "void",
 }
 
 var _open: bool = false
@@ -265,7 +266,7 @@ func _build_header(parent: VBoxContainer) -> void:
 	title_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_v.add_theme_constant_override("separation", 2)
 	hdr.add_child(title_v)
-	title_v.add_child(Club.label("PROJECTILE EVOLUTION TREES  ·  MILESTONE 5", 19, Club.GOLD))
+	title_v.add_child(Club.label("PROJECTILE EVOLUTION TREES  ·  6 ELEMENTS", 19, Club.GOLD))
 	_cur_lbl = Club.label("SCRAP 0   ·   ESSENCE 0   ·   SHARDS 0", 12, COL_CYAN)
 	title_v.add_child(_cur_lbl)
 
@@ -277,13 +278,13 @@ func _build_header(parent: VBoxContainer) -> void:
 
 func _build_tree_tabs(parent: VBoxContainer) -> void:
 	var tab_row := HBoxContainer.new()
-	tab_row.add_theme_constant_override("separation", 8)
+	tab_row.add_theme_constant_override("separation", 6)
 	parent.add_child(tab_row)
 	_tab_btns.clear()
 	for eid: int in ProjectileEvolutionScript.ELEMENT_TREES:
 		var tname: String = str(ProjectileEvolutionScript.TREE_NAMES.get(eid, "Tree"))
 		var caption: String = "%s (Dual)" % tname if eid == 1 else tname
-		var tb := Club.button(caption, Vector2(0, 38), 14)
+		var tb := Club.button(caption, Vector2(0, 36), 13)
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tb.focus_mode = Control.FOCUS_NONE
 		tb.icon = IconFactoryScript.get_icon(str(TREE_ICONS.get(eid, "ball_standard")))

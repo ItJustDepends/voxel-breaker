@@ -1845,16 +1845,17 @@ func _verify_upgrade_preview_roi_parity() -> void:
 
 
 # ==============================================================================
-# 7D. MILESTONES 5-10 PROGRESSION & BALANCE VERIFICATION (REAL M5-M10 SYSTEMS)
+# 7D. MILESTONES 5-12 PROGRESSION & BALANCE VERIFICATION (REAL M5-M12 SYSTEMS)
 # ==============================================================================
 func _verify_m5_m8_progression_systems() -> void:
-	print("\n--- 6D. MILESTONES 5-10 PROGRESSION & BALANCE VERIFICATION ---")
+	print("\n--- 6D. MILESTONES 5-12 PROGRESSION & BALANCE VERIFICATION ---")
 	var sim := GameSim.new()
 	_verify_m5_evolutions(sim)
 	_verify_m6_boss_megastructures(sim.economy)
 	_verify_m7_prestige_and_foreman(sim)
 	_verify_m8_equipment_and_legendaries(sim)
 	_verify_m10_characters_and_corridor(sim)
+	_verify_m12_void_mantle_and_trials(sim)
 
 
 func _verify_m5_evolutions(sim: GameSim) -> void:
@@ -1862,9 +1863,9 @@ func _verify_m5_evolutions(sim: GameSim) -> void:
 	var econ: EconomyStateScript = sim.economy
 	econ.reset_all()
 	econ.record_stage_clear(2, 0)
-	econ.ledger.grant_raw("scrap", 500_000_000.0, "test_m5")
-	econ.ledger.grant_raw("essence", 10_000.0, "test_m5")
-	econ.ledger.grant_raw("shards", 500.0, "test_m5")
+	econ.ledger.grant_raw("scrap", 1_000_000_000.0, "test_m5")
+	econ.ledger.grant_raw("essence", 15_000.0, "test_m5")
+	econ.ledger.grant_raw("shards", 1_000.0, "test_m5")
 	econ.recompute_stats()
 
 	# Verify parent gating blocks T2 before T1
@@ -1881,7 +1882,7 @@ func _verify_m5_evolutions(sim: GameSim) -> void:
 	var ok_std3: bool = sim.try_unlock_evolution("std_planet_crusher")
 	var dps_t3: float = float(_compute_rates(econ, prof, true, policy)["core_dps"])
 
-	# Verify monotonic dmg_mult & crater_mult across all 5 trees (incl. dual-branch Fire)
+	# Verify monotonic dmg_mult & crater_mult across all 6 trees (incl. dual-branch Fire & M12 Void)
 	var chains: Array = [
 		["std_steel_ball", "std_wrecking_ball", "std_planet_crusher"],
 		["fire_napalm", "fire_wildfire", "fire_solar_inferno"],
@@ -1889,8 +1890,13 @@ func _verify_m5_evolutions(sim: GameSim) -> void:
 		["frost_icicle", "frost_glacial_spear", "frost_absolute_zero"],
 		["volt_chain", "volt_tesla_storm", "volt_thunder_god"],
 		["poison_corrosive_acid", "poison_plague", "poison_biohazard"],
+		["void_singularity", "void_event_horizon", "void_devourer"],
 	]
-	var all_chains_ok: bool = (all_nodes.size() == 18 and blocked_t2 and ok_std1 and ok_std2 and ok_std3)
+	var all_chains_ok: bool = (
+		all_nodes.size() == 21
+		and ProjectileEvolutionScript.ELEMENT_TREES.size() == 6
+		and blocked_t2 and ok_std1 and ok_std2 and ok_std3
+	)
 	for chain_v: Variant in chains:
 		var chain: Array = chain_v as Array
 		var prev_d: float = 1.0
@@ -1914,11 +1920,11 @@ func _verify_m5_evolutions(sim: GameSim) -> void:
 		not is_nan(dps_t3) and not is_inf(dps_t3)
 		and dps_t0 > 0.0 and dps_t1 > dps_t0 and dps_t2 > dps_t1 and dps_t3 > dps_t2
 	)
-	print("  M5 Evolutions: 18/18 nodes unlocked across 5 trees | Std CoreDPS T0=%.1f -> T1=%.1f -> T2=%.1f -> T3=%.1f" % [
+	print("  M5/M12 Evolutions: 21/21 nodes unlocked across 6 trees (incl. Void) | Std CoreDPS T0=%.1f -> T1=%.1f -> T2=%.1f -> T3=%.1f" % [
 		dps_t0, dps_t1, dps_t2, dps_t3
 	])
 	_assert_hard(all_chains_ok and dps_mono,
-		"M5 Projectile Evolutions: 18 nodes across 5 trees unlock with parent gating & strictly monotonic finite power (T0=%.1f -> T3=%.1f)" % [dps_t0, dps_t3])
+		"M5/M12 Projectile Evolutions: 21 nodes across 6 trees unlock with parent gating & strictly monotonic finite power (T0=%.1f -> T3=%.1f)" % [dps_t0, dps_t3])
 
 
 func _verify_m6_boss_megastructures(econ: EconomyStateScript) -> void:
@@ -2079,7 +2085,8 @@ func _verify_m8_equipment_and_legendaries(sim: GameSim) -> void:
 	var spd_after: float = sim.player.move_speed_mult
 	var rates_eq: Dictionary = _compute_rates(econ, _stage_profiles[2], true, _make_active_policy(false))
 	var eq_ok: bool = (
-		EquipmentSystemScript.get_all_items().size() == 10
+		EquipmentSystemScript.get_all_items().size() == 11
+		and EquipmentSystemScript.get_slot_items("backpack").size() == 3
 		and ok_cleats and ok_crown and ok_bat and ok_gloves and ok_pack and ok_after
 		and is_equal_approx(base_speed, 1.0)
 		and is_equal_approx(spd_cleats, 1.10)
@@ -2187,6 +2194,98 @@ func _verify_m10_characters_and_corridor(sim: GameSim) -> void:
 		"M10 Characters: all 4 characters gate & unlock strictly via Relics (205 total, 5 currencies) and survive Ascension")
 	_assert_hard(specs_ok and alch_ok and ace_ok and cap_ok and spd_boost_ok and chrono_ok and crate_ok,
 		"M10 Archetypes & Corridor: live GameSim.select_character() modifiers + Corridor gates/crates stay finite, bounded & threshold-aligned")
+
+
+func _verify_m12_void_mantle_and_trials(sim: GameSim) -> void:
+	var econ: EconomyStateScript = sim.economy
+	econ.reset_all()
+	sim.select_character("slugger")
+	econ.record_stage_clear(2, 0)
+	econ.ledger.grant_raw("scrap", 200_000_000.0, "test_m12")
+	econ.ledger.grant_raw("essence", 5_000.0, "test_m12")
+	econ.ledger.grant_raw("shards", 250.0, "test_m12")
+	econ.recompute_stats()
+
+	# 1. Void 6th Evolution Tree unlocks via existing Scrap + Essence + Shards (0 new currencies)
+	var cur_ok: bool = (CurrencyLedgerScript.IDS.size() == 5 and ProjectileEvolutionScript.get_tree_nodes(5).size() == 3)
+	var void_gate_ok: bool = not sim.try_unlock_evolution("void_event_horizon")
+	var v1: bool = sim.try_unlock_evolution("void_singularity")
+	var v2: bool = sim.try_unlock_evolution("void_event_horizon")
+	var v3: bool = sim.try_unlock_evolution("void_devourer")
+	var void_active_ok: bool = (econ.get_active_evolution_id(5) == "void_devourer")
+
+	# 2. Void Mantle Backpack Legendary (+1 max Void well, 1.25x implode mult)
+	var mantle_grant: bool = econ.grant_equipment("void_mantle")
+	var mantle_equip: bool = sim.equip_item("void_mantle")
+	var mantle_stats_ok: bool = (
+		mantle_grant and mantle_equip
+		and econ.cached_void_max_wells_bonus == 1
+		and is_equal_approx(econ.cached_void_implode_mult, 1.25)
+		and econ.has_legendary_effect("void_well_overlord")
+	)
+	var mantle_unequip: bool = (
+		sim.unequip_slot("backpack")
+		and econ.cached_void_max_wells_bonus == 0
+		and is_equal_approx(econ.cached_void_implode_mult, 1.0)
+	)
+
+	# 3. All 5 Ascension Mastery Trial permanent perks + persistence across Ascension
+	econ.reset_all()
+	econ.levels["crew_pitching_cannon"] = 3
+	econ.recompute_stats()
+	var base_swing: float = econ.cached_player_swing_mult
+	var base_crater: float = econ.cached_crater_mult
+	var base_react: float = econ.cached_reaction_scrap_mult
+	econ.lifetime_scrap = 1e11
+	var base_permits: int = econ.calc_pending_permits() # (1e11 / 1e8)^(1/3) = 10
+
+	var trial_ids: PackedStringArray = [
+		"trial_lone_slugger",
+		"trial_one_ball",
+		"trial_zero_g",
+		"trial_blitz_90",
+		"trial_velocity_acoustics",
+	]
+	var all_rec_ok: bool = true
+	for tid: String in trial_ids:
+		if not econ.record_trial_completion(tid):
+			all_rec_ok = false
+	var dup_blocked: bool = not econ.record_trial_completion("trial_lone_slugger")
+
+	var tb: Dictionary = econ.get_trial_bonuses()
+	var post_permits: int = econ.calc_pending_permits() # floor(10 * 1.15) = 11
+	var perks_ok: bool = (
+		all_rec_ok and dup_blocked
+		and is_equal_approx(float(tb["manual_swing_mult"]), 1.35)
+		and is_equal_approx(float(tb["sweet_spot_scrap_mult"]), 1.20)
+		and is_equal_approx(float(tb["crater_radius_mult"]), 1.15)
+		and is_equal_approx(float(tb["permit_gain_mult"]), 1.15)
+		and is_equal_approx(float(tb["reaction_power_mult"]), 1.20)
+		and is_equal_approx(econ.cached_player_swing_mult / maxf(1e-6, base_swing), 1.35)
+		and is_equal_approx(econ.cached_trial_sweet_spot_scrap_mult, 1.20)
+		and is_equal_approx(econ.cached_crater_mult / maxf(1e-6, base_crater), 1.15)
+		and is_equal_approx(econ.cached_trial_permit_mult, 1.15)
+		and is_equal_approx(econ.cached_reaction_scrap_mult / maxf(1e-6, base_react), 1.20)
+		and base_permits == 10 and post_permits == 11
+	)
+
+	var asc_ok: bool = bool(econ.perform_ascension().get("ok", false))
+	var persist_ok: bool = (asc_ok and econ.trials_completed.size() == 5 and econ.is_trial_completed("trial_velocity_acoustics"))
+	var rates_post: Dictionary = _compute_rates(econ, _stage_profiles[2], true, _make_active_policy(false))
+	var scr_post: float = float(rates_post["total_scrap_s"])
+	var dps_post: float = float(rates_post["core_dps"])
+	var finite_ok: bool = (
+		not is_nan(scr_post) and not is_inf(scr_post) and scr_post > 0.0 and scr_post < 1e9
+		and not is_nan(dps_post) and not is_inf(dps_post) and dps_post > 0.0 and dps_post < 1e9
+	)
+
+	print("  M12 Void & Trials: Void 3/3 + Mantle (+%d well, %.2fx implode) | 5/5 Trials persisted post-Asc | Permits %d->%d | PostRate=%.1f/s" % [
+		1 if mantle_stats_ok else 0, 1.25 if mantle_stats_ok else 1.0, base_permits, post_permits, scr_post
+	])
+	_assert_hard(cur_ok and void_gate_ok and v1 and v2 and v3 and void_active_ok and mantle_stats_ok and mantle_unequip,
+		"M12 Void Tree & Mantle: 3-tier Void tree (5 currencies) + void_mantle (+1 well, 1.25x implode) unlock, equip & revert cleanly")
+	_assert_hard(perks_ok and persist_ok and finite_ok,
+		"M12 Mastery Trials: all 5 permanent perks (1.35x/1.20x/1.15x/1.15x/1.20x) persist across Ascension with finite, non-runaway scaling")
 
 
 # ==============================================================================

@@ -20,6 +20,7 @@ const BossRig := preload("res://scripts/view/boss_rig_overlay.gd")
 const CorridorView := preload("res://scripts/view/corridor_powerup_view.gd")
 const BiomeAtmo := preload("res://scripts/view/biome_atmosphere.gd")
 const DemoProps := preload("res://scripts/view/demo_props_view.gd")
+const Clubhouse3d := preload("res://scripts/view/clubhouse_3d_view.gd")
 
 const VOID_SWIRL_INTERVAL: float = 0.06
 const VOID_RUBBLE_RADIUS_MULT: float = 1.25
@@ -63,6 +64,7 @@ var _boss_rig: BossRig
 var _corridor_view: CorridorView
 var _biome_atmo: BiomeAtmo
 var _demo_props_view: DemoProps
+var _clubhouse_3d: Clubhouse3d
 var _last_grid: VoxelGrid
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
@@ -105,6 +107,7 @@ func _resolve_nodes() -> void:
 	_corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
 	_biome_atmo = _cn(null, "BiomeAtmosphere", BiomeAtmo.new)
 	_demo_props_view = _cn(null, "DemoPropsView", DemoProps.new)
+	_clubhouse_3d = _cn(null, "Clubhouse3dView", Clubhouse3d.new)
 
 
 func _cn(existing: Node, node_name: String, factory: Callable) -> Variant:
@@ -162,6 +165,13 @@ func get_boss_rig_overlay() -> BossRig: _ensure_built(); return _boss_rig
 func get_corridor_view() -> CorridorView: _ensure_built(); return _corridor_view
 func get_biome_atmosphere() -> BiomeAtmo: _ensure_built(); return _biome_atmo
 func get_demo_props_view() -> DemoProps: _ensure_built(); return _demo_props_view
+func get_clubhouse_3d_view() -> Clubhouse3d: _ensure_built(); return _clubhouse_3d
+func set_clubhouse_3d_mode(active: bool, sim: GameSim = null) -> void:
+	_ensure_built()
+	if _clubhouse_3d != null: _clubhouse_3d.set_active(active, sim); if active: _clubhouse_3d.apply_camera(_camera)
+func is_clubhouse_3d_mode() -> bool: return _clubhouse_3d != null and _clubhouse_3d.is_active()
+func step_clubhouse_orbit(dt: float, look_delta: Vector2 = Vector2.ZERO, move_x: float = 0.0) -> void:
+	if _clubhouse_3d != null and _clubhouse_3d.is_active(): _clubhouse_3d.step_orbit(dt, look_delta, move_x); _clubhouse_3d.apply_camera(_camera)
 
 
 func _apply_shadow_distance_for_tier() -> void:
@@ -234,6 +244,8 @@ func setup_from_sim(sim: GameSim) -> void:
 
 
 func _sync_swarm_and_cam(sim: GameSim, dt: float, use_cin: bool) -> void:
+	if _clubhouse_3d != null and _clubhouse_3d.is_active():
+		_clubhouse_3d.apply_camera(_camera); return
 	var c: Cinematics = _cinematics if use_cin else null
 	_cam_ctrl.update(sim, _player_rig, _time_elapsed, dt, c.get_camera_pullback() if c != null else 0.0, c.get_camera_yaw_offset() if c != null else 0.0, c.get_camera_pitch_offset() if c != null else 0.0)
 	_ball_swarm.update_balls_and_trails(sim, dt); _ball_swarm.update_orbs_and_hazards(sim, _time_elapsed); _ball_swarm.update_return_telegraphs(sim, _time_elapsed)
@@ -432,6 +444,11 @@ func _handle_element_event(ev: Dictionary, ev_type: String, caps: PackedInt32Arr
 			vfx.spawn_void_implode(pos, rad, int(ev.get("element", 5))); _forward_rubble_list(ev, pos, 12.5 + rad * 1.2)
 			aud.play_void_implode(pos, clampf(float(int(ev.get("destroyed_count", 12))) / 40.0, 0.6, 1.5))
 			cam.add_trauma(clampf(0.2 + rad * 0.04, 0.2, 0.42)); cam.add_fov_punch(1.25); cam.apply_lateral_kick(pos, 0.12)
+		"void_devourer_echo":
+			vfx.spawn_shockwave_ripple(pos, 7.2, Color(0.76, 0.34, 1.0, 0.96))
+			vfx.spawn_shockwave_ripple(pos + Vector3(0, 0.2, 0), 5.0, Color(1.0, 0.84, 0.24, 0.96))
+			vfx.spawn_void_well_open(pos, float(ev.get("radius", 3.6)), true)
+			aud.play_void_implode(pos, 1.2); cam.add_trauma(0.28)
 		"turret_fire": vfx.spawn_element_fx(1, "fire", pos, 0.8); aud.play_turret_fire(pos)
 		"turret_frozen": vfx.spawn_element_fx(2, "freeze", pos, 1.35); aud.play_element_fx(2, "freeze", pos, 1.25, 0)
 		"orb_caught": var elem: int = int(ev.get("element", 0)); vfx.spawn_element_fx(elem, "apply", pos, 0.9); aud.play_element_fx(elem, "apply", pos, 0.9, 0)

@@ -24,6 +24,13 @@ const VALID_BOSS_IDS: PackedStringArray = [
 	"clockwork_colossus",
 	"worldbreaker",
 ]
+const VALID_TRIAL_IDS: PackedStringArray = [
+	"trial_lone_slugger",
+	"trial_one_ball",
+	"trial_zero_g",
+	"trial_blitz_90",
+	"trial_velocity_acoustics",
+]
 
 # M4: Stage Personal Records & Cosmetic Trails
 var stage_records: Dictionary = {} # str(stage_idx) -> {"best_sec": float, "last_sec": float, "clears": int}
@@ -53,6 +60,9 @@ var collection: CollectionTrackerScript
 var characters_unlocked: Array[String] = ["slugger"]
 var active_character_id: String = "slugger"
 
+# M12: Ascension Mastery Trials (Permanent Perk Badges)
+var trials_completed: Array[String] = []
+
 
 func _init() -> void:
 	collection = CollectionTrackerScript.new()
@@ -74,6 +84,7 @@ func reset_all() -> void:
 	equipped_gear.clear()
 	characters_unlocked = [CharacterSystemScript.DEFAULT_CHARACTER_ID]
 	active_character_id = CharacterSystemScript.DEFAULT_CHARACTER_ID
+	trials_completed.clear()
 	if collection != null:
 		collection.reset()
 
@@ -390,6 +401,8 @@ func get_equipment_bonuses() -> Dictionary:
 	var crew_scrap_mult: float = 1.0
 	var move_speed_mult: float = 1.0
 	var elem_charge_bonus: int = 0
+	var void_max_wells_bonus: int = 0
+	var void_implode_mult: float = 1.0
 	var eq_count: int = 0
 	for slot: String in EquipmentSystemScript.SLOTS:
 		var iid: String = get_equipped_item(slot)
@@ -407,12 +420,18 @@ func get_equipment_bonuses() -> Dictionary:
 			move_speed_mult *= float(sb["move_speed_mult"])
 		if sb.has("elem_charge_bonus"):
 			elem_charge_bonus += int(sb["elem_charge_bonus"])
+		if sb.has("void_max_wells_bonus"):
+			void_max_wells_bonus += int(sb["void_max_wells_bonus"])
+		if sb.has("void_implode_mult"):
+			void_implode_mult *= float(sb["void_implode_mult"])
 	return {
 		"bat_dmg_mult": bat_dmg_mult,
 		"sweet_spot_mult": sweet_spot_mult,
 		"crew_scrap_mult": crew_scrap_mult,
 		"move_speed_mult": move_speed_mult,
 		"elem_charge_bonus": elem_charge_bonus,
+		"void_max_wells_bonus": void_max_wells_bonus,
+		"void_implode_mult": void_implode_mult,
 		"equipped_count": eq_count,
 		"owned_count": equipment_owned.size(),
 	}
@@ -456,6 +475,32 @@ func get_active_character_spec() -> Dictionary:
 	return spec
 
 
+# --- M12: Ascension Mastery Trials ---
+
+func is_trial_completed(trial_id: String) -> bool:
+	var tid: String = trial_id.strip_edges().to_lower()
+	return not tid.is_empty() and trials_completed.has(tid)
+
+
+func record_trial_completion(trial_id: String) -> bool:
+	var tid: String = trial_id.strip_edges().to_lower()
+	if not VALID_TRIAL_IDS.has(tid) or trials_completed.has(tid):
+		return false
+	trials_completed.append(tid)
+	return true
+
+
+func get_trial_bonuses() -> Dictionary:
+	return {
+		"manual_swing_mult": 1.35 if is_trial_completed("trial_lone_slugger") else 1.0,
+		"sweet_spot_scrap_mult": 1.20 if is_trial_completed("trial_one_ball") else 1.0,
+		"crater_radius_mult": 1.15 if is_trial_completed("trial_zero_g") else 1.0,
+		"permit_gain_mult": 1.15 if is_trial_completed("trial_blitz_90") else 1.0,
+		"reaction_power_mult": 1.20 if is_trial_completed("trial_velocity_acoustics") else 1.0,
+		"completed_count": trials_completed.size(),
+	}
+
+
 # --- Serialization Helpers ---
 
 func write_to_dict(out: Dictionary) -> void:
@@ -475,6 +520,7 @@ func write_to_dict(out: Dictionary) -> void:
 	out["collection"] = collection.to_dict() if collection != null else {}
 	out["characters_unlocked"] = characters_unlocked.duplicate()
 	out["active_character_id"] = active_character_id
+	out["trials_completed"] = trials_completed.duplicate()
 
 
 func load_from_dict(d: Dictionary) -> void:
@@ -482,6 +528,17 @@ func load_from_dict(d: Dictionary) -> void:
 	_load_m5_m6_meta(d)
 	_load_m7_m8_meta(d)
 	_load_m10_characters(d)
+	_load_m12_trials(d)
+
+
+func _load_m12_trials(d: Dictionary) -> void:
+	trials_completed.clear()
+	var tc_v: Variant = d.get("trials_completed", [])
+	if tc_v is Array:
+		for item: Variant in (tc_v as Array):
+			var tid: String = str(item).strip_edges().to_lower()
+			if VALID_TRIAL_IDS.has(tid) and not trials_completed.has(tid):
+				trials_completed.append(tid)
 
 
 func _load_m10_characters(d: Dictionary) -> void:
@@ -685,6 +742,7 @@ func apply_meta_caches(econ: Variant) -> Dictionary:
 	var pt_bonuses: Dictionary = get_prestige_bonuses(econ.total_ascensions)
 	var eq_bonuses: Dictionary = get_equipment_bonuses()
 	var char_spec: Dictionary = get_active_character_spec()
+	var trial_bonuses: Dictionary = get_trial_bonuses()
 	econ.cached_prestige_crit_chance = float(pt_bonuses["crit_chance"])
 	econ.cached_prestige_crit_mult = float(pt_bonuses["crit_mult"])
 	econ.cached_prestige_elem_dmg_mult = float(pt_bonuses["elem_dmg_mult"])
@@ -693,9 +751,13 @@ func apply_meta_caches(econ: Variant) -> Dictionary:
 	econ.cached_prestige_evo_discount = float(pt_bonuses["evo_cost_mult"])
 	econ.cached_move_speed_mult = float(eq_bonuses["move_speed_mult"]) * float(char_spec.get("move_speed_mult", 1.0))
 	econ.cached_echo_cd_mult = clampf(float(char_spec.get("echo_cd_mult", 1.0)), 0.25, 2.0)
+	econ.cached_void_max_wells_bonus = int(eq_bonuses["void_max_wells_bonus"])
+	econ.cached_void_implode_mult = float(eq_bonuses["void_implode_mult"])
+	econ.cached_trial_sweet_spot_scrap_mult = float(trial_bonuses["sweet_spot_scrap_mult"])
+	econ.cached_trial_permit_mult = float(trial_bonuses["permit_gain_mult"])
 	econ.cached_elem_bat_charge_bonus += int(pt_bonuses["bat_charge_bonus"]) + int(eq_bonuses["elem_charge_bonus"]) + int(char_spec.get("base_elem_charges", 0))
 	econ.cached_elem_charges = 3 + econ.cached_elem_bat_charge_bonus
-	return {"boss": boss_bonuses, "prestige": pt_bonuses, "equipment": eq_bonuses, "character": char_spec}
+	return {"boss": boss_bonuses, "prestige": pt_bonuses, "equipment": eq_bonuses, "character": char_spec, "trials": trial_bonuses}
 
 
 static func load_core_settings_and_maps(econ: Variant, d: Dictionary) -> void:

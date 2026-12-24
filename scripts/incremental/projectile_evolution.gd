@@ -1,18 +1,19 @@
 class_name ProjectileEvolution
 extends RefCounted
 
-## Milestone 5 Data-Driven Projectile Evolution Trees (5 Element Trees, 18 Unlockable Nodes).
+## Milestone 5 + 12 Data-Driven Projectile Evolution Trees (6 Element Trees, 21 Unlockable Nodes).
 ## Loads res://data/projectile_evolutions.json on first access with full typed coercion.
 
 const DATA_PATH: String = "res://data/projectile_evolutions.json"
 
-const ELEMENT_TREES: PackedInt32Array = [0, 1, 2, 3, 4]
+const ELEMENT_TREES: PackedInt32Array = [0, 1, 2, 3, 4, 5]
 const TREE_NAMES: Dictionary = {
 	0: "Standard",
 	1: "Fire",
 	2: "Frost",
 	3: "Lightning",
 	4: "Poison",
+	5: "Void",
 }
 
 const _INT_KEYS: PackedStringArray = ["element", "tier", "cost_shards"]

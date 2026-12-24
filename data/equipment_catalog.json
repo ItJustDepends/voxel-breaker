@@ -43,6 +43,16 @@
 			"desc": "Boss Legendary (Frozen Leviathan): Heavy footwork releases seismic shockwaves (+15% move speed)."
 		},
 		{
+			"id": "void_mantle",
+			"name": "Void Mantle",
+			"slot": "backpack",
+			"rarity": "legendary",
+			"source_boss": "worldbreaker",
+			"effect": "void_well_overlord",
+			"stat_bonus": {"void_max_wells_bonus": 1, "void_implode_mult": 1.25},
+			"desc": "Boss Legendary (Worldbreaker): Grants +1 max simultaneous Void Gravity Well and +25% Void implosion power."
+		},
+		{
 			"id": "eq_pack_pocket_reactor",
 			"name": "Pocket Reactor",
 			"slot": "backpack",

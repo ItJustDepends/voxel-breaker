@@ -5,7 +5,8 @@
 		{"element": 1, "name": "Fire", "base_name": "Ember Ball"},
 		{"element": 2, "name": "Frost", "base_name": "Cryo Ball"},
 		{"element": 3, "name": "Lightning", "base_name": "Volt Ball"},
-		{"element": 4, "name": "Poison", "base_name": "Venom Ball"}
+		{"element": 4, "name": "Poison", "base_name": "Venom Ball"},
+		{"element": 5, "name": "Void", "base_name": "Gravity Well Ball"}
 	],
 	"nodes": [
 		{
@@ -331,6 +332,60 @@
 			"core_color": [0.98, 0.82, 0.30, 1.0],
 			"trail_color": [1.0, 0.52, 0.16, 1.0],
 			"desc": "Hyper-dense siege orb triggers seismic impact quakes that topple megastructure towers in one strike."
+		},
+		{
+			"id": "void_singularity",
+			"name": "Singularity",
+			"element": 5,
+			"branch": "A",
+			"tier": 1,
+			"parent_id": "",
+			"cost_scrap": 160000.0,
+			"cost_essence": 18.0,
+			"cost_shards": 5,
+			"dmg_mult": 1.48,
+			"crater_mult": 1.25,
+			"scale_mult": 1.16,
+			"special": "void_singularity",
+			"core_color": [0.46, 0.14, 0.88, 1.0],
+			"trail_color": [0.78, 0.42, 1.0, 1.0],
+			"desc": "Expands Void Gravity Well radius by +25% and accelerates voxel crush ticks to 0.75x interval."
+		},
+		{
+			"id": "void_event_horizon",
+			"name": "Event Horizon",
+			"element": 5,
+			"branch": "A",
+			"tier": 2,
+			"parent_id": "void_singularity",
+			"cost_scrap": 3200000.0,
+			"cost_essence": 140.0,
+			"cost_shards": 20,
+			"dmg_mult": 2.30,
+			"crater_mult": 1.50,
+			"scale_mult": 1.30,
+			"special": "void_event_horizon",
+			"core_color": [0.28, 0.08, 0.72, 1.0],
+			"trail_color": [0.92, 0.62, 1.0, 1.0],
+			"desc": "Gravitational slingshot accelerates passing outbound balls by 1.18x while preserving safe return trajectories."
+		},
+		{
+			"id": "void_devourer",
+			"name": "Black Hole Devourer",
+			"element": 5,
+			"branch": "A",
+			"tier": 3,
+			"parent_id": "void_event_horizon",
+			"cost_scrap": 52000000.0,
+			"cost_essence": 900.0,
+			"cost_shards": 62,
+			"dmg_mult": 3.75,
+			"crater_mult": 1.95,
+			"scale_mult": 1.48,
+			"special": "void_devourer",
+			"core_color": [0.98, 0.82, 0.36, 1.0],
+			"trail_color": [0.42, 0.10, 0.86, 1.0],
+			"desc": "On implosion spawns 2 mini-echo Void wells and detonates a guaranteed Void cross-reaction shockwave."
 		}
 	]
 }

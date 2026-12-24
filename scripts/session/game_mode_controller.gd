@@ -11,6 +11,7 @@ const GameSimScript := preload("res://scripts/sim/game_sim.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const ContractStateScript := preload("res://scripts/sim/contract_state.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const MasteryTrialStateScript := preload("res://scripts/sim/mastery_trial_state.gd")
 
 enum Mode {
 	CAREER = 0,
@@ -147,6 +148,55 @@ func enter_replay(sim: GameSimScript, recording: Dictionary) -> bool:
 	return true
 
 
+func enter_mastery_trial(sim: GameSimScript, trial_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "null_sim"}
+	if not MasteryTrialStateScript.is_valid_id(trial_id):
+		return {"ok": false, "error": "invalid_trial"}
+	if not MasteryTrialStateScript.is_unlocked(sim.economy):
+		return {"ok": false, "error": "requires_ascension"}
+	_prepare_enter_temporary(sim, Mode.MASTERY_TRIAL)
+	_install_sandbox_economy(sim)
+	var res: Dictionary = sim.trials.start(sim, trial_id)
+	if not bool(res.get("ok", false)):
+		exit_to_career(sim)
+		return res
+	sim.set_temporary_mode(Mode.MASTERY_TRIAL)
+	_mode_meta = {
+		"trial_id": str(res.get("trial_id", trial_id)),
+		"name": str(res.get("name", trial_id)),
+		"perk_label": str(res.get("perk_label", "")),
+	}
+	return res
+
+
+func complete_mastery_trial_and_exit(sim: GameSimScript, trial_id: String) -> bool:
+	if sim == null or active_mode != Mode.MASTERY_TRIAL:
+		return false
+	var clean_id: String = trial_id.strip_edges().to_lower()
+	if not MasteryTrialStateScript.is_valid_id(clean_id):
+		return false
+	exit_to_career(sim)
+	if sim.economy == null:
+		return false
+	var recorded: bool = sim.economy.record_trial_completion(clean_id)
+	sim.player.set_move_speed_mult(sim.economy.cached_move_speed_mult)
+	sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	return recorded or sim.economy.is_trial_completed(clean_id)
+
+
+func enter_clubhouse_sandbox(sim: GameSimScript) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "null_sim"}
+	_prepare_enter_temporary(sim, Mode.CLUBHOUSE_SANDBOX)
+	_install_sandbox_economy(sim)
+	sim.dps_dummy.reset_stats()
+	sim.phase = VoxelTypes.GamePhase.SERVE
+	sim.set_temporary_mode(Mode.CLUBHOUSE_SANDBOX)
+	_mode_meta = {"clubhouse": true}
+	return {"ok": true, "mode": Mode.CLUBHOUSE_SANDBOX}
+
+
 func enter_temporary_mode(sim: GameSimScript, mode_id: int, meta: Dictionary = {}) -> bool:
 	## General entry point for isolated modes (MASTERY_TRIAL, CLUBHOUSE_SANDBOX, EDITOR_TEST).
 	if sim == null or mode_id <= Mode.CAREER or mode_id >= MODE_NAMES.size():
@@ -172,6 +222,10 @@ func exit_to_career(sim: GameSimScript) -> bool:
 		sim.stop_replay_playback()
 	if active_mode == Mode.DAILY_CHALLENGE or sim.is_daily_challenge_active():
 		sim.daily.exit(sim, false)
+	if sim.trials != null:
+		sim.trials.clear()
+	if sim.dps_dummy != null:
+		sim.dps_dummy.reset_stats()
 
 	active_mode = Mode.CAREER
 	sim.set_temporary_mode(Mode.CAREER)

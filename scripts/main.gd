@@ -14,9 +14,9 @@ const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
+const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
 const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
-const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
@@ -42,6 +42,7 @@ var foreman_report: ForemanReportScript
 var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
+var trials_panel: TrialsPanelScript
 var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 
@@ -71,6 +72,8 @@ var _has_move_actions: bool = false
 var _has_shop_action: bool = false
 var _photo_mode: bool = false
 var _photo_look_delta: Vector2 = Vector2.ZERO
+var _clubhouse_3d_mode: bool = false
+var _clubhouse_look_delta: Vector2 = Vector2.ZERO
 
 
 func _ready() -> void:
@@ -102,6 +105,7 @@ func _ready() -> void:
 	evolution_panel = panel_deck.evolution_panel
 	prestige_panel = panel_deck.prestige_panel
 	museum_panel = panel_deck.museum_panel
+	trials_panel = panel_deck.trials_panel
 	command_deck = panel_deck.command_deck
 
 	panel_deck.connect_all_signals(self, hud, sim, _get_settings_manager(), _get_steam_bridge())
@@ -149,6 +153,9 @@ func _exit_tree() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _clubhouse_3d_mode:
+		_handle_clubhouse_3d_input(event)
+		return
 	if _photo_mode:
 		_handle_photo_input(event)
 		return
@@ -187,6 +194,22 @@ func _handle_photo_input(event: InputEvent) -> void:
 				_save_photo_screenshot(); get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
 		_set_photo_mode(false); get_viewport().set_input_as_handled()
+
+
+func _handle_clubhouse_3d_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_clubhouse_look_delta += (event as InputEventMouseMotion).relative
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			PanelDeckCoordinatorScript.swing_clubhouse_dummy(sim, arena, hud, _get_steam_bridge()); get_viewport().set_input_as_handled()
+	elif event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo:
+			if ke.keycode == KEY_ESCAPE: _set_clubhouse_3d_mode(false); get_viewport().set_input_as_handled()
+			elif ke.keycode == KEY_SPACE: PanelDeckCoordinatorScript.swing_clubhouse_dummy(sim, arena, hud, _get_steam_bridge()); get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_cancel"):
+		_set_clubhouse_3d_mode(false); get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -237,6 +260,7 @@ func _handle_hotkeys(ke: InputEventKey) -> bool:
 		KEY_F7: _toggle_evolution_panel(); return true
 		KEY_F8: _toggle_prestige_panel(); return true
 		KEY_F9: _toggle_museum_panel(); return true
+		KEY_F10: _toggle_trials_panel(); return true
 	if not _is_live_play_phase(sim.phase) or panel_deck.is_any_panel_open(): return false
 	if ke.keycode == KEY_P: _set_photo_mode(not _photo_mode); return true
 	if _apply_contract_input(false, ke.keycode): return true
@@ -256,7 +280,7 @@ func _apply_contract_input(is_joypad: bool, code: int) -> bool:
 
 func _physics_process(delta: float) -> void:
 	if _input_lock_timer > 0.0: _input_lock_timer = maxf(0.0, _input_lock_timer - delta)
-	if _paused or _photo_mode or sim == null: return
+	if _paused or _photo_mode or _clubhouse_3d_mode or sim == null: return
 	if not sim.is_replay_playing(): _poll_movement_look_and_bunt(delta)
 	var events: Array[Dictionary] = step_simulation(minf(delta, 1.0 / 30.0))
 	if not events.is_empty(): _pending_events.append_array(events)
@@ -268,6 +292,10 @@ func _process(delta: float) -> void:
 	if sim == null: return
 	if sim.grid_rebuilt and arena != null:
 		arena.setup_from_sim(sim); sim.grid_rebuilt = false
+	if _clubhouse_3d_mode and arena != null:
+		PanelDeckCoordinatorScript.step_clubhouse_3d(delta, sim, arena, hud, _clubhouse_look_delta)
+		_clubhouse_look_delta = Vector2.ZERO
+		return
 	if _photo_mode and arena != null:
 		var pm := Vector3(float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)), float(Input.is_key_pressed(KEY_E)) - float(Input.is_key_pressed(KEY_Q)), float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)))
 		arena.step_photo_camera(delta, pm, _photo_look_delta, Input.is_key_pressed(KEY_SHIFT))
@@ -337,7 +365,15 @@ func reconcile_cloud_after_mode_exit() -> Dictionary:
 func step_simulation(dt: float) -> Array[Dictionary]:
 	if sim == null: return []
 	var events: Array[Dictionary] = sim.step(dt)
-	if not events.is_empty(): _handle_sim_events(events)
+	if not events.is_empty():
+		_handle_sim_events(events)
+		for ev: Dictionary in events:
+			var et: String = str(ev.get("type", ""))
+			if et == "mastery_trial_complete":
+				if mode_ctrl.complete_mastery_trial_and_exit(sim, str(ev.get("trial_id", ""))):
+					_save_incremental_state(); _reset_view_from_sim(false)
+			elif et == "mastery_trial_failed":
+				exit_temporary_mode()
 	_check_incremental_milestones()
 	if replay_session != null and replay_session.poll_playback_finished(sim):
 		if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
@@ -409,7 +445,7 @@ func _push_aim_to_sim() -> void:
 
 func _update_mouse_capture() -> void:
 	if _is_headless or sim == null: return
-	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and (_photo_mode or _is_live_play_phase(sim.phase)))
+	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and (_photo_mode or _clubhouse_3d_mode or _is_live_play_phase(sim.phase)))
 	if should_capture != _mouse_captured:
 		_mouse_captured = should_capture
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if should_capture else Input.MOUSE_MODE_VISIBLE)
@@ -436,6 +472,9 @@ func _toggle_prestige_panel() -> void:
 func _toggle_museum_panel() -> void:
 	if not panel_deck.is_museum_open(): _cancel_charge_input()
 	panel_deck.toggle_museum(sim, hud, _get_steam_bridge(), _paused); _update_mouse_capture()
+func _toggle_trials_panel() -> void:
+	if not panel_deck.is_trials_open(): _cancel_charge_input()
+	panel_deck.toggle_trials(sim, hud, _paused); _update_mouse_capture()
 func _on_shop_closed() -> void:
 	panel_deck.on_panel_closed(true, sim, hud, arena, _paused); _update_mouse_capture()
 func _on_modal_panel_closed() -> void:
@@ -448,6 +487,7 @@ func _open_panel_by_id(panel_id: String) -> void:
 		"evolve": _toggle_evolution_panel()
 		"prestige": _toggle_prestige_panel()
 		"museum": _toggle_museum_panel()
+		"trials": _toggle_trials_panel()
 
 
 func _on_upgrade_bought(id: String, mode: int) -> void:
@@ -526,71 +566,26 @@ func _set_paused(paused: bool) -> void:
 	panel_deck.sync_pause_ui(_paused, sim, hud)
 
 
-func _on_evolution_unlock_requested(evo_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.try_unlock_evolution(evo_id): return
-	_steam_rumble(0.45, 0.78, 0.18, 3)
-	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
-	if hud != null and not spec.is_empty():
-		hud.trigger_callout("EVOLVED: %s!" % str(spec.get("name", evo_id)).to_upper(), Color(1.0, 0.82, 0.24), 5, 1.8)
-	if evolution_panel != null: evolution_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
-
-
-func _on_evolution_select_requested(evo_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.select_evolution(evo_id): return
-	if evolution_panel != null: evolution_panel.refresh(sim.economy)
-	_save_incremental_state()
-
-
-func _on_prestige_node_buy_requested(node_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.try_buy_prestige_node(node_id): return
-	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
-	_steam_rumble(0.32, 0.58, 0.12, 2)
-	if prestige_panel != null: prestige_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); _save_incremental_state()
-
-
+func _career_ok() -> bool:
+	return sim != null and mode_ctrl.can_modify_career_loadout()
+func _on_evolution_unlock_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_evolution_unlock(sim, hud, _get_steam_bridge(), id, _paused): _save_incremental_state()
+func _on_evolution_select_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_evolution_select(sim, id): _save_incremental_state()
+func _on_prestige_node_buy_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_prestige_buy(sim, arena, _get_steam_bridge(), id): _save_incremental_state()
 func _on_prestige_respec_requested() -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout(): return
-	var refunded: int = sim.respec_prestige_tree()
-	if refunded <= 0: return
-	if hud != null: hud.trigger_callout("RESPEC COMPLETE: +%d PERMITS REFUNDED!" % refunded, Color(1.0, 0.82, 0.24), 5, 1.8)
-	if prestige_panel != null: prestige_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); _save_incremental_state()
-
-
+	if _career_ok() and panel_deck.do_prestige_respec(sim, hud): _save_incremental_state()
 func _on_foreman_config_changed(cfg: Dictionary) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout(): return
-	sim.set_foreman_config(cfg)
-	if prestige_panel != null: prestige_panel.refresh(sim.economy)
-	_save_incremental_state()
-
-
-func _on_equip_item_requested(item_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.equip_item(item_id): return
-	if museum_panel != null: museum_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
-
-
+	if _career_ok() and panel_deck.do_foreman_config(sim, cfg): _save_incremental_state()
+func _on_equip_item_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_equip_item(sim, id, _paused): _save_incremental_state()
 func _on_unequip_slot_requested(slot: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.unequip_slot(slot): return
-	if museum_panel != null: museum_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
-
-
-func _on_character_unlock_requested(char_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.try_unlock_character(char_id): return
-	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
-	_steam_rumble(0.48, 0.85, 0.20, 3)
-	if museum_panel != null: museum_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); panel_deck.sync_command_deck(sim, _paused); _save_incremental_state()
-
-
-func _on_character_select_requested(char_id: String) -> void:
-	if sim == null or not mode_ctrl.can_modify_career_loadout() or not sim.select_character(char_id): return
-	_steam_rumble(0.22, 0.35, 0.08, 2)
-	if museum_panel != null: museum_panel.refresh(sim.economy)
-	panel_deck.refresh_shop_drawer(sim); _save_incremental_state()
+	if _career_ok() and panel_deck.do_unequip_slot(sim, slot, _paused): _save_incremental_state()
+func _on_character_unlock_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_character_unlock(sim, arena, _get_steam_bridge(), id, _paused): _save_incremental_state()
+func _on_character_select_requested(id: String) -> void:
+	if _career_ok() and panel_deck.do_character_select(sim, _get_steam_bridge(), id): _save_incremental_state()
 
 
 func _on_play_sample_vox_requested() -> void:
@@ -621,6 +616,41 @@ func _start_daily_challenge() -> void:
 
 
 func _exit_daily_challenge() -> void: exit_temporary_mode()
+
+
+func _on_trial_start_requested(trial_id: String) -> void:
+	if sim == null: return
+	_set_paused(false); panel_deck.close_all_panels_silent(sim, _paused)
+	var res: Dictionary = mode_ctrl.enter_mastery_trial(sim, trial_id)
+	if not bool(res.get("ok", false)):
+		if hud != null: hud.trigger_callout("ASCEND 1x TO UNLOCK TRIALS!", Color(1.0, 0.45, 0.25), 5, 1.5)
+		return
+	_reset_view_from_sim(false)
+	if hud != null: hud.trigger_callout("TRIAL: %s!" % str(res.get("name", trial_id)).to_upper(), Color(1.0, 0.82, 0.24), 6, 2.0)
+
+
+func _on_trial_exit_requested() -> void:
+	panel_deck.close_all_panels_silent(sim, _paused)
+	if exit_temporary_mode() and hud != null:
+		hud.trigger_callout("TRIAL ABANDONED — CAREER RESTORED", Color(0.7, 0.85, 1.0), 5, 1.5)
+
+
+func _on_clubhouse_3d_requested() -> void: _set_clubhouse_3d_mode(true)
+
+
+func _set_clubhouse_3d_mode(enabled: bool) -> void:
+	if arena == null or sim == null or _clubhouse_3d_mode == enabled: return
+	_clubhouse_3d_mode = enabled; _clubhouse_look_delta = Vector2.ZERO
+	if enabled:
+		_cancel_charge_input(); panel_deck.close_all_panels_silent(sim, _paused)
+		mode_ctrl.enter_clubhouse_sandbox(sim)
+		arena.set_clubhouse_3d_mode(true, sim)
+		PanelDeckCoordinatorScript.set_clubhouse_dps_hud(hud, true, sim.dps_dummy.get_snapshot())
+	else:
+		arena.set_clubhouse_3d_mode(false, sim)
+		PanelDeckCoordinatorScript.set_clubhouse_dps_hud(hud, false)
+		exit_temporary_mode()
+	_update_mouse_capture()
 
 
 func _toggle_xray_mode() -> void:

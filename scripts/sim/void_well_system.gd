@@ -23,6 +23,11 @@ const BC := preload("res://scripts/config/balance_config.gd")
 
 const SUPERNOVA_FUSE_SEC: float = 0.25
 const REACTION_SCORE: int = 450
+const SINGULARITY_RADIUS_MULT: float = 1.25
+const SINGULARITY_CRUSH_MULT: float = 0.75
+const EVENT_HORIZON_BALL_ACCEL: float = 1.18
+const DEVOURER_ECHO_COUNT: int = 2
+const DEVOURER_ECHO_TTL: float = 1.35
 const STATUS_SCAN_OFFSETS: Array[Vector3i] = [
 	Vector3i(0, 0, 0),
 	Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
@@ -49,6 +54,13 @@ class Well extends RefCounted:
 	var reaction: String = ""
 	var pulled_balls: int = 0
 	var crushed_voxels: int = 0
+	var evo_id: String = ""
+	var crush_interval: float = BC.VOID_CRUSH_INTERVAL
+	var accel_passing_balls: bool = false
+	var spawn_devourer_echoes: bool = false
+	var is_echo: bool = false
+	var poison_dps_mult: float = 1.0
+	var accel_ball_ids: PackedInt32Array = PackedInt32Array()
 
 
 var _wells: Array[Well] = []
@@ -59,7 +71,8 @@ static var _crush_offsets: Array[Vector3i] = []
 
 
 func _init() -> void:
-	for _i: int in range(BC.VOID_MAX_WELLS):
+	# Pool capacity: base 3 + 1 Void Mantle bonus + 2 Devourer mini-echo wells
+	for _i: int in range(BC.VOID_MAX_WELLS + 3):
 		_wells.append(Well.new())
 	_ensure_crush_offsets()
 
@@ -90,16 +103,19 @@ func spawn(
 	cell: Vector3i,
 	gravity_rank: int,
 	overcharged: bool = false,
-	poison_dps_mult: float = 1.0
+	poison_dps_mult: float = 1.0,
+	evo_id: String = "",
+	extra_max_wells: int = 0,
+	implode_power_mult: float = 1.0
 ) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	if grid == null:
 		return events
 
-	# 1. Reinforce a nearby well instead of stacking a second one on top of it.
+	# 1. Reinforce a nearby primary well instead of stacking a second one on top of it.
 	var merge_sq: float = BC.VOID_WELL_MERGE_DIST * BC.VOID_WELL_MERGE_DIST
 	for w: Well in _wells:
-		if w.active and w.pos.distance_squared_to(pos) <= merge_sq:
+		if w.active and not w.is_echo and w.pos.distance_squared_to(pos) <= merge_sq:
 			w.ttl = maxf(w.ttl, w.max_ttl * 0.75)
 			w.stacks = mini(w.stacks + 1, BC.VOID_WELL_MAX_STACKS)
 			events.append({
@@ -111,21 +127,33 @@ func spawn(
 			})
 			return events
 
-	# 2. Claim a free slot, or implode the well closest to expiring to make room.
-	var slot: Well = null
+	# 2. Enforce primary well cap (BC.VOID_MAX_WELLS + Void Mantle bonus).
+	var max_primary: int = clampi(BC.VOID_MAX_WELLS + maxi(0, extra_max_wells), 1, _wells.size())
+	var active_primary: int = 0
+	var oldest_primary: Well = null
+	var free_slot: Well = null
 	for w: Well in _wells:
 		if not w.active:
-			slot = w
-			break
-	if slot == null:
-		slot = _wells[0]
-		for w: Well in _wells:
-			if w.ttl < slot.ttl:
-				slot = w
+			if free_slot == null:
+				free_slot = w
+		elif not w.is_echo:
+			active_primary += 1
+			if oldest_primary == null or w.ttl < oldest_primary.ttl:
+				oldest_primary = w
+
+	var slot: Well = free_slot
+	if active_primary >= max_primary or slot == null:
+		slot = oldest_primary if oldest_primary != null else _wells[0]
 		_implode(grid, slot, events)
 
 	var p: Dictionary = BC.void_well_params(gravity_rank)
+	var is_sing: bool = (evo_id == "void_singularity" or evo_id == "void_event_horizon" or evo_id == "void_devourer")
+	var is_eh: bool = (evo_id == "void_event_horizon" or evo_id == "void_devourer")
+	var is_dev: bool = (evo_id == "void_devourer")
+	var imp_m: float = maxf(1.0, implode_power_mult)
+
 	slot.active = true
+	slot.is_echo = false
 	slot.id = _next_id
 	_next_id += 1
 	slot.pos = pos
@@ -133,16 +161,22 @@ func spawn(
 	slot.max_ttl = float(p["duration"])
 	slot.ttl = slot.max_ttl
 	slot.age = 0.0
-	slot.radius = float(p["radius"]) * (1.2 if overcharged else 1.0)
+	slot.radius = float(p["radius"]) * (1.2 if overcharged else 1.0) * (SINGULARITY_RADIUS_MULT if is_sing else 1.0)
 	slot.pull = float(p["pull"])
-	slot.crush_timer = BC.VOID_CRUSH_INTERVAL * 0.5
-	slot.implode_radius = float(p["implode_radius"]) * (1.25 if overcharged else 1.0)
-	slot.implode_power = float(p["implode_power"])
+	slot.crush_interval = BC.VOID_CRUSH_INTERVAL * (SINGULARITY_CRUSH_MULT if is_sing else 1.0)
+	slot.crush_timer = slot.crush_interval * 0.5
+	slot.implode_radius = float(p["implode_radius"]) * (1.25 if overcharged else 1.0) * (1.0 + (imp_m - 1.0) * 0.45)
+	slot.implode_power = float(p["implode_power"]) * imp_m
 	slot.implode_element = BC.ELEM_VOID
 	slot.stacks = 1
 	slot.reaction = ""
 	slot.pulled_balls = 0
 	slot.crushed_voxels = 0
+	slot.evo_id = evo_id
+	slot.accel_passing_balls = is_eh
+	slot.spawn_devourer_echoes = is_dev
+	slot.poison_dps_mult = maxf(1.0, poison_dps_mult)
+	slot.accel_ball_ids.clear()
 
 	events.append({
 		"type": "void_well_spawn",
@@ -152,6 +186,7 @@ func spawn(
 		"radius": slot.radius,
 		"duration": slot.max_ttl,
 		"overcharged": overcharged,
+		"evo_id": evo_id,
 	})
 
 	_try_reaction(grid, slot, poison_dps_mult, events)
@@ -170,7 +205,7 @@ func step(grid: VoxelGrid, balls: Array[VoxelTypes.BallState], dt: float) -> Arr
 		_pull_balls(w, balls, dt)
 		w.crush_timer -= dt
 		if w.crush_timer <= 0.0:
-			w.crush_timer += BC.VOID_CRUSH_INTERVAL
+			w.crush_timer += maxf(0.05, w.crush_interval)
 			_crush(grid, w, events)
 		if w.ttl <= 0.0:
 			_implode(grid, w, events)
@@ -193,11 +228,16 @@ func _pull_balls(w: Well, balls: Array[VoxelTypes.BallState], dt: float) -> void
 			continue
 		var d: float = sqrt(d_sq)
 		var falloff: float = 1.0 - d / w.radius
+		var target_speed: float = speed
+		if w.accel_passing_balls and not w.accel_ball_ids.has(b.id):
+			w.accel_ball_ids.append(b.id)
+			target_speed = minf(SweptPhysics.MAX_BALL_SPEED, speed * EVENT_HORIZON_BALL_ACCEL)
+			b.speed = target_speed
 		var new_dir: Vector3 = (b.vel / speed + (diff / d) * (w.pull * falloff * dt)).normalized()
-		var new_vel: Vector3 = new_dir * speed
+		var new_vel: Vector3 = new_dir * target_speed
 		if new_vel.z >= 0.0:
 			new_vel.z = -absf(new_vel.z) - 1e-3
-		b.vel = SweptPhysics.enforce_speed_and_min_vz(new_vel, speed)
+		b.vel = SweptPhysics.enforce_speed_and_min_vz(new_vel, target_speed)
 		w.pulled_balls += 1
 
 
@@ -251,6 +291,97 @@ func _implode(grid: VoxelGrid, w: Well, events: Array[Dictionary]) -> void:
 		for gu: Variant in unlocks:
 			if gu is Dictionary:
 				events.append(gu as Dictionary)
+
+	if w.spawn_devourer_echoes and not w.is_echo:
+		_spawn_devourer_echo_wells(grid, w, events)
+
+
+func _spawn_devourer_echo_wells(grid: VoxelGrid, parent: Well, events: Array[Dictionary]) -> void:
+	var vs: float = grid.voxel_size
+	var offsets: Array[Vector3] = [
+		Vector3(-2.4 * vs, 0.4 * vs, -0.6 * vs),
+		Vector3(2.4 * vs, 0.4 * vs, -0.6 * vs),
+	]
+	var echo_positions: Array[Vector3] = []
+	var spawned: int = 0
+	var triggered_reaction: String = parent.reaction
+
+	for off: Vector3 in offsets:
+		if spawned >= DEVOURER_ECHO_COUNT:
+			break
+		var free_w: Well = null
+		for w: Well in _wells:
+			if not w.active:
+				free_w = w
+				break
+		if free_w == null:
+			break
+		var epos: Vector3 = parent.pos + off
+		var ecell: Vector3i = grid.world_to_cell(epos)
+		free_w.active = true
+		free_w.is_echo = true
+		free_w.id = _next_id
+		_next_id += 1
+		free_w.pos = epos
+		free_w.cell = ecell
+		free_w.max_ttl = DEVOURER_ECHO_TTL
+		free_w.ttl = DEVOURER_ECHO_TTL
+		free_w.age = 0.0
+		free_w.radius = parent.radius * 0.65
+		free_w.pull = parent.pull * 0.85
+		free_w.crush_interval = maxf(0.10, parent.crush_interval)
+		free_w.crush_timer = free_w.crush_interval * 0.5
+		free_w.implode_radius = parent.implode_radius * 0.58
+		free_w.implode_power = parent.implode_power * 0.75
+		free_w.implode_element = BC.ELEM_VOID
+		free_w.stacks = 1
+		free_w.reaction = ""
+		free_w.pulled_balls = 0
+		free_w.crushed_voxels = 0
+		free_w.evo_id = "void_event_horizon"
+		free_w.accel_passing_balls = true
+		free_w.spawn_devourer_echoes = false
+		free_w.poison_dps_mult = parent.poison_dps_mult
+		free_w.accel_ball_ids.clear()
+		echo_positions.append(epos)
+		spawned += 1
+		events.append({
+			"type": "void_well_spawn",
+			"pos": epos,
+			"cell": ecell,
+			"well_id": free_w.id,
+			"radius": free_w.radius,
+			"duration": free_w.max_ttl,
+			"overcharged": true,
+			"is_echo": true,
+		})
+		if triggered_reaction.is_empty():
+			# Guarantee a Void cross-reaction shockwave on Devourer implosion
+			triggered_reaction = "SUPERNOVA"
+			free_w.reaction = "SUPERNOVA"
+			free_w.implode_element = VoxelTypes.Element.FIRE
+			free_w.implode_radius *= 1.25
+			events.append({
+				"type": "reaction",
+				"reaction": "SUPERNOVA",
+				"pos": epos,
+				"cell": ecell,
+				"element": BC.ELEM_VOID,
+				"trigger_element": VoxelTypes.Element.FIRE,
+				"destroyed_count": 0,
+				"score_add": REACTION_SCORE,
+				"radius": free_w.radius,
+				"well_id": free_w.id,
+			})
+
+	events.append({
+		"type": "void_devourer_echo",
+		"pos": parent.pos,
+		"well_id": parent.id,
+		"echo_count": spawned,
+		"echo_positions": echo_positions,
+		"reaction": triggered_reaction,
+	})
 
 
 func _try_reaction(grid: VoxelGrid, w: Well, poison_dps_mult: float, events: Array[Dictionary]) -> void:

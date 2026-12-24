@@ -1,0 +1,89 @@
+{
+	"version": 1,
+	"unlock_ascensions": 1,
+	"trials": [
+		{
+			"id": "trial_lone_slugger",
+			"name": "Lone Slugger",
+			"subtitle": "No Hired Crew",
+			"req_ascensions": 1,
+			"stages_required": 1,
+			"time_limit_sec": 0.0,
+			"rules": {
+				"no_crew": true
+			},
+			"rules_desc": "All Hired Crew & Cannons disabled. Flatten the fortress strictly with manual swings.",
+			"perk_key": "manual_swing_mult",
+			"perk_value": 1.35,
+			"perk_label": "+35% Manual Swing Damage",
+			"accent_color": [1.0, 0.62, 0.18, 1.0]
+		},
+		{
+			"id": "trial_one_ball",
+			"name": "One-Ball Precision",
+			"subtitle": "Max 1 Ball · 2x Combo Growth",
+			"req_ascensions": 1,
+			"stages_required": 1,
+			"time_limit_sec": 0.0,
+			"rules": {
+				"max_balls": 1,
+				"combo_growth_mult": 2.0
+			},
+			"rules_desc": "Strictly 1 active ball allowed, with 2x Combo growth on clean streaks.",
+			"perk_key": "sweet_spot_scrap_mult",
+			"perk_value": 1.20,
+			"perk_label": "+20% Sweet-Spot Scrap",
+			"accent_color": [0.28, 0.88, 1.0, 1.0]
+		},
+		{
+			"id": "trial_zero_g",
+			"name": "Zero-G Orbital",
+			"subtitle": "0.55x Gravity + Ball Frenzy",
+			"req_ascensions": 1,
+			"stages_required": 1,
+			"time_limit_sec": 0.0,
+			"rules": {
+				"gravity_mult": 0.55,
+				"ball_frenzy": true
+			},
+			"rules_desc": "Low-gravity 0.55x physics combined with Ball Frenzy multi-ball chaos.",
+			"perk_key": "crater_radius_mult",
+			"perk_value": 1.15,
+			"perk_label": "+15% Crater Radius",
+			"accent_color": [0.72, 0.42, 1.0, 1.0]
+		},
+		{
+			"id": "trial_blitz_90",
+			"name": "90-Second Blitz",
+			"subtitle": "Clear 2 Stages in <= 90s",
+			"req_ascensions": 1,
+			"stages_required": 2,
+			"time_limit_sec": 90.0,
+			"rules": {
+				"time_limit_sec": 90.0,
+				"stages_required": 2
+			},
+			"rules_desc": "Demolish 2 consecutive fortresses in 90 seconds or less.",
+			"perk_key": "permit_gain_mult",
+			"perk_value": 1.15,
+			"perk_label": "+15% Permit Gain",
+			"accent_color": [1.0, 0.84, 0.22, 1.0]
+		},
+		{
+			"id": "trial_velocity_acoustics",
+			"name": "Velocity Acoustics",
+			"subtitle": "Speed-Armor & Resonance Fortress",
+			"req_ascensions": 1,
+			"stages_required": 1,
+			"time_limit_sec": 0.0,
+			"rules": {
+				"velocity_acoustics": true
+			},
+			"rules_desc": "Fortress heavily plated with Speed-Armor (>34 u/s) and Resonance Crystal (<=22 u/s) bricks.",
+			"perk_key": "reaction_power_mult",
+			"perk_value": 1.20,
+			"perk_label": "+20% Elemental Reaction Power",
+			"accent_color": [0.32, 0.96, 0.66, 1.0]
+		}
+	]
+}

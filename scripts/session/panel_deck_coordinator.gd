@@ -10,8 +10,10 @@ const ForemanReportScript := preload("res://scripts/ui/foreman_report.gd")
 const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
+const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
 const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
+const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const SettingsManagerScript := preload("res://scripts/steam/settings_manager.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 const PersistenceCoordinatorScript := preload("res://scripts/session/persistence_coordinator.gd")
@@ -24,6 +26,7 @@ var foreman_report: ForemanReportScript
 var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
+var trials_panel: TrialsPanelScript
 var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 
@@ -35,6 +38,7 @@ func mount_panels(parent: Node) -> void:
 	evolution_panel = _mount_script_node(parent, "EvolutionPanel", EvolutionPanelScript) as EvolutionPanelScript
 	prestige_panel = _mount_script_node(parent, "PrestigeTreePanel", PrestigeTreePanelScript) as PrestigeTreePanelScript
 	museum_panel = _mount_script_node(parent, "MuseumPanel", MuseumPanelScript) as MuseumPanelScript
+	trials_panel = _mount_script_node(parent, "TrialsPanel", TrialsPanelScript) as TrialsPanelScript
 	command_deck = _mount_script_node(parent, "CommandDeckBar", CommandDeckBarScript) as CommandDeckBarScript
 
 
@@ -109,6 +113,11 @@ func connect_all_signals(
 		museum_panel.character_unlock_requested.connect(Callable(main_node, "_on_character_unlock_requested"))
 		museum_panel.character_select_requested.connect(Callable(main_node, "_on_character_select_requested"))
 		museum_panel.closed.connect(Callable(main_node, "_on_modal_panel_closed"))
+	if trials_panel != null:
+		trials_panel.trial_start_requested.connect(Callable(main_node, "_on_trial_start_requested"))
+		trials_panel.trial_exit_requested.connect(Callable(main_node, "_on_trial_exit_requested"))
+		trials_panel.clubhouse_3d_requested.connect(Callable(main_node, "_on_clubhouse_3d_requested"))
+		trials_panel.closed.connect(Callable(main_node, "_on_modal_panel_closed"))
 	if command_deck != null:
 		command_deck.panel_selected.connect(Callable(main_node, "_open_panel_by_id"))
 	if settings_menu != null:
@@ -140,7 +149,8 @@ func is_foreman_open() -> bool: return foreman_report != null and foreman_report
 func is_evolution_open() -> bool: return evolution_panel != null and evolution_panel.is_open()
 func is_prestige_open() -> bool: return prestige_panel != null and prestige_panel.is_open()
 func is_museum_open() -> bool: return museum_panel != null and museum_panel.is_open()
-func is_modal_panel_open() -> bool: return is_foreman_open() or is_evolution_open() or is_prestige_open() or is_museum_open()
+func is_trials_open() -> bool: return trials_panel != null and trials_panel.is_open()
+func is_modal_panel_open() -> bool: return is_foreman_open() or is_evolution_open() or is_prestige_open() or is_museum_open() or is_trials_open()
 func is_any_panel_open() -> bool: return is_shop_open() or is_modal_panel_open()
 
 
@@ -150,6 +160,7 @@ func get_active_panel_id() -> String:
 	if is_evolution_open(): return "evolve"
 	if is_prestige_open(): return "prestige"
 	if is_museum_open(): return "museum"
+	if is_trials_open(): return "trials"
 	return ""
 
 
@@ -175,6 +186,7 @@ func handle_deck_gamepad_input(event: InputEvent, paused: bool) -> bool:
 
 
 func close_topmost_panel() -> bool:
+	if is_trials_open(): trials_panel.close_panel(); return true
 	if is_museum_open(): museum_panel.close_panel(); return true
 	if is_prestige_open(): prestige_panel.close_panel(); return true
 	if is_evolution_open(): evolution_panel.close_panel(); return true
@@ -189,6 +201,7 @@ func close_all_panels_silent(sim: GameSim, paused: bool) -> void:
 	if is_evolution_open(): evolution_panel.close_panel()
 	if is_prestige_open(): prestige_panel.close_panel()
 	if is_museum_open(): museum_panel.close_panel()
+	if is_trials_open(): trials_panel.close_panel()
 	sync_command_deck(sim, paused)
 
 
@@ -248,6 +261,121 @@ func toggle_museum(sim: GameSim, hud: HudController, steam_bridge: SteamBridgeSc
 	museum_panel.open_panel(sim.economy, -1, ws_list)
 	sync_command_deck(sim, paused)
 	if hud != null: hud.set_focus_blocked(true)
+	return true
+
+
+func toggle_trials(sim: GameSim, hud: HudController, paused: bool) -> bool:
+	if trials_panel == null or sim == null: return false
+	if trials_panel.is_open(): trials_panel.close_panel(); return false
+	close_all_panels_silent(sim, paused)
+	var active_tid: String = sim.trials.active_trial_id if (sim.trials != null and sim.trials.active) else ""
+	trials_panel.open_panel(sim.economy, active_tid)
+	sync_command_deck(sim, paused)
+	if hud != null: hud.set_focus_blocked(true)
+	return true
+
+
+static func set_clubhouse_dps_hud(hud: HudController, active: bool, snap: Dictionary = {}) -> void:
+	if hud != null and hud._overlays != null and hud._overlays._notifications != null:
+		hud._overlays._notifications.set_clubhouse_dps_bar(active, snap)
+
+
+static func swing_clubhouse_dummy(sim: GameSim, arena: ArenaController, hud: HudController, steam: SteamBridgeScript) -> Dictionary:
+	if sim == null or sim.dps_dummy == null: return {}
+	var res: Dictionary = sim.dps_dummy.hit_dummy(sim, 0.0, true)
+	var snap: Dictionary = sim.dps_dummy.get_snapshot()
+	if arena != null:
+		var cv := arena.get_clubhouse_3d_view()
+		if cv != null: cv.sync_dummy(snap)
+		if arena.audio != null: arena.audio.play_bat_hit(VoxelTypes.HitGrade.SWEET_SPOT, false, 1.0)
+	if steam != null: steam.trigger_rumble(0.35, 0.72, 0.14, 3)
+	set_clubhouse_dps_hud(hud, true, snap)
+	return res
+
+
+static func step_clubhouse_3d(delta: float, sim: GameSim, arena: ArenaController, hud: HudController, look_delta: Vector2) -> void:
+	if sim != null and sim.dps_dummy != null:
+		sim.dps_dummy.step(delta)
+		var snap: Dictionary = sim.dps_dummy.get_snapshot()
+		if arena != null:
+			var mx: float = float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A))
+			arena.step_clubhouse_orbit(delta, look_delta, mx)
+			var cv := arena.get_clubhouse_3d_view()
+			if cv != null: cv.sync_dummy(snap)
+		set_clubhouse_dps_hud(hud, true, snap)
+
+
+func do_evolution_unlock(sim: GameSim, hud: HudController, steam: SteamBridgeScript, evo_id: String, paused: bool) -> bool:
+	if sim == null or not sim.try_unlock_evolution(evo_id): return false
+	if steam != null: steam.trigger_rumble(0.45, 0.78, 0.18, 3)
+	var spec: Dictionary = ProjectileEvolutionScript.get_node(evo_id)
+	if hud != null and not spec.is_empty():
+		hud.trigger_callout("EVOLVED: %s!" % str(spec.get("name", evo_id)).to_upper(), Color(1.0, 0.82, 0.24), 5, 1.8)
+	if evolution_panel != null: evolution_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim); sync_command_deck(sim, paused)
+	return true
+
+
+func do_evolution_select(sim: GameSim, evo_id: String) -> bool:
+	if sim == null or not sim.select_evolution(evo_id): return false
+	if evolution_panel != null: evolution_panel.refresh(sim.economy)
+	return true
+
+
+func do_prestige_buy(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, node_id: String) -> bool:
+	if sim == null or not sim.try_buy_prestige_node(node_id): return false
+	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
+	if steam != null: steam.trigger_rumble(0.32, 0.58, 0.12, 2)
+	if prestige_panel != null: prestige_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim)
+	return true
+
+
+func do_prestige_respec(sim: GameSim, hud: HudController) -> bool:
+	if sim == null: return false
+	var refunded: int = sim.respec_prestige_tree()
+	if refunded <= 0: return false
+	if hud != null: hud.trigger_callout("RESPEC COMPLETE: +%d PERMITS REFUNDED!" % refunded, Color(1.0, 0.82, 0.24), 5, 1.8)
+	if prestige_panel != null: prestige_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim)
+	return true
+
+
+func do_foreman_config(sim: GameSim, cfg: Dictionary) -> bool:
+	if sim == null: return false
+	sim.set_foreman_config(cfg)
+	if prestige_panel != null: prestige_panel.refresh(sim.economy)
+	return true
+
+
+func do_equip_item(sim: GameSim, item_id: String, paused: bool) -> bool:
+	if sim == null or not sim.equip_item(item_id): return false
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim); sync_command_deck(sim, paused)
+	return true
+
+
+func do_unequip_slot(sim: GameSim, slot: String, paused: bool) -> bool:
+	if sim == null or not sim.unequip_slot(slot): return false
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim); sync_command_deck(sim, paused)
+	return true
+
+
+func do_character_unlock(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, char_id: String, paused: bool) -> bool:
+	if sim == null or not sim.try_unlock_character(char_id): return false
+	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
+	if steam != null: steam.trigger_rumble(0.48, 0.85, 0.20, 3)
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim); sync_command_deck(sim, paused)
+	return true
+
+
+func do_character_select(sim: GameSim, steam: SteamBridgeScript, char_id: String) -> bool:
+	if sim == null or not sim.select_character(char_id): return false
+	if steam != null: steam.trigger_rumble(0.22, 0.35, 0.08, 2)
+	if museum_panel != null: museum_panel.refresh(sim.economy)
+	refresh_shop_drawer(sim)
 	return true
 
 
@@ -547,6 +675,13 @@ static func dispatch_sim_events(
 				if steam != null: steam.trigger_blast_rumble(0.76)
 			"collapse_crush":
 				if steam != null: steam.trigger_blast_rumble(0.92)
+			"void_devourer_echo":
+				if steam != null: steam.trigger_blast_rumble(0.84)
+			"mastery_trial_complete":
+				if steam != null: steam.trigger_blast_rumble(0.95)
+				wants_save = true
+			"mastery_trial_failed":
+				if steam != null: steam.trigger_rumble(0.35, 0.55, 0.16, 3)
 			"stage_clear":
 				if can_persist:
 					if steam != null and int(ev.get("stage_index", sim.stage_index)) == 0: steam.unlock_achievement("ACH_STAGE_CLEAR_1")

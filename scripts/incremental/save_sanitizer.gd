@@ -52,6 +52,9 @@ const EVOLUTION_ID_ELEMENTS: Dictionary = {
 	"poison_corrosive_acid": 4,
 	"poison_plague": 4,
 	"poison_biohazard": 4,
+	"void_singularity": 5,
+	"void_event_horizon": 5,
+	"void_devourer": 5,
 }
 const VALID_BOSS_IDS: PackedStringArray = [
 	"iron_cathedral",
@@ -99,6 +102,7 @@ const EQUIPMENT_ITEM_SLOTS: Dictionary = {
 	"eq_boots_steel_toe": "boots",
 	"eq_pack_pocket_reactor": "backpack",
 	"eq_pack_capacitor_satchel": "backpack",
+	"void_mantle": "backpack",
 }
 const VALID_EQUIPMENT_SLOTS: PackedStringArray = [
 	"bat",
@@ -112,6 +116,13 @@ const VALID_CHARACTER_IDS: PackedStringArray = [
 	"bulldozer",
 	"ace",
 	"alchemist",
+]
+const VALID_TRIAL_IDS: PackedStringArray = [
+	"trial_lone_slugger",
+	"trial_one_ball",
+	"trial_zero_g",
+	"trial_blitz_90",
+	"trial_velocity_acoustics",
 ]
 
 
@@ -394,6 +405,7 @@ static func _sanitize_meta_sections(
 		"collection": _sanitize_collection_dict(raw_econ.get("collection", src.get("collection", {}))),
 		"characters_unlocked": chars_unlocked,
 		"active_character_id": active_char,
+		"trials_completed": _sanitize_trials_completed(raw_econ.get("trials_completed", src.get("trials_completed", []))),
 	}
 
 
@@ -442,6 +454,7 @@ static func _build_clean_econ(
 		"collection": meta["collection"],
 		"characters_unlocked": meta["characters_unlocked"],
 		"active_character_id": meta["active_character_id"],
+		"trials_completed": meta["trials_completed"],
 		"levels": meta["levels"],
 	}
 
@@ -481,6 +494,7 @@ static func _build_clean_payload(
 		"collection": (meta["collection"] as Dictionary).duplicate(true),
 		"characters_unlocked": (meta["characters_unlocked"] as Array[String]).duplicate(),
 		"active_character_id": meta["active_character_id"],
+		"trials_completed": (meta["trials_completed"] as Array[String]).duplicate(),
 		"settings": meta["settings"],
 		"economy": clean_econ,
 	}
@@ -613,8 +627,8 @@ static func _sanitize_active_evolutions(val: Variant, unlocked: Array[String]) -
 	for eid: String in unlocked:
 		unlocked_set[eid] = true
 	for k: Variant in (val as Dictionary).keys():
-		var elem_id: int = sanitize_int(k, 0, 4, -1)
-		if elem_id < 0 or elem_id > 4:
+		var elem_id: int = sanitize_int(k, 0, 5, -1)
+		if elem_id < 0 or elem_id > 5:
 			continue
 		var raw_id: Variant = (val as Dictionary)[k]
 		if raw_id == null:
@@ -954,6 +968,17 @@ static func _sanitize_active_character_id(val: Variant, unlocked: Array[String])
 	if VALID_CHARACTER_IDS.has(cid) and unlocked.has(cid):
 		return cid
 	return "slugger"
+
+
+static func _sanitize_trials_completed(val: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if not (val is Array):
+		return out
+	for item: Variant in (val as Array):
+		var tid: String = str(item).strip_edges().to_lower()
+		if VALID_TRIAL_IDS.has(tid) and not out.has(tid):
+			out.append(tid)
+	return out
 
 
 static func _sanitize_stage_flag_dict(val: Variant) -> Dictionary:

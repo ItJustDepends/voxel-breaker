@@ -13,6 +13,8 @@ extends SceneTree
 ## 6. Restoring Cloud Saves After a Temporary Game Mode (cloud wins, zero Daily mix, subsystems synced)
 ## 7. Custom .vox Stage Isolation (demolish + autosave blocked + exact Career restore)
 ## 8. Milestone 10 Character Mode Isolation & Live AutoForeman Swap Safety
+## 9. Milestone 12 Mastery Trial Isolation & Victory Perk Commit
+## 10. Milestone 12 3D Clubhouse Sandbox Isolation
 
 const GameSimScript := preload("res://scripts/sim/game_sim.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
@@ -59,6 +61,8 @@ func _run_all() -> void:
 	_test_6_restore_cloud_save_after_temporary_mode(bridge)
 	_test_7_custom_vox_stage_isolation(bridge)
 	_test_8_character_mode_isolation_and_auto_foreman(bridge)
+	_test_9_mastery_trial_isolation_and_perk_commit(bridge)
+	_test_10_clubhouse_3d_sandbox_isolation(bridge)
 
 	bridge.clear_test_cloud_store()
 	bridge.queue_free()
@@ -604,4 +608,104 @@ func _test_8_character_mode_isolation_and_auto_foreman(bridge: SteamBridgeScript
 		and not reserve_breached and persisted_ok,
 		"Scenario 8 (M10 Character Mode Isolation & Foreman Swap): temp modes blocked, live swaps (0.88x/1.12x/arch=%d) safe & persisted"
 		% arch_alch
+	)
+
+
+# ==============================================================================
+# 9. Milestone 12 Mastery Trial Isolation & Victory Perk Commit
+# ==============================================================================
+func _test_9_mastery_trial_isolation_and_perk_commit(bridge: SteamBridgeScript) -> void:
+	_reset_isolated_storage(bridge)
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new(mode_ctrl)
+	var sim := GameSimScript.new()
+	_seed_rich_career(sim, 4, 1)
+	sim.economy.total_ascensions = 1
+	var career_scrap: float = sim.economy.scrap
+	var career_stage: int = sim.stage_number
+	var career_batters: int = sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER)
+	persist.save_career(sim, bridge, true, false)
+
+	# 9a) Enter Lone Slugger trial -> crew stripped inside trial, autosave/direct save blocked -> abandon restores exact Career
+	var enter_res: Dictionary = mode_ctrl.enter_mastery_trial(sim, "trial_lone_slugger")
+	var entered_ok: bool = (
+		bool(enter_res.get("ok", false))
+		and mode_ctrl.get_mode() == GameModeControllerScript.Mode.MASTERY_TRIAL
+		and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == 0
+	)
+	sim.economy.scrap = 13.0
+	var save_blocked: bool = (
+		not persist.tick_autosave(sim, bridge, 25.0, false, false)
+		and not SaveManagerScript.save_game(sim, bridge)
+	)
+	var abandoned_ok: bool = mode_ctrl.exit_to_career(sim)
+	var restored_exact: bool = (
+		mode_ctrl.is_career_mode()
+		and not sim.trials.active
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim.stage_number == career_stage
+		and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == career_batters
+		and not sim.economy.is_trial_completed("trial_lone_slugger")
+	)
+
+	# 9b) Re-enter & complete via complete_mastery_trial_and_exit() -> Career restored FIRST, permanent Perk committed & saved!
+	mode_ctrl.enter_mastery_trial(sim, "trial_lone_slugger")
+	sim.economy.scrap = 1.0
+	var committed: bool = mode_ctrl.complete_mastery_trial_and_exit(sim, "trial_lone_slugger")
+	var saved_after: bool = persist.save_career(sim, bridge, true, false)
+	var sim_disk := GameSimScript.new()
+	SaveManagerScript.load_game(sim_disk, bridge, false)
+	_assert(
+		entered_ok and save_blocked and abandoned_ok and restored_exact
+		and committed and saved_after and mode_ctrl.is_career_mode()
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) == career_batters
+		and sim.economy.is_trial_completed("trial_lone_slugger")
+		and sim_disk.economy.is_trial_completed("trial_lone_slugger")
+		and is_equal_approx(sim_disk.economy.scrap, career_scrap),
+		"Scenario 9 (M12 Mastery Trial Isolation & Perk Commit): mid-trial saves blocked, abandon restores Career, victory commits Perk Badge cleanly"
+	)
+
+
+# ==============================================================================
+# 10. Milestone 12 3D Clubhouse Sandbox Isolation
+# ==============================================================================
+func _test_10_clubhouse_3d_sandbox_isolation(bridge: SteamBridgeScript) -> void:
+	_reset_isolated_storage(bridge)
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new(mode_ctrl)
+	var sim := GameSimScript.new()
+	_seed_rich_career(sim, 3, 1)
+	var career_scrap: float = sim.economy.scrap
+	var career_stage: int = sim.stage_number
+	persist.save_career(sim, bridge, true, false)
+
+	var enter_ch: Dictionary = mode_ctrl.enter_clubhouse_sandbox(sim)
+	var entered_ok: bool = (
+		bool(enter_ch.get("ok", false))
+		and mode_ctrl.get_mode() == GameModeControllerScript.Mode.CLUBHOUSE_SANDBOX
+		and not mode_ctrl.can_modify_career_loadout()
+	)
+	# Swing at DPS dummy repeatedly & try corrupting sandbox scrap -> autosave/save must be blocked
+	for _i: int in range(5):
+		sim.dps_dummy.hit_dummy(sim, 1.0, true)
+		sim.dps_dummy.step(0.1)
+	var hits_recorded: int = sim.dps_dummy.total_hits
+	sim.economy.scrap = 42.0
+	var save_blocked: bool = (
+		not persist.tick_autosave(sim, bridge, 25.0, false, false)
+		and not SaveManagerScript.save_game(sim, bridge)
+	)
+	var exited_ok: bool = mode_ctrl.exit_to_career(sim)
+	var sim_disk := GameSimScript.new()
+	SaveManagerScript.load_game(sim_disk, bridge, false)
+	_assert(
+		entered_ok and hits_recorded == 5 and save_blocked and exited_ok
+		and mode_ctrl.is_career_mode()
+		and sim.stage_number == career_stage
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim_disk.stage_number == career_stage
+		and is_equal_approx(sim_disk.economy.scrap, career_scrap),
+		"Scenario 10 (M12 3D Clubhouse Sandbox Isolation): dummy hits=%d, autosave blocked, Career save/stage 100%% untouched"
+		% hits_recorded
 	)

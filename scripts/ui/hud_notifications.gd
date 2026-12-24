@@ -84,12 +84,18 @@ var _toast_sub: Label
 var _toast_timer: float = 0.0
 var _toast_active: bool = false
 
+var _clubhouse_wrap: CenterContainer
+var _clubhouse_title: Label
+var _clubhouse_stats: Label
+var _clubhouse_active: bool = false
+
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_banners()
 	_build_callout_and_toast()
+	_build_clubhouse_dps_bar()
 
 
 func step_timers(delta: float) -> void:
@@ -185,6 +191,30 @@ func show_achievement_toast(achievement_id: String) -> void:
 
 func set_colorblind_mode(enabled: bool) -> void:
 	_colorblind_mode = enabled
+
+
+func set_clubhouse_dps_bar(active: bool, snap: Dictionary = {}) -> void:
+	if _clubhouse_wrap == null:
+		return
+	if _clubhouse_active != active:
+		_clubhouse_active = active
+		_clubhouse_wrap.visible = active
+	if not active:
+		return
+	var d1: float = float(snap.get("dps_1s", 0.0))
+	var d5: float = float(snap.get("dps_5s", 0.0))
+	var pk: float = float(snap.get("peak_dps", 0.0))
+	var lh: float = float(snap.get("last_hit_dmg", 0.0))
+	var lv: int = int(snap.get("last_crater_voxels", 0))
+	var hits: int = int(snap.get("total_hits", 0))
+	_clubhouse_stats.text = "DPS 1s: %s  ·  DPS 5s: %s  ·  PEAK: %s  ·  LAST HIT: %s (%d VOX)  ·  HITS: %d" % [
+		BigNumScript.fmt(d1),
+		BigNumScript.fmt(d5),
+		BigNumScript.fmt(pk),
+		BigNumScript.fmt(lh),
+		lv,
+		hits,
+	]
 
 
 func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
@@ -407,6 +437,18 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 			if popups != null and ev.has("pos"):
 				popups.spawn_tagged(ev["pos"], "CRUSHED x%d!" % crushed, Color(1.0, 0.56, 0.16, 1.0), 24, 1.2, 3)
 			return Color(1.0, 0.56, 0.16, 1.0)
+		"void_devourer_echo":
+			trigger_callout("VOID DEVOURER ECHO WELLS!", Color(0.76, 0.44, 1.0, 1.0), 5, 1.25)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "DEVOURER ECHO!", Color(0.84, 0.52, 1.0, 1.0), 24, 1.2, 3)
+			return Color(0.76, 0.44, 1.0, 1.0)
+		"mastery_trial_complete":
+			var perk_t: String = str(ev.get("perk_desc", ev.get("trial_name", "PERK UNLOCKED")))
+			trigger_callout("★ TRIAL MASTERED: %s!" % perk_t.to_upper(), COL_GOLD, 8, 3.2)
+			return COL_GOLD
+		"mastery_trial_failed":
+			trigger_callout("TRIAL FAILED: %s" % str(ev.get("reason", "TIME EXPIRED")).to_upper(), COL_RED, 7, 2.4)
+			return COL_RED
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
@@ -660,6 +702,25 @@ func _build_callout_and_toast() -> void:
 	v.add_child(_toast_title)
 	_toast_sub = _make_label("First Sweet Spot!", 16, COL_TEXT)
 	v.add_child(_toast_sub)
+
+
+func _build_clubhouse_dps_bar() -> void:
+	_clubhouse_wrap = _make_center_band(0.84, 0.98)
+	_clubhouse_wrap.visible = false
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _make_style(Color(0.036, 0.058, 0.12, 0.94), COL_CYAN, 12, 2, 22, 8, 6))
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_clubhouse_wrap.add_child(panel)
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 3)
+	panel.add_child(v)
+	_clubhouse_title = _make_label("3D CLUBHOUSE & LIVE DPS DUMMY  ·  LMB / SPACE Swing  ·  A / D Orbit  ·  ESC Exit", 12, COL_GOLD)
+	_clubhouse_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_clubhouse_title)
+	_clubhouse_stats = _make_label("DPS 1s: 0  ·  DPS 5s: 0  ·  PEAK: 0  ·  LAST HIT: 0 (0 VOX)  ·  HITS: 0", 15, COL_CYAN)
+	_clubhouse_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_clubhouse_stats)
 
 
 func _make_center_band(top_a: float, bot_a: float) -> CenterContainer:

@@ -750,7 +750,7 @@ func _run_all() -> void:
 	main.sim.economy.total_ascensions = maxi(1, orig_asc)
 	main.sim.economy.total_permits_earned = maxi(1, orig_prm)
 	var cycled_all: bool = true
-	for exp_id: String in ["foreman", "evolve", "prestige", "museum", "shop"]:
+	for exp_id: String in ["foreman", "evolve", "prestige", "museum", "trials", "shop"]:
 		main.command_deck.cycle_panel(1)
 		if main.command_deck.get_active_panel() != exp_id:
 			cycled_all = false
@@ -759,7 +759,7 @@ func _run_all() -> void:
 	var deck_hidden: bool = not main.command_deck.is_visible_deck()
 	_check(
 		deck_vis and deck_rect_ok and fresh_prestige_hint and cycled_all and unlocked_prestige_hint and deck_hidden,
-		"Wave1 CommandDeckBar: 1280x800 bounds, 5-panel LB/RB cycling & progressive disclosure verified"
+		"Wave1+M12 CommandDeckBar: 1280x800 bounds, 6-panel LB/RB cycling (incl. trials) & progressive disclosure verified"
 	)
 
 	# 3) OnboardingGuide: visible on fresh save, 4-step progression, ContractCard non-overlap, hides on veteran save
@@ -958,6 +958,72 @@ func _run_all() -> void:
 		m11_live_ok,
 		"M11 Live Integration: Chakra Petch theme=%s, BiomeAtmosphere (5 biomes), DemoPropsView, 5 M11 SFX & 6 M11 HUD callouts verified"
 		% str(font_ok)
+	)
+
+	# ==========================================================================
+	# Milestone 12: 6-Tab EvolutionPanel (Void), TrialsPanel (1280x800),
+	# Live Trial Start/Abandon, 3D Clubhouse Sandbox + DPS Dummy + M12 Callouts
+	# ==========================================================================
+	var prev_vp_m12: Vector2i = root.size
+	root.size = Vector2i(1280, 800)
+	await process_frame
+
+	# 1) EvolutionPanel 6th Void tab within 1280x800
+	main.evolution_panel.open_panel(main.sim.economy)
+	main.evolution_panel.select_tree(5)
+	await process_frame
+	var evo_r12: Rect2 = main.evolution_panel._panel.get_global_rect()
+	var evo_void_ok: bool = (
+		main.evolution_panel.is_open()
+		and main.evolution_panel._tab_btns.size() == 6
+		and main.evolution_panel._active_elem == 5
+		and evo_r12.position.x >= -1.0 and evo_r12.position.y >= -1.0
+		and evo_r12.end.x <= 1281.0 and evo_r12.end.y <= 801.0
+	)
+	main.evolution_panel.close_panel()
+
+	# 2) TrialsPanel (5 rows, 1280x800 bounds) + live start/abandon Mastery Trial
+	main.sim.economy.total_ascensions = maxi(1, main.sim.economy.total_ascensions)
+	main.trials_panel.open_panel(main.sim.economy, "")
+	await process_frame
+	var tr_r12: Rect2 = main.trials_panel._panel.get_global_rect()
+	var tr_panel_ok: bool = (
+		main.trials_panel.is_open()
+		and main.trials_panel._trial_rows.size() == 5
+		and tr_r12.position.x >= -1.0 and tr_r12.position.y >= -1.0
+		and tr_r12.end.x <= 1281.0 and tr_r12.end.y <= 801.0
+	)
+	main.trials_panel.close_panel()
+	var pre_tr_stage: int = main.sim.stage_number
+	main.call("_on_trial_start_requested", "trial_lone_slugger")
+	var tr_started_ok: bool = main.sim.trials.active and main.sim.trials.trial_id == "trial_lone_slugger"
+	main.call("_on_trial_exit_requested")
+	var tr_exited_ok: bool = (not main.sim.trials.active) and main.mode_ctrl.is_career_mode() and main.sim.stage_number == pre_tr_stage
+
+	# 3) Live 3D Clubhouse Sandbox + Orbit + DPS Dummy Hit + Live HUD DPS Bar + Esc Exit + M12 Callouts
+	main.call("_on_clubhouse_3d_requested")
+	await process_frame
+	var ch_active_ok: bool = main.arena.is_clubhouse_3d_mode() and main.arena.get_clubhouse_3d_view() != null
+	main.arena.step_clubhouse_orbit(0.05, Vector2(8.0, -3.0), 1.0)
+	var d_hit: Dictionary = main.sim.dps_dummy.hit_dummy(main.sim, 0.85, true)
+	main.arena.get_clubhouse_3d_view().sync_dummy(main.sim.dps_dummy.get_snapshot())
+	await process_frame
+	var ch_hit_ok: bool = float(d_hit.get("damage", 0.0)) > 0.0 and main.sim.dps_dummy.total_hits >= 1
+	main.call("_set_clubhouse_3d_mode", false)
+	await process_frame
+	var ch_exit_ok: bool = (not main.arena.is_clubhouse_3d_mode()) and main.mode_ctrl.is_career_mode()
+	var m12_evs: Array[Dictionary] = [
+		{"type": "void_devourer_echo", "pos": Vector3(0.0, 5.0, -16.0), "echo_count": 2},
+		{"type": "mastery_trial_complete", "trial_id": "trial_lone_slugger", "name": "Lone Slugger", "perk_label": "+35% Manual Swing"},
+		{"type": "mastery_trial_failed", "trial_id": "trial_blitz_90", "name": "90-Second Blitz", "reason": "time_expired"},
+	]
+	main.hud.update_from_sim(main.sim, m12_evs)
+	await process_frame
+	root.size = prev_vp_m12
+	_check(
+		evo_void_ok and tr_panel_ok and tr_started_ok and tr_exited_ok and ch_active_ok and ch_hit_ok and ch_exit_ok,
+		"M12 Live Integration: 6-tab EvoPanel(Void)=%s TrialsPanel=%s TrialStart/Exit=%s/%s 3DClubhouse/Dummy/Exit=%s/%s/%s"
+		% [str(evo_void_ok), str(tr_panel_ok), str(tr_started_ok), str(tr_exited_ok), str(ch_active_ok), str(ch_hit_ok), str(ch_exit_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

@@ -1,8 +1,8 @@
 class_name CommandDeckBar
 extends CanvasLayer
 
-## Unified Top Navigation Strip for all 5 non-pausing overlay panels:
-## SHOP [Tab] | STATS [F4] | EVOLVE [F7] | PRESTIGE [F8] | MUSEUM [F9]
+## Unified Top Navigation Strip for all 6 non-pausing overlay panels:
+## SHOP [Tab] | STATS [F4] | EVOLVE [F7] | PRESTIGE [F8] | MUSEUM [F9] | TRIALS [F10]
 ## Shown whenever any panel is open; supports mouse clicks & Gamepad LB/RB tab cycling
 ## with gentle progressive disclosure hints. Crisp at 1280x800; every fn <= 150 lines.
 
@@ -11,13 +11,14 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 
 signal panel_selected(panel_id: String)
 
-const PANEL_ORDER: PackedStringArray = ["shop", "foreman", "evolve", "prestige", "museum"]
+const PANEL_ORDER: PackedStringArray = ["shop", "foreman", "evolve", "prestige", "museum", "trials"]
 const PANEL_LABELS: Dictionary = {
 	"shop": "SHOP [Tab]",
 	"foreman": "STATS [F4]",
 	"evolve": "EVOLVE [F7]",
 	"prestige": "PRESTIGE [F8]",
 	"museum": "MUSEUM [F9]",
+	"trials": "TRIALS [F10]",
 }
 
 var _active_panel: String = ""
@@ -67,6 +68,7 @@ func sync_state(active_panel_id: String, econ: EconomyStateScript = null) -> voi
 	var evolve_ready: bool = true
 	var prestige_ready: bool = true
 	var museum_ready: bool = true
+	var trials_ready: bool = true
 	if econ != null:
 		evolve_ready = (
 			econ.highest_stage_cleared >= 1
@@ -84,6 +86,7 @@ func sync_state(active_panel_id: String, econ: EconomyStateScript = null) -> voi
 			or not econ.equipment_owned.is_empty()
 			or not econ.bosses_defeated.is_empty()
 		)
+		trials_ready = (econ.total_ascensions >= 1)
 
 	for pid: String in PANEL_ORDER:
 		var btn: Button = _btns[pid]
@@ -99,6 +102,9 @@ func sync_state(active_panel_id: String, econ: EconomyStateScript = null) -> voi
 		elif pid == "museum" and not museum_ready:
 			unlocked = false
 			hint = "Clear Stage 1 or earn 1st Boss Trophy / Gear"
+		elif pid == "trials" and not trials_ready:
+			unlocked = false
+			hint = "Ascend 1x to unlock Mastery Trials (3D Clubhouse open anytime)"
 
 		btn.tooltip_text = hint
 		if is_on:
@@ -145,7 +151,7 @@ func _build_ui() -> void:
 	for pid: String in PANEL_ORDER:
 		var b := Button.new()
 		b.text = str(PANEL_LABELS.get(pid, pid.to_upper()))
-		b.custom_minimum_size = Vector2(118, 28)
+		b.custom_minimum_size = Vector2(106, 28)
 		b.focus_mode = Control.FOCUS_NONE
 		b.add_theme_font_size_override("font_size", 11)
 		b.add_theme_color_override("font_color", Club.PAPER)

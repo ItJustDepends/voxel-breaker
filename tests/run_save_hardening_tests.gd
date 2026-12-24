@@ -30,6 +30,8 @@ extends SceneTree
 ##      persistence, pre-M8 backward compatibility, and unowned/cross-slot sanitization.
 ##  (o) Milestone 10 Playable Characters (characters_unlocked & active_character_id)
 ##      persistence, Ascension retention, pre-M10 backward compatibility, and toxic sanitization.
+##  (p) Milestone 12 Void 6th Evolution Tree, Void Mantle & Mastery Trials (trials_completed)
+##      persistence, Ascension retention, pre-M12 backward compatibility, and toxic sanitization.
 
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
@@ -96,6 +98,7 @@ func _run_all() -> void:
 	_test_m_milestone7_prestige_and_foreman_save_hardening()
 	_test_n_milestone8_equipment_and_collection_save_hardening()
 	_test_o_milestone10_characters_save_hardening()
+	_test_p_milestone12_void_and_trials_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2269,6 +2272,102 @@ func _test_o_milestone10_characters_save_hardening() -> void:
 		and tox_list.size() == 2
 		and str(tox_e.get("active_character_id", "")) == "slugger",
 		"(o3b) Toxic characters_unlocked allowlisted/deduped with mandatory 'slugger'; locked active_character_id falls back to 'slugger'"
+	)
+
+
+# ==============================================================================
+# (p) Milestone 12: Void Evolutions, Void Mantle & Mastery Trials Save Hardening
+# ==============================================================================
+func _test_p_milestone12_void_and_trials_save_hardening() -> void:
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# --- (p1) Round-trip save/load & Ascension retention for trials_completed, void_* evos & void_mantle ---
+	_reset_isolated()
+	var sim_m12 := MockSim.new()
+	sim_m12.stage_number = 15
+	sim_m12.economy.highest_stage_cleared = 15
+	sim_m12.economy.total_ascensions = 2
+	sim_m12.economy.scrap = 1e14
+	sim_m12.economy.run_scrap = 1e14
+	sim_m12.economy.lifetime_scrap = 1e14
+	sim_m12.economy.add_core_shards(500)
+	sim_m12.economy.record_stage_clear(2, 0)
+	sim_m12.economy.ledger.grant_raw("essence", 1e6, "test")
+	sim_m12.economy.levels["elem_void_unlock"] = 1
+	sim_m12.economy.recompute_stats()
+	var u1: bool = sim_m12.economy.try_unlock_evolution("void_singularity")
+	var u2: bool = sim_m12.economy.try_unlock_evolution("void_event_horizon")
+	var u3: bool = sim_m12.economy.try_unlock_evolution("void_devourer")
+	var g_vm: bool = sim_m12.economy.grant_equipment("void_mantle") and sim_m12.economy.equip_item("void_mantle")
+	var t1: bool = sim_m12.economy.record_trial_completion("trial_lone_slugger")
+	var t2: bool = sim_m12.economy.record_trial_completion("trial_zero_g")
+	SaveManagerScript.save_game(sim_m12, null)
+
+	var sim_m12_re := MockSim.new()
+	var load_res: Dictionary = SaveManagerScript.load_game(sim_m12_re, null)
+	sim_m12_re.economy.lifetime_scrap = 1e15
+	sim_m12_re.economy.run_scrap = 1e15
+	var asc_res: Dictionary = sim_m12_re.economy.perform_ascension()
+	_assert(
+		bool(load_res.get("loaded", false))
+		and u1 and u2 and u3 and g_vm and t1 and t2
+		and sim_m12_re.economy.get_active_evolution_id(5) == "void_devourer"
+		and sim_m12_re.economy.get_equipped_item("backpack") == "void_mantle"
+		and sim_m12_re.economy.is_trial_completed("trial_lone_slugger")
+		and sim_m12_re.economy.is_trial_completed("trial_zero_g")
+		and sim_m12_re.economy.trials_completed.size() == 2
+		and bool(asc_res.get("ok", false))
+		and sim_m12_re.economy.is_trial_completed("trial_lone_slugger")
+		and sim_m12_re.economy.get_equipped_item("backpack") == "void_mantle",
+		"(p1) M12 Void evolutions, void_mantle & trials_completed persist across save/load and survive Ascension"
+	)
+
+	# --- (p2) Pre-M12 v2 save (omitting trials_completed) loads cleanly ---
+	_reset_isolated()
+	var pre_m12_econ: Dictionary = sim_m12.economy.to_dict()
+	pre_m12_econ.erase("trials_completed")
+	var pre_m12_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 8,
+		"material_tier": 2,
+		"high_score": 60000,
+		"economy": pre_m12_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_m12_payload, now_i), "", true))
+	var sim_pre_m12 := MockSim.new()
+	var pre_res: Dictionary = SaveManagerScript.load_game(sim_pre_m12, null)
+	_assert(
+		bool(pre_res.get("loaded", false)) and sim_pre_m12.economy.trials_completed.is_empty(),
+		"(p2) Pre-M12 v2 save (omitting trials_completed) loads cleanly with empty trials_completed"
+	)
+
+	# --- (p3a) Wrong-type trials_completed sanitizes safely ---
+	var wt_econ: Dictionary = pre_m12_econ.duplicate(true)
+	wt_econ["trials_completed"] = "CORRUPT_TRIALS_STRING"
+	var wt_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": wt_econ})
+	)
+	var wt_e: Dictionary = (wt_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	_assert(
+		bool(wt_val.get("valid", false)) and (wt_e.get("trials_completed", ["bad"]) as Array).is_empty(),
+		"(p3a) Wrong-type trials_completed sanitizes cleanly to []"
+	)
+
+	# --- (p3b) Toxic / unknown / duplicate trials_completed allowlisted & deduplicated ---
+	var tox_econ: Dictionary = pre_m12_econ.duplicate(true)
+	tox_econ["trials_completed"] = [" TRIAL_BLITZ_90 ", "trial_blitz_90", "trial_zero_g", "trial_hacked_god", "", null, 999]
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_econ})
+	)
+	var tox_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var tox_t: Array = tox_e.get("trials_completed", []) as Array
+	_assert(
+		bool(tox_val.get("valid", false))
+		and tox_t.size() == 2
+		and tox_t.has("trial_blitz_90")
+		and tox_t.has("trial_zero_g"),
+		"(p3b) Toxic trials_completed allowlisted & deduplicated cleanly (%s)" % str(tox_t)
 	)
 
 

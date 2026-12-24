@@ -22,6 +22,8 @@ const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const CorridorPowerupSystemScript := preload("res://scripts/sim/corridor_powerup_system.gd")
 const DemoPropsSystemScript := preload("res://scripts/sim/demo_props_system.gd")
+const MasteryTrialStateScript := preload("res://scripts/sim/mastery_trial_state.gd")
+const DpsDummySimScript := preload("res://scripts/sim/dps_dummy_sim.gd")
 const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 
@@ -57,6 +59,8 @@ var boss: BossControllerScript
 var auto_foreman: AutoForemanScript
 var corridor: CorridorPowerupSystemScript
 var demo_props: DemoPropsSystemScript
+var trials: MasteryTrialStateScript
+var dps_dummy: DpsDummySimScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -183,6 +187,8 @@ func _init() -> void:
 	auto_foreman.from_dict(economy.foreman_config)
 	corridor = CorridorPowerupSystemScript.new()
 	demo_props = DemoPropsSystemScript.new()
+	trials = MasteryTrialStateScript.new()
+	dps_dummy = DpsDummySimScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -653,6 +659,8 @@ func step(dt: float) -> Array[Dictionary]:
 		_ingestor.check_stage_clear(self, events)
 	else:
 		_intercept.clear_projection(self)
+	if trials.active:
+		trials.step(self, dt, events)
 	return events
 
 
@@ -675,6 +683,8 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 			_ingestor.step_auto_foreman(self, dt, events)
 		_ingestor.step_legendary_equipment(self, dt, events)
 		demo_props.step(self, dt, events)
+		if trials.active: trials.step(self, dt, events)
+		if temporary_mode_id == 5: dps_dummy.step(dt)
 		_sync_weapon_fields()
 		_serve_bob_time += dt
 		var sp: Vector3 = player.get_serve_ball_pos()
@@ -695,6 +705,7 @@ func _step_non_playing(dt: float, events: Array[Dictionary]) -> void:
 			events.append_array(p_evs)
 		workers.step_idle_income(self, dt, events)
 		demo_props.step(self, dt, events)
+		if trials.active: trials.step(self, dt, events)
 		_sync_weapon_fields()
 		if grid.has_pending_explosions():
 			_ingestor.ingest_secondary_events(self, grid.tick_explosions(dt), events, true)
@@ -747,78 +758,26 @@ func _step_world_destruction_and_hazards(dt: float, events: Array[Dictionary]) -
 		_turret_sys.step_lightning_flyby_hazards(self, events)
 
 
-func _launch_initial_cannon_volley() -> void:
-	_ingestor.launch_initial_cannon_volley(self)
-
-
-func get_boss_snapshot() -> Dictionary:
-	return boss.get_ui_snapshot() if boss != null else {}
-
-
-func get_active_modifier() -> Dictionary:
-	return StageModifiersScript.get_modifier(active_modifier_id) if not active_modifier_id.is_empty() else {}
-
-
-func get_active_modifier_scrap_mult() -> float:
-	if active_modifier_id.is_empty():
-		return 1.0
-	return maxf(0.1, float(StageModifiersScript.get_modifier(active_modifier_id).get("scrap_mult", 1.0)))
-
-
+func _launch_initial_cannon_volley() -> void: _ingestor.launch_initial_cannon_volley(self)
+func get_boss_snapshot() -> Dictionary: return boss.get_ui_snapshot() if boss != null else {}
+func get_active_modifier() -> Dictionary: return StageModifiersScript.get_modifier(active_modifier_id) if not active_modifier_id.is_empty() else {}
+func get_active_modifier_scrap_mult() -> float: return 1.0 if active_modifier_id.is_empty() else maxf(0.1, float(StageModifiersScript.get_modifier(active_modifier_id).get("scrap_mult", 1.0)))
 func get_active_modifier_gravity_mult() -> float:
-	if active_modifier_id.is_empty():
-		return 1.0
-	return clampf(float(StageModifiersScript.get_modifier(active_modifier_id).get("gravity_mult", 1.0)), 0.25, 2.5)
-
-
-func get_active_modifier_turret_rate_mult() -> float:
-	if active_modifier_id.is_empty():
-		return 1.0
-	return maxf(0.25, float(StageModifiersScript.get_modifier(active_modifier_id).get("turret_rate_mult", 1.0)))
-
-
-func get_active_modifier_bonus_balls() -> int:
-	if active_modifier_id.is_empty():
-		return 0
-	return maxi(0, int(StageModifiersScript.get_modifier(active_modifier_id).get("bonus_balls", 0)))
-
-
+	var mod_g: float = 1.0 if active_modifier_id.is_empty() else float(StageModifiersScript.get_modifier(active_modifier_id).get("gravity_mult", 1.0))
+	var tr_g: float = trials.get_gravity_mult() if trials != null else 1.0
+	return clampf(mod_g * tr_g, 0.25, 2.5)
+func get_active_modifier_turret_rate_mult() -> float: return 1.0 if active_modifier_id.is_empty() else maxf(0.25, float(StageModifiersScript.get_modifier(active_modifier_id).get("turret_rate_mult", 1.0)))
+func get_active_modifier_bonus_balls() -> int: return 0 if active_modifier_id.is_empty() else maxi(0, int(StageModifiersScript.get_modifier(active_modifier_id).get("bonus_balls", 0)))
 func get_ball_recycle_delay() -> float:
-	if economy == null:
-		return BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC
-	return clampf(
-		BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC / maxf(1.0, economy.get_recycle_speed_mult()),
-		BalanceConfigScript.RECYCLE_COOLDOWN_MIN_SEC,
-		BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC
-	)
-
-
-func get_collapse_scrap_mult() -> float:
-	if economy == null:
-		return BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE
-	return economy.get_avalanche_bonus_mult()
-
-
-func get_structural_integrity() -> float:
-	return grid.get_structural_integrity() if grid != null else 0.0
-
-
+	if economy == null: return BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC
+	return clampf(BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC / maxf(1.0, economy.get_recycle_speed_mult()), BalanceConfigScript.RECYCLE_COOLDOWN_MIN_SEC, BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC)
+func get_collapse_scrap_mult() -> float: return BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE if economy == null else economy.get_avalanche_bonus_mult()
+func get_structural_integrity() -> float: return grid.get_structural_integrity() if grid != null else 0.0
 func get_remaining_building_voxels() -> int:
-	if grid == null:
-		return 0
+	if grid == null: return 0
 	return grid.building_voxels_remaining if grid.building_voxels_initial > 0 else grid.remaining_destructible
-
-
-func build_offline_earnings_breakdown(
-	elapsed_sec: float,
-	capped_sec: float,
-	total_scrap: float
-) -> Dictionary:
-	return SimEventIngestorScript.build_offline_earnings_breakdown(self, elapsed_sec, capped_sec, total_scrap)
-
-
-func apply_offline_progress_with_report(elapsed_sec: float) -> Dictionary:
-	return SimEventIngestorScript.apply_offline_progress_with_report(self, elapsed_sec)
+func build_offline_earnings_breakdown(elapsed_sec: float, capped_sec: float, total_scrap: float) -> Dictionary: return SimEventIngestorScript.build_offline_earnings_breakdown(self, elapsed_sec, capped_sec, total_scrap)
+func apply_offline_progress_with_report(elapsed_sec: float) -> Dictionary: return SimEventIngestorScript.apply_offline_progress_with_report(self, elapsed_sec)
 
 
 func start_daily_challenge(utc_date_str: String = "") -> Dictionary:
@@ -835,7 +794,7 @@ func exit_daily_challenge() -> void:
 
 
 func set_temporary_mode(mode_id: int) -> void: temporary_mode_id = maxi(0, mode_id)
-func is_temporary_mode_active() -> bool: return temporary_mode_id != 0 or is_daily_challenge_active() or is_replay_playing()
+func is_temporary_mode_active() -> bool: return temporary_mode_id != 0 or is_daily_challenge_active() or is_replay_playing() or (trials != null and trials.active)
 func is_daily_challenge_active() -> bool: return daily != null and daily.active
 func start_replay_recording() -> void: replay.start_recording_for_sim(self)
 func stop_replay_recording() -> Dictionary: return replay.stop_recording()
@@ -1140,54 +1099,30 @@ func _check_player_ball_misses(out_events: Array[Dictionary]) -> void:
 			_break_player_combo(out_events)
 
 
-func _begin_stage_contracts(target_events: Variant = null) -> void:
-	_ingestor.begin_stage_contracts(self, target_events)
-
-
-func _observe_tick_contracts(events: Array[Dictionary]) -> void:
-	_ingestor.observe_tick_contracts(self, events)
-
+func _begin_stage_contracts(target_events: Variant = null) -> void: _ingestor.begin_stage_contracts(self, target_events)
+func _observe_tick_contracts(events: Array[Dictionary]) -> void: _ingestor.observe_tick_contracts(self, events)
+func _court_min() -> Vector3: return grid.court_min if grid != null else VoxelTypes.COURT_MIN
+func _court_max() -> Vector3: return grid.court_max if grid != null else VoxelTypes.COURT_MAX
+func _handle_special_brick_impact(ev: Dictionary, broken: bool, out_events: Array[Dictionary]) -> void: _ingestor.handle_special_brick_impact(self, ev, broken, out_events)
+func _ingest_secondary_events(src_events: Array[Dictionary], out_events: Array[Dictionary], award_score: bool) -> void: _ingestor.ingest_secondary_events(self, src_events, out_events, award_score)
 
 func _apply_plot_tier_to_grid(tier_idx: int) -> void:
 	var clamped: int = clampi(tier_idx, 0, 3)
-	if grid != null:
-		grid.set_plot_tier(clamped)
+	if grid != null: grid.set_plot_tier(clamped)
 	var pspec: VoxelTypes.PlotTierSpec = VoxelTypes.PlotTierSpec.for_tier(clamped)
-	if player != null:
-		player.set_infield_bounds(pspec.player_min_x, pspec.player_max_x, pspec.player_min_z, pspec.player_max_z)
-
+	if player != null: player.set_infield_bounds(pspec.player_min_x, pspec.player_max_x, pspec.player_min_z, pspec.player_max_z)
 
 func _clamp_player_to_plot() -> void:
 	var pspec: VoxelTypes.PlotTierSpec = VoxelTypes.PlotTierSpec.for_tier(plot_tier)
 	player.state.pos.x = clampf(player.state.pos.x, pspec.player_min_x, pspec.player_max_x)
 	player.state.pos.z = clampf(player.state.pos.z, pspec.player_min_z, pspec.player_max_z)
 
-
-func _court_min() -> Vector3:
-	return grid.court_min if grid != null else VoxelTypes.COURT_MIN
-
-
-func _court_max() -> Vector3:
-	return grid.court_max if grid != null else VoxelTypes.COURT_MAX
-
-
 func _count_active_balls() -> int:
 	var n: int = 0
 	for b: VoxelTypes.BallState in balls:
-		if b.active:
-			n += 1
+		if b.active: n += 1
 	return n
 
-
 func _get_ball_by_id(bid: int) -> VoxelTypes.BallState:
-	if bid >= 0 and bid < balls.size():
-		return balls[bid]
+	if bid >= 0 and bid < balls.size(): return balls[bid]
 	return balls[0] if not balls.is_empty() else null
-
-
-func _handle_special_brick_impact(ev: Dictionary, broken: bool, out_events: Array[Dictionary]) -> void:
-	_ingestor.handle_special_brick_impact(self, ev, broken, out_events)
-
-
-func _ingest_secondary_events(src_events: Array[Dictionary], out_events: Array[Dictionary], award_score: bool) -> void:
-	_ingestor.ingest_secondary_events(self, src_events, out_events, award_score)

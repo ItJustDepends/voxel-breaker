@@ -53,6 +53,9 @@ const CorridorPowerupViewScript := preload("res://scripts/view/corridor_powerup_
 const DemoPropsViewScript := preload("res://scripts/view/demo_props_view.gd")
 const FallingBodyPoolScript := preload("res://scripts/view/falling_voxel_body.gd")
 const BiomeAtmosphereScript := preload("res://scripts/view/biome_atmosphere.gd")
+const MasteryTrialStateScript := preload("res://scripts/sim/mastery_trial_state.gd")
+const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
+const Clubhouse3dViewScript := preload("res://scripts/view/clubhouse_3d_view.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -91,6 +94,7 @@ func _init() -> void:
 	_test_milestone8_equipment_museum_and_custom_vox()
 	_test_milestone10_characters_weapons_tactical_bricks_and_corridor()
 	_test_milestone11_demo_props_crushing_collapse_and_atmosphere()
+	_test_milestone12_void_tree_mastery_trials_and_dps_dummy()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -2462,21 +2466,23 @@ func _test_p1_5_rust_vs_gdscript_parity() -> void:
 func _test_milestone5_projectile_evolution_trees() -> void:
 	print("--- Milestone 5: Projectile Evolution Trees ---")
 
-	# 1) 18-node JSON schema load & 5 element trees
+	# 1) 21-node JSON schema load & 6 element trees (Std, Fire, Frost, Volt, Poison, Void)
 	var all_nodes: Array[Dictionary] = ProjectileEvolutionScript.get_all_nodes()
 	var n_std: int = ProjectileEvolutionScript.get_tree_nodes(0).size()
 	var n_fire: int = ProjectileEvolutionScript.get_tree_nodes(1).size()
 	var n_frost: int = ProjectileEvolutionScript.get_tree_nodes(2).size()
 	var n_volt: int = ProjectileEvolutionScript.get_tree_nodes(3).size()
 	var n_poison: int = ProjectileEvolutionScript.get_tree_nodes(4).size()
+	var n_void: int = ProjectileEvolutionScript.get_tree_nodes(5).size()
 	_assert(
-		all_nodes.size() == 18
-		and n_std == 3 and n_fire == 6 and n_frost == 3 and n_volt == 3 and n_poison == 3
+		all_nodes.size() == 21
+		and n_std == 3 and n_fire == 6 and n_frost == 3 and n_volt == 3 and n_poison == 3 and n_void == 3
 		and ProjectileEvolutionScript.is_valid_id("fire_supernova")
 		and ProjectileEvolutionScript.is_valid_id("std_planet_crusher")
+		and ProjectileEvolutionScript.is_valid_id("void_devourer")
 		and not ProjectileEvolutionScript.is_valid_id("nonexistent_evo"),
-		"M5 Evolution JSON: Loaded all 18 nodes across 5 trees (Std=%d Fire=%d Frost=%d Volt=%d Poison=%d)"
-		% [n_std, n_fire, n_frost, n_volt, n_poison]
+		"M5+M12 Evolution JSON: Loaded all 21 nodes across 6 trees (Std=%d Fire=%d Frost=%d Volt=%d Poison=%d Void=%d)"
+		% [n_std, n_fire, n_frost, n_volt, n_poison, n_void]
 	)
 
 	# 2) Fire dual-branch prereq gating, atomic unlock, auto-equip without downgrade & switching
@@ -3006,11 +3012,12 @@ func _test_milestone7_prestige_tree_and_auto_foreman() -> void:
 func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 	print("--- Milestone 8 + F6: 5-Slot Equipment, Collection Museum & Custom .vox ---")
 
-	# 1) All 10 Equipment items across 5 slots + Boss Legendary drop mapping + auto-upgrade
+	# 1) All 11 Equipment items across 5 slots (backpack has 3 incl. void_mantle) + Boss Legendary drop mapping
 	var all_eq: Array[Dictionary] = EquipmentSystemScript.get_all_items()
 	var slots_ok: bool = true
 	for sl: String in ["bat", "gloves", "helmet", "boots", "backpack"]:
-		if EquipmentSystemScript.get_slot_items(sl).size() != 2:
+		var exp_cnt: int = 3 if sl == "backpack" else 2
+		if EquipmentSystemScript.get_slot_items(sl).size() != exp_cnt:
 			slots_ok = false
 	var boss_drops_ok: bool = (
 		EquipmentSystemScript.get_boss_drop_id("iron_cathedral") == "eq_bat_demo_order"
@@ -3029,13 +3036,13 @@ func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 	sim.economy.grant_equipment("eq_boots_steel_toe")
 	var bonuses: Dictionary = sim.economy.get_equipment_bonuses()
 	_assert(
-		all_eq.size() == 10 and slots_ok and boss_drops_ok
+		all_eq.size() == 11 and slots_ok and boss_drops_ok
 		and g_rare and eq_rare == "eq_bat_rebar_club"
 		and g_leg and eq_leg == "eq_bat_demo_order"
 		and sim.economy.has_legendary_effect("crew_scrap_35")
 		and float(bonuses.get("crew_scrap_mult", 1.0)) >= 1.34
 		and sim.economy.cached_move_speed_mult >= 1.09,
-		"M8 Equipment Catalog & Passive Gear: 10 items / 5 slots, Boss drop map, rare->legendary auto-equip, Crown +35%% & Cleats +10%%"
+		"M8+M12 Equipment Catalog & Passive Gear: 11 items / 5 slots, Boss drop map, rare->legendary auto-equip, Crown +35%% & Cleats +10%%"
 	)
 
 	# 2) All 5 Boss Legendary active effects live in GameSim
@@ -3853,6 +3860,150 @@ func _test_milestone11_demo_props_crushing_collapse_and_atmosphere() -> void:
 		st_toys_ok and mp_ok and mb_ok,
 		"M11 Stage Demo Toys: stages 1..6=%s, proc det/toys=%s (rk=%d cu=%d cr=%d), boss=%s (rk=%d cu=%d cr=%d)"
 		% [str(st_toys_ok), str(mp_ok), mp_rk, mp_cu, mp_cranes, str(mb_ok), mb_rk, mb_cu, mb_cranes]
+	)
+
+
+# ==============================================================================
+# Milestone 12: Void 6th Evolution Tree, Void Mantle, 5 Mastery Trials & DPS Dummy
+# ==============================================================================
+func _test_milestone12_void_tree_mastery_trials_and_dps_dummy() -> void:
+	# 1) Void 6th Evolution Tree (Singularity, Event Horizon, Black Hole Devourer) + Void Mantle Legendary
+	var sim_v := GameSim.new()
+	sim_v.load_incremental_stage(0, 0, 1, false)
+	sim_v.economy.scrap = 1e14
+	sim_v.economy.run_scrap = 1e14
+	sim_v.economy.lifetime_scrap = 1e14
+	sim_v.economy.add_core_shards(500)
+	sim_v.economy.record_stage_clear(2, 0)
+	sim_v.economy.ledger.grant_raw("essence", 1e6, "test")
+	sim_v.economy.levels["elem_void_unlock"] = 1
+	sim_v.economy.recompute_stats()
+	var u_v1: bool = sim_v.try_unlock_evolution("void_singularity")
+	var u_v2: bool = sim_v.try_unlock_evolution("void_event_horizon")
+	var u_v3: bool = sim_v.try_unlock_evolution("void_devourer")
+	var mantle_ok: bool = (
+		sim_v.economy.grant_equipment("void_mantle")
+		and sim_v.equip_item("void_mantle")
+		and sim_v.economy.cached_void_max_wells_bonus == 1
+		and absf(sim_v.economy.cached_void_implode_mult - 1.25) < 0.01
+	)
+
+	# Test live VoidWellSystem: 4 primary wells with void_mantle + Singularity radius/crush + Event Horizon 1.18x boost + Devourer 2 echo wells
+	var g_v := VoxelGrid.new()
+	g_v.set_plot_tier(0)
+	g_v.clear()
+	g_v.fill_box(0, 0, 0, g_v.width - 1, 0, g_v.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g_v.fill_box(10, 1, 16, 54, 14, 42, VoxelPalettes.MAT_BRICK_RED)
+	var vw := VoidWellSystemScript.new()
+	# Spawn 4 well-separated primary wells with extra_max_wells=1 -> all 4 stay active simultaneously
+	var w_evs: Array[Dictionary] = []
+	w_evs.append_array(vw.spawn(g_v, Vector3(-10.0, 5.0, -16.0), Vector3i(12, 5, 28), 1, false, 1.0, "void_singularity", 1, 1.25))
+	w_evs.append_array(vw.spawn(g_v, Vector3(-3.0, 5.0, -16.0), Vector3i(24, 5, 28), 1, false, 1.0, "void_event_horizon", 1, 1.25))
+	w_evs.append_array(vw.spawn(g_v, Vector3(4.0, 5.0, -16.0), Vector3i(38, 5, 28), 1, false, 1.0, "void_devourer", 1, 1.25))
+	w_evs.append_array(vw.spawn(g_v, Vector3(11.0, 5.0, -16.0), Vector3i(50, 5, 28), 1, false, 1.0, "void_singularity", 1, 1.25))
+	var four_wells_ok: bool = (vw.get_active_count() == 4)
+
+	# Event Horizon outbound ball acceleration (1.18x preserving outbound vel.z < 0)
+	var b_eh := VoxelTypes.BallState.new()
+	b_eh.active = true
+	b_eh.pos = Vector3(-3.0, 5.0, -14.8)
+	b_eh.prev_pos = b_eh.pos + Vector3(0.0, 0.0, 0.5)
+	b_eh.speed = 24.0
+	b_eh.vel = Vector3(0.0, 0.0, -24.0)
+	var b_eh_arr: Array[VoxelTypes.BallState] = [b_eh]
+	vw.step(g_v, b_eh_arr, DT)
+	var eh_boost_ok: bool = b_eh.speed >= 27.5 and b_eh.vel.z < -1.0
+
+	# Devourer implosion -> spawns 2 echo wells + emits void_devourer_echo
+	var vw_dev := VoidWellSystemScript.new()
+	vw_dev.spawn(g_v, Vector3(0.0, 6.0, -16.0), Vector3i(32, 6, 28), 1, false, 1.0, "void_devourer", 1, 1.25)
+	var saw_dev_echo: bool = false
+	var saw_echo_wells: bool = false
+	var empty_balls_v: Array[VoxelTypes.BallState] = []
+	for _t: int in range(600):
+		var evs_d: Array[Dictionary] = vw_dev.step(g_v, empty_balls_v, 0.05)
+		for ev: Dictionary in evs_d:
+			if str(ev.get("type", "")) == "void_devourer_echo":
+				saw_dev_echo = true
+		if saw_dev_echo:
+			if vw_dev.get_active_count() >= 2:
+				saw_echo_wells = true
+			break
+	_assert(
+		u_v1 and u_v2 and u_v3 and mantle_ok and four_wells_ok and eh_boost_ok and saw_dev_echo and saw_echo_wells
+		and CurrencyLedgerScript.IDS.size() == 5,
+		"M12 Void 6th Tree & Void Mantle: unlock=3/3 mantle=%s 4wells=%s EH_spd=%.2f devourer_echo=%s/%s (5 currencies)"
+		% [str(mantle_ok), str(four_wells_ok), b_eh.speed, str(saw_dev_echo), str(saw_echo_wells)]
+	)
+
+	# 2) All 5 Ascension Mastery Trials: pre-Asc lock, rulesets & permanent Perk multipliers surviving Ascension
+	var all_trials: Array[Dictionary] = MasteryTrialStateScript.get_all_trials()
+	var sim_tr := GameSim.new()
+	sim_tr.load_incremental_stage(0, 0, 1, false)
+	var mc_tr := GameModeControllerScript.new()
+	var pre_asc_blocked: bool = not bool(mc_tr.enter_mastery_trial(sim_tr, "trial_lone_slugger").get("ok", true))
+	sim_tr.economy.total_ascensions = 1
+	var rules_ok: bool = true
+	for tid: String in MasteryTrialStateScript.VALID_TRIAL_IDS:
+		var er: Dictionary = mc_tr.enter_mastery_trial(sim_tr, tid)
+		if not bool(er.get("ok", false)) or not sim_tr.trials.active:
+			rules_ok = false
+		if tid == "trial_lone_slugger" and not sim_tr.trials.is_no_crew():
+			rules_ok = false
+		elif tid == "trial_one_ball" and sim_tr.trials.get_max_balls_cap() != 1:
+			rules_ok = false
+		elif tid == "trial_zero_g" and absf(sim_tr.get_active_modifier_gravity_mult() - 0.55) > 0.02:
+			rules_ok = false
+		elif tid == "trial_blitz_90" and (sim_tr.trials.stages_required != 2 or absf(sim_tr.trials.time_limit_sec - 90.0) > 0.1):
+			rules_ok = false
+		elif tid == "trial_velocity_acoustics" and not sim_tr.trials.velocity_acoustics:
+			rules_ok = false
+		mc_tr.complete_mastery_trial_and_exit(sim_tr, tid)
+
+	var tb: Dictionary = sim_tr.economy.get_trial_bonuses()
+	sim_tr.economy.lifetime_scrap = 1e9
+	sim_tr.economy.run_scrap = 1e9
+	var asc_tr: Dictionary = sim_tr.economy.perform_ascension()
+	_assert(
+		all_trials.size() == 5 and pre_asc_blocked and rules_ok
+		and sim_tr.economy.trials_completed.size() == 5
+		and absf(float(tb.get("manual_swing_mult", 0.0)) - 1.35) < 0.01
+		and absf(float(tb.get("sweet_spot_scrap_mult", 0.0)) - 1.20) < 0.01
+		and absf(float(tb.get("crater_radius_mult", 0.0)) - 1.15) < 0.01
+		and absf(float(tb.get("permit_gain_mult", 0.0)) - 1.15) < 0.01
+		and absf(float(tb.get("reaction_power_mult", 0.0)) - 1.20) < 0.01
+		and bool(asc_tr.get("ok", false)) and sim_tr.economy.trials_completed.size() == 5,
+		"M12 All 5 Mastery Trials: preAscBlocked=%s rules=%s all5Perks=(1.35/1.20/1.15/1.15/1.20x) surviveAsc=true"
+		% [str(pre_asc_blocked), str(rules_ok)]
+	)
+
+	# 3) DpsDummySim rolling DPS/recoil/regen + Clubhouse3dView zero-leak lifecycle
+	var sim_d := GameSim.new()
+	sim_d.load_incremental_stage(0, 0, 1, false)
+	sim_d.dps_dummy.reset_stats()
+	var h1: Dictionary = sim_d.dps_dummy.hit_dummy(sim_d, 0.0, true)
+	sim_d.dps_dummy.step(0.25)
+	var h2: Dictionary = sim_d.dps_dummy.hit_dummy(sim_d, 1.0, true)
+	var snap_d: Dictionary = sim_d.dps_dummy.get_snapshot()
+	var hp_after_hit: float = float(snap_d["hp"])
+	sim_d.dps_dummy.step(0.5)
+	var snap_after: Dictionary = sim_d.dps_dummy.get_snapshot()
+	var ch3d: Node3D = Clubhouse3dViewScript.new()
+	ch3d.set_active(true, sim_d)
+	ch3d.step_orbit(0.05, Vector2(12.0, -4.0), 1.0)
+	ch3d.sync_dummy(snap_after)
+	var ch3d_ok: bool = ch3d.visible
+	ch3d.set_active(false, sim_d)
+	ch3d_ok = ch3d_ok and not ch3d.visible
+	ch3d.free()
+	_assert(
+		float(h2["damage"]) > float(h1["damage"]) * 3.0
+		and float(snap_d["dps_1s"]) > 0.0 and float(snap_d["peak_dps"]) >= float(snap_d["dps_1s"])
+		and int(snap_d["total_hits"]) == 2
+		and float(snap_after["recoil"]) < 1.0 and float(snap_after["hp"]) > hp_after_hit
+		and ch3d_ok,
+		"M12 DpsDummySim & Clubhouse3dView: dmg1=%.1f dmg2=%.1f peakDPS=%.1f regen/recoil=true ch3d=%s (0 leaks)"
+		% [float(h1["damage"]), float(h2["damage"]), float(snap_d["peak_dps"]), str(ch3d_ok)]
 	)
 
 
