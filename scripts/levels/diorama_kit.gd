@@ -1,6 +1,8 @@
 class_name DioramaKit
 extends RefCounted
 
+const _Balance := preload("res://scripts/config/balance_config.gd")
+
 # Deterministic procedural voxel diorama toolkit for monumental 16^3-aligned Plot Tiers:
 #   Tier 0: 64 x 48 x 80  @ 0.46875 (Timber Mill & Stone Compound — 30 x 22.5 x 37.5 u)
 #   Tier 1: 80 x 48 x 96  @ 0.46875 (Industrial Refinery Complex  — 37.5 x 22.5 x 45 u)
@@ -101,31 +103,37 @@ static func compute_foul_line_z_cell(grid: VoxelGrid) -> int:
 	return clampi(raw_z, 8, maxi(8, grid.depth - 6))
 
 
-# Applies the 300x slower multi-minute siege HP curve across structural/armored voxels:
-#   Stage 0 = 2x, Stage 1 = 4x, Stage 2 = 9x, Stage 3 = 20x, Stage 4 = 45x,
-#   Stage 5+ = min(250, round(2.2^stage_num * 1.6^(material_tier - 1)))
-# Keeps Bedrock indestructible, Cores/Explosives/Prisms/VaultGates/Bumpers crisp & responsive.
+# Applies the centralized Release 23C multi-minute siege HP curve from BalanceConfig:
+#   STAGE_HP_CURVE:      [5.0, 10.0, 19.0, 35.0, 65.0] -> late pow(2.2, s)
+#   CORE_SIEGE_HP_CURVE: [22, 34, 52, 76, 108] -> capped at CORE_SIEGE_HP_CAP (180)
+# Keeps Bedrock indestructible, Explosives/Prisms/VaultGates/Bumpers crisp & responsive,
+# and fragile Stage 0 front facade glass/wood responsive for Swing-1 destruction juice.
 static func apply_material_tier_scaling(grid: VoxelGrid, stage_num: int = 0, material_tier: int = 1) -> void:
 	if grid == null:
 		return
 	var s: int = maxi(0, stage_num)
 	var mt: int = maxi(1, material_tier)
-	var stage_mult: float = 2.0
-	match s:
-		0:
-			stage_mult = 2.0
-		1:
-			stage_mult = 4.0
-		2:
-			stage_mult = 9.0
-		3:
-			stage_mult = 20.0
-		4:
-			stage_mult = 45.0
-		_:
-			stage_mult = pow(2.2, float(mini(s, 10)))
-	var mult: float = stage_mult * pow(1.6, float(clampi(mt - 1, 0, 8)))
-	var terrain_mult: float = clampf(1.0 + float(s) * 0.45, 1.0, 5.0)
+	var stage_mult: float = 5.0
+	if s < _Balance.STAGE_HP_CURVE.size():
+		stage_mult = _Balance.STAGE_HP_CURVE[s]
+	else:
+		var last_mult: float = _Balance.STAGE_HP_CURVE[_Balance.STAGE_HP_CURVE.size() - 1]
+		stage_mult = maxf(last_mult, pow(_Balance.STAGE_HP_LATE_BASE, float(mini(s, _Balance.STAGE_HP_LATE_MAX_EXP))))
+	var mult: float = stage_mult * pow(_Balance.MATERIAL_TIER_HP_BASE, float(clampi(mt - 1, 0, _Balance.MATERIAL_TIER_HP_MAX_EXP)))
+	var terrain_mult: float = clampf(1.0 + float(s) * _Balance.TERRAIN_HP_STAGE_STEP, 1.0, _Balance.TERRAIN_HP_MULT_MAX)
+
+	var base_core_hp: int = 22
+	if s < _Balance.CORE_SIEGE_HP_CURVE.size():
+		base_core_hp = _Balance.CORE_SIEGE_HP_CURVE[s]
+	else:
+		var last_core: float = float(_Balance.CORE_SIEGE_HP_CURVE[_Balance.CORE_SIEGE_HP_CURVE.size() - 1])
+		var extra_s: int = mini(s - _Balance.CORE_SIEGE_HP_CURVE.size() + 1, 6)
+		base_core_hp = int(roundf(last_core * pow(1.25, float(extra_s))))
+	var core_hp: int = clampi(
+		int(roundf(float(base_core_hp) * pow(1.25, float(clampi(mt - 1, 0, 6))))),
+		1,
+		_Balance.CORE_SIEGE_HP_CAP
+	)
 
 	var mats: PackedByteArray = grid.materials
 	var hps: PackedByteArray = grid.hp
@@ -137,9 +145,11 @@ static func apply_material_tier_scaling(grid: VoxelGrid, stage_num: int = 0, mat
 		if m == 0:
 			continue
 		var k: int = kinds[m]
+		if k == VoxelTypes.BrickKind.CORE:
+			hps[i] = core_hp
+			continue
 		if (
-			k == VoxelTypes.BrickKind.CORE
-			or k == VoxelTypes.BrickKind.EXPLOSIVE
+			k == VoxelTypes.BrickKind.EXPLOSIVE
 			or k == VoxelTypes.BrickKind.PRISM
 			or k == VoxelTypes.BrickKind.INDESTRUCTIBLE
 			or k == VoxelTypes.BrickKind.VAULT_GATE
@@ -150,9 +160,18 @@ static func apply_material_tier_scaling(grid: VoxelGrid, stage_num: int = 0, mat
 		if cur_hp <= 0 or cur_hp >= 255:
 			continue
 		if (flags_bits[m] & VoxelPalettes.FLAG_BIT_TERRAIN) != 0:
-			hps[i] = clampi(int(roundf(float(cur_hp) * terrain_mult)), 1, 12)
+			hps[i] = clampi(int(roundf(float(cur_hp) * terrain_mult)), 1, _Balance.TERRAIN_HP_CAP)
+		elif s == 0 and mt == 1 and m == VoxelPalettes.MAT_GLASS:
+			hps[i] = 1
+		elif s == 0 and mt == 1 and (
+			m == VoxelPalettes.MAT_WOOD_CRATE
+			or m == VoxelPalettes.MAT_TIMBER_OAK
+			or m == VoxelPalettes.MAT_TIMBER_DARK
+			or m == VoxelPalettes.MAT_PLASTER
+		):
+			hps[i] = clampi(int(roundf(float(cur_hp) * mult)), 1, _Balance.STAGE0_SOFT_WOOD_HP_CAP)
 		else:
-			hps[i] = clampi(int(roundf(float(cur_hp) * mult)), 1, 250)
+			hps[i] = clampi(int(roundf(float(cur_hp) * mult)), 1, _Balance.STRUCTURE_HP_CAP)
 
 
 static func hash3(x: int, y: int, z: int, seed_val: int) -> int:

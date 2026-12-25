@@ -161,9 +161,12 @@ const STAGE_FIRST_CLEAR_SHARD_MULT: int = 3
 const POST_ASC_FIRST_CLEAR_RELIC_MULT: int = 2
 
 # =============================================================================
-# 4. STAGE HP MULTIPLIER CURVE (300x Slower Siege Curve)
+# 4. STAGE HP MULTIPLIER CURVE (Release 23C Multi-Minute Siege Curve)
 # =============================================================================
-const STAGE_HP_CURVE: PackedFloat32Array = [2.0, 4.0, 9.0, 20.0, 45.0]
+const STAGE_HP_CURVE: PackedFloat32Array = [5.0, 10.0, 19.0, 35.0, 65.0]
+const CORE_SIEGE_HP_CURVE: PackedInt32Array = [22, 34, 52, 76, 108]
+const CORE_SIEGE_HP_CAP: int = 180
+const STAGE0_SOFT_WOOD_HP_CAP: int = 5
 const STAGE_HP_LATE_BASE: float = 2.2
 const STAGE_HP_LATE_MAX_EXP: int = 10
 const MATERIAL_TIER_HP_BASE: float = 1.6
@@ -181,18 +184,18 @@ const BASE_SCRAP_DEFAULT: float = 0.055
 
 const BASE_SCRAP_BY_KIND: Dictionary = {
 	VoxelTypes.BrickKind.STANDARD: 0.095,
-	VoxelTypes.BrickKind.ARMORED: 0.12,
-	VoxelTypes.BrickKind.REINFORCED: 0.45,
-	VoxelTypes.BrickKind.REGEN: 0.45,
-	VoxelTypes.BrickKind.VAULT_GATE: 0.45,
-	VoxelTypes.BrickKind.INFUSER: 0.55,
-	VoxelTypes.BrickKind.PRISM: 0.55,
-	VoxelTypes.BrickKind.EXPLOSIVE: 0.85,
-	VoxelTypes.BrickKind.TURRET: 0.85,
-	VoxelTypes.BrickKind.MAGMA_SLAG: 0.85,
-	VoxelTypes.BrickKind.SHIELD_GEN: 0.85,
-	VoxelTypes.BrickKind.LOCK_NODE: 0.85,
-	VoxelTypes.BrickKind.CORE: 8.0,
+	VoxelTypes.BrickKind.ARMORED: 0.11,
+	VoxelTypes.BrickKind.REINFORCED: 0.30,
+	VoxelTypes.BrickKind.REGEN: 0.30,
+	VoxelTypes.BrickKind.VAULT_GATE: 0.30,
+	VoxelTypes.BrickKind.INFUSER: 0.35,
+	VoxelTypes.BrickKind.PRISM: 0.35,
+	VoxelTypes.BrickKind.EXPLOSIVE: 0.55,
+	VoxelTypes.BrickKind.TURRET: 0.55,
+	VoxelTypes.BrickKind.MAGMA_SLAG: 0.55,
+	VoxelTypes.BrickKind.SHIELD_GEN: 0.55,
+	VoxelTypes.BrickKind.LOCK_NODE: 0.55,
+	VoxelTypes.BrickKind.CORE: 5.5,
 }
 
 # =============================================================================
@@ -205,24 +208,24 @@ const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 1.25
 # global Scrap multiplier, stage material tier, twin cannons & recycle speed).
 # Single source of truth shared by EconomyState, WorkerSim, UpgradePreview, and progression sim.
 const CREW_BASE_SPS: PackedFloat32Array = [
-	3.0,      # 0 ROOKIE_BATTER
-	8.8,      # 1 PITCHING_CANNON
-	8.2,      # 2 MAGNET_DRONE
-	7.5,      # 3 PRO_SLUGGER
-	7.5,      # 4 PYRO_PITCHER
-	20.0,     # 5 CRYO_GUNNER
-	60.0,     # 6 TESLA_COIL
-	220.0,    # 7 DEMO_SAPPER
-	850.0,    # 8 SPLIT_PROJECTOR
-	4500.0,   # 9 ORBITAL_BEAM
+	3.5,      # 0 ROOKIE_BATTER
+	10.2,     # 1 PITCHING_CANNON
+	6.0,      # 2 MAGNET_DRONE
+	3.0,      # 3 PRO_SLUGGER
+	2.4,      # 4 PYRO_PITCHER
+	5.5,      # 5 CRYO_GUNNER
+	16.0,     # 6 TESLA_COIL
+	55.0,     # 7 DEMO_SAPPER
+	220.0,    # 8 SPLIT_PROJECTOR
+	1100.0,   # 9 ORBITAL_BEAM
 ]
 
-const REACTION_SCRAP_MULT_BASE: float = 2.5
-const REACTION_SCRAP_MULT_PER_THERMAL_LV: float = 0.75
-const REACTION_SCRAP_MULT_PER_LAB_LV: float = 0.25
-const REACTION_SCRAP_MULT_PER_SURGE_LV: float = 0.50
+const REACTION_SCRAP_MULT_BASE: float = 0.80
+const REACTION_SCRAP_MULT_PER_THERMAL_LV: float = 0.35
+const REACTION_SCRAP_MULT_PER_LAB_LV: float = 0.12
+const REACTION_SCRAP_MULT_PER_SURGE_LV: float = 0.20
 
-const FRENZY_DEFAULT_DURATION_SEC: float = 30.0
+const FRENZY_DEFAULT_DURATION_SEC: float = 6.0
 const FRENZY_MIN_DURATION_SEC: float = 4.0
 const FRENZY_MAX_CONCURRENT: int = 4
 const FRENZY_DEMOLITION_SCRAP_MULT: float = 7.0

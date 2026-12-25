@@ -128,6 +128,7 @@ func _init() -> void:
 	_test_milestone21c_architecture_materials_phases_and_districts()
 	_test_milestone22_heart_and_soul_roster_newspaper_and_legendaries()
 	_test_milestone23a_manager_mode_controller()
+	_test_milestone23c_siege_lifespan_and_core_protection()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -1820,7 +1821,7 @@ func _test_high_impact_teardown_destruction_suite() -> void:
 		var broken: int = b_before - g.building_voxels_remaining
 		counts.append(broken)
 	_assert(
-		counts[0] >= 10
+		counts[0] >= 4
 		and counts[1] > counts[0]
 		and counts[2] > counts[1]
 		and counts[3] > counts[2]
@@ -1876,7 +1877,7 @@ func _test_high_impact_teardown_destruction_suite() -> void:
 	_assert(is_equal_approx(g_int.get_structural_integrity(), 1.0),
 		"Building-Only Integrity ignores terrain craters (remains %.3f)" % g_int.get_structural_integrity())
 	g_int.carve_crater(g_int.cell_to_world_center(wall_c), 5.0, 22.0, VoxelTypes.Element.NONE, 56)
-	_assert(g_int.get_structural_integrity() < 0.99,
+	_assert(g_int.get_structural_integrity() < 0.999,
 		"Building-Only Integrity drops cleanly on masonry damage (now %.3f)" % g_int.get_structural_integrity())
 
 	# 5. Column-removal tower collapse brings down entire upper tower section
@@ -5819,6 +5820,88 @@ func _test_milestone23a_manager_mode_controller() -> void:
 		and CurrencyLedgerScript.IDS.size() == 5,
 		"M23A ManagerModeController: serves=%d swings=%d voxels=%d minSpeed=%.2fx reset=%s currencies=%d"
 		% [int(snap.get("auto_serves", 0)), int(snap.get("auto_swings", 0)), sim_m.stage_voxels_destroyed, min_eff_scale, str(reset_ok), CurrencyLedgerScript.IDS.size()]
+	)
+
+
+# ==============================================================================
+# 26o. Milestone 23 — Release 23C: Siege Lifespan, Core Vaults & No 1.01s Core Pop
+# ==============================================================================
+func _test_milestone23c_siege_lifespan_and_core_protection() -> void:
+	print("--- Milestone 23C: Siege Lifespan, Core Vaults & Stage 0 10s Core Protection ---")
+	var curves_ok: bool = (
+		BalanceConfigScript.STAGE_HP_CURVE.size() >= 5
+		and BalanceConfigScript.STAGE_HP_CURVE[0] >= 4.5
+		and BalanceConfigScript.CORE_SIEGE_HP_CURVE.size() >= 5
+		and BalanceConfigScript.CORE_SIEGE_HP_CURVE[0] >= 18
+	)
+
+	var g_s0 := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(0, 0, 1, g_s0)
+	var struct_hp: int = 0
+	var min_core_hp: int = 999999
+	var max_glass_hp: int = 0
+	var core_cnt: int = 0
+	var glass_cnt: int = 0
+	for i: int in range(g_s0.materials.size()):
+		var mid: int = g_s0.materials[i]
+		if mid == 0 or (g_s0.flags[i] & VoxelGrid.FLAG_TERRAIN) != 0:
+			continue
+		var h: int = int(g_s0.hp[i])
+		struct_hp += h
+		if VoxelPalettes.get_kind(mid) == VoxelTypes.BrickKind.CORE:
+			core_cnt += 1
+			if h < min_core_hp:
+				min_core_hp = h
+		if mid == VoxelPalettes.MAT_GLASS:
+			glass_cnt += 1
+			if h > max_glass_hp:
+				max_glass_hp = h
+
+	# Live 120Hz Stage 0 Precision targeting for 10.0s: first break <= 4.0s, 0 cores popped through 10.0s
+	var sim_s0 := GameSim.new()
+	sim_s0.load_incremental_stage(0, 0, 1, false)
+	var tot_cores: int = sim_s0.grid.total_cores
+	var cores_w: Array[Vector3] = sim_s0.grid.get_core_world_positions()
+	var target_core: Vector3 = Vector3(0.0, 6.0, -10.0)
+	var best_z: float = -999.0
+	for cw: Vector3 in cores_w:
+		if cw.z > best_z:
+			best_z = cw.z
+			target_core = cw
+	var t_first_break: float = -1.0
+	var swing_cd: float = 0.0
+	for tick: int in range(1200):
+		var t_sec: float = float(tick) * DT
+		swing_cd = maxf(0.0, swing_cd - DT)
+		var p_pos: Vector3 = sim_s0.player.state.pos
+		var to_c: Vector3 = target_core - (p_pos + Vector3(0.0, 1.35, 0.0))
+		var yaw: float = atan2(-to_c.x, maxf(0.5, -to_c.z))
+		var pitch: float = clampf(atan2(to_c.y, maxf(0.5, Vector2(to_c.x, to_c.z).length())), -0.35, 0.45)
+		sim_s0.set_aim(yaw, pitch, target_core)
+		if sim_s0.phase == VoxelTypes.GamePhase.SERVE:
+			sim_s0.launch_serve()
+		elif sim_s0.phase == VoxelTypes.GamePhase.PLAYING:
+			var b0: VoxelTypes.BallState = sim_s0.ball
+			if b0 != null and b0.active and b0.vel.z > 0.5:
+				var dx: float = sim_s0.projected_intercept.x - p_pos.x
+				sim_s0.set_move_input(Vector2(clampf(dx * 2.0, -1.0, 1.0), 0.0))
+				if sim_s0.time_to_impact >= 0.0 and sim_s0.time_to_impact <= 0.10 and swing_cd <= 0.0:
+					sim_s0.trigger_swing()
+					swing_cd = 0.28
+			else:
+				sim_s0.set_move_input(Vector2.ZERO)
+		sim_s0.step(DT)
+		if t_first_break < 0.0 and sim_s0.stage_voxels_destroyed > 0:
+			t_first_break = t_sec
+	var cores_intact_10s: bool = (tot_cores > 0 and sim_s0.grid.remaining_cores == tot_cores)
+	_assert(
+		curves_ok
+		and struct_hp >= 100000 and core_cnt >= 6 and min_core_hp >= 18
+		and glass_cnt > 0 and max_glass_hp == 1
+		and t_first_break >= 0.0 and t_first_break <= 4.0
+		and cores_intact_10s,
+		"M23C Siege Lifespan & Core Vaults: structHP=%d coreHP=%d glassHP=%d tFirstBreak=%.2fs cores@10s=%d/%d"
+		% [struct_hp, min_core_hp, max_glass_hp, t_first_break, sim_s0.grid.remaining_cores, tot_cores]
 	)
 
 

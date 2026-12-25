@@ -61,11 +61,11 @@
 			"name": "Scrap Magnet Drone",
 			"desc": "Vacuums elemental orbs & harvests bonus rubble Scrap every second.",
 			"currency": "scrap",
-			"base_cost": 55000.0,
-			"growth": 1.72,
+			"base_cost": 85000.0,
+			"growth": 1.78,
 			"max_level": 0,
 			"unit_id": 2,
-			"unlock_scrap": 10000.0,
+			"unlock_scrap": 15000.0,
 			"icon": "crew_drone",
 			"icon_tag": "DRN",
 			"accent": [
@@ -75,7 +75,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 55000.0
+				"scrap": 85000.0
 			}
 		},
 		{
@@ -84,11 +84,11 @@
 			"name": "Pro Slugger",
 			"desc": "Elite batter aiming Sweet-Spot crits directly at fortress Cores.",
 			"currency": "scrap",
-			"base_cost": 280000.0,
-			"growth": 1.78,
+			"base_cost": 1650000.0,
+			"growth": 1.9,
 			"max_level": 0,
 			"unit_id": 3,
-			"unlock_scrap": 45000.0,
+			"unlock_scrap": 260000.0,
 			"icon": "crew_pro",
 			"icon_tag": "PRO",
 			"accent": [
@@ -98,7 +98,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 280000.0
+				"scrap": 1650000.0
 			}
 		},
 		{
@@ -107,11 +107,11 @@
 			"name": "Pyro Pitcher",
 			"desc": "Coats outbound balls in Fire & lobs incendiary mortar shots.",
 			"currency": "scrap",
-			"base_cost": 6500000.0,
-			"growth": 1.75,
+			"base_cost": 14000000.0,
+			"growth": 1.8,
 			"max_level": 0,
 			"unit_id": 4,
-			"unlock_scrap": 1000000.0,
+			"unlock_scrap": 2200000.0,
 			"icon": "crew_pyro",
 			"icon_tag": "FIR",
 			"accent": [
@@ -121,7 +121,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 6500000.0
+				"scrap": 14000000.0
 			}
 		},
 		{
@@ -130,11 +130,11 @@
 			"name": "Cryo Gunner",
 			"desc": "Freezes Turrets solid & infuses Frost Cryo-Brake into rallies.",
 			"currency": "scrap",
-			"base_cost": 38000000.0,
-			"growth": 1.75,
+			"base_cost": 75000000.0,
+			"growth": 1.8,
 			"max_level": 0,
 			"unit_id": 5,
-			"unlock_scrap": 6000000.0,
+			"unlock_scrap": 12000000.0,
 			"icon": "crew_cryo",
 			"icon_tag": "ICE",
 			"accent": [
@@ -144,7 +144,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 38000000.0
+				"scrap": 75000000.0
 			}
 		},
 		{
@@ -246,7 +246,7 @@
 			"desc": "Adds +1 simultaneous ball in the arena (up to 50-ball storms!).",
 			"currency": "scrap",
 			"base_cost": 2400.0,
-			"growth": 6.5,
+			"growth": 9.5,
 			"max_level": 49,
 			"unit_id": -1,
 			"unlock_scrap": 0.0,
@@ -269,7 +269,7 @@
 			"desc": "+30% impact damage for all balls & crew pitches per rank.",
 			"currency": "scrap",
 			"base_cost": 960.0,
-			"growth": 2.9,
+			"growth": 3.25,
 			"max_level": 0,
 			"unit_id": -1,
 			"unlock_scrap": 0.0,
@@ -292,7 +292,7 @@
 			"desc": "+40% Player Swing & Hold-to-Charge Cataclysm blast power.",
 			"currency": "scrap",
 			"base_cost": 2600.0,
-			"growth": 3.8,
+			"growth": 4.4,
 			"max_level": 0,
 			"unit_id": -1,
 			"unlock_scrap": 0.0,
@@ -315,7 +315,7 @@
 			"desc": "Cuts ball recycle delay (1.5s down to 0.15s) for nonstop rallies.",
 			"currency": "scrap",
 			"base_cost": 11000.0,
-			"growth": 5.5,
+			"growth": 6.2,
 			"max_level": 10,
 			"unit_id": -1,
 			"unlock_scrap": 0.0,
@@ -337,8 +337,8 @@
 			"name": "Salvage Refinery",
 			"desc": "+18% Voxel Scrap yield from every brick, crater, and collapse (25 ranks).",
 			"currency": "scrap",
-			"base_cost": 45000.0,
-			"growth": 15.0,
+			"base_cost": 280000.0,
+			"growth": 32.0,
 			"max_level": 25,
 			"unit_id": -1,
 			"unlock_scrap": 0.0,
@@ -351,7 +351,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 45000.0
+				"scrap": 280000.0
 			}
 		},
 		{
@@ -361,7 +361,7 @@
 			"desc": "+12% blast crater radius on explosive, Meteor & Cataclysm hits.",
 			"currency": "scrap",
 			"base_cost": 28000.0,
-			"growth": 6.0,
+			"growth": 10.5,
 			"max_level": 12,
 			"unit_id": -1,
 			"unlock_scrap": 2000.0,
@@ -383,8 +383,8 @@
 			"name": "Captain's Hype Horn",
 			"desc": "Player Sweet-Spots supercharge Crew speed & Scrap (+25%/rank).",
 			"currency": "scrap",
-			"base_cost": 55000.0,
-			"growth": 7.5,
+			"base_cost": 42000.0,
+			"growth": 14.0,
 			"max_level": 10,
 			"unit_id": -1,
 			"unlock_scrap": 5000.0,
@@ -397,7 +397,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 55000.0
+				"scrap": 42000.0
 			}
 		},
 		{
@@ -406,11 +406,11 @@
 			"name": "Echo Clone Projector",
 			"desc": "Deploy a short-lived Echo Clone [Q/F/LB] to return distant balls (1->3 clones, 4.5s->9.0s).",
 			"currency": "scrap",
-			"base_cost": 65000.0,
-			"growth": 7.5,
+			"base_cost": 95000.0,
+			"growth": 14.0,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 8000.0,
+			"unlock_scrap": 12000.0,
 			"icon": "echo_clone",
 			"icon_tag": "ECH",
 			"accent": [
@@ -420,7 +420,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 65000.0
+				"scrap": 95000.0
 			}
 		},
 		{
@@ -430,11 +430,11 @@
 			"name": "Battery Drills",
 			"desc": "Pitching Cannons gain +35% output (+8% per Rookie Batter) & faster fire cadence.",
 			"currency": "scrap",
-			"base_cost": 950000.0,
-			"growth": 7.5,
+			"base_cost": 3400000.0,
+			"growth": 10.5,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 180000.0,
+			"unlock_scrap": 550000.0,
 			"icon": "upg_synergy",
 			"icon_tag": "SYN",
 			"accent": [
@@ -444,7 +444,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 950000.0
+				"scrap": 3400000.0
 			}
 		},
 		{
@@ -454,11 +454,11 @@
 			"name": "Golden Radar",
 			"desc": "Golden Voxel Pinatas spawn faster & Frenzy lasts +20% longer.",
 			"currency": "scrap",
-			"base_cost": 2500000.0,
-			"growth": 7.0,
+			"base_cost": 14000000.0,
+			"growth": 8.5,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 400000.0,
+			"unlock_scrap": 2000000.0,
 			"icon": "golden_pinata",
 			"icon_tag": "GLD",
 			"accent": [
@@ -468,7 +468,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 2500000.0
+				"scrap": 14000000.0
 			}
 		},
 		{
@@ -478,11 +478,11 @@
 			"name": "Avalanche Dividend",
 			"desc": "Structural collapses pay +125% extra Scrap per rank & shave Orbital CD.",
 			"currency": "scrap",
-			"base_cost": 9500000.0,
-			"growth": 9.0,
+			"base_cost": 45000000.0,
+			"growth": 10.0,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 1800000.0,
+			"unlock_scrap": 7000000.0,
 			"icon": "upg_crater",
 			"icon_tag": "AVL",
 			"accent": [
@@ -492,7 +492,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 9500000.0
+				"scrap": 45000000.0
 			}
 		},
 		{
@@ -502,11 +502,11 @@
 			"name": "Slugger Captaincy",
 			"desc": "Player Charge Swings inherit +15% of total Crew DPS per rank!",
 			"currency": "scrap",
-			"base_cost": 2500000.0,
-			"growth": 5.5,
+			"base_cost": 4800000.0,
+			"growth": 6.5,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 450000.0,
+			"unlock_scrap": 800000.0,
 			"icon": "bat",
 			"icon_tag": "CPT",
 			"accent": [
@@ -516,7 +516,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 2500000.0
+				"scrap": 4800000.0
 			}
 		},
 		{
@@ -526,11 +526,11 @@
 			"name": "Thermal Forge",
 			"desc": "Elemental Reactions pay +50% Scrap & boost Pyro/Cryo output.",
 			"currency": "scrap",
-			"base_cost": 4200000.0,
-			"growth": 4.0,
+			"base_cost": 9000000.0,
+			"growth": 5.0,
 			"max_level": 5,
 			"unit_id": -1,
-			"unlock_scrap": 700000.0,
+			"unlock_scrap": 1400000.0,
 			"icon": "ball_fire",
 			"icon_tag": "THM",
 			"accent": [
@@ -540,7 +540,7 @@
 				1.0
 			],
 			"costs": {
-				"scrap": 4200000.0
+				"scrap": 9000000.0
 			}
 		},
 		{
@@ -639,11 +639,11 @@
 			"name": "Alchemical Resonance",
 			"desc": "+50% Elemental Essence & Reaction Scrap yield per rank.",
 			"currency": "essence",
-			"base_cost": 160.0,
+			"base_cost": 320.0,
 			"costs": {
-				"essence": 160.0
+				"essence": 320.0
 			},
-			"growth": 1.9,
+			"growth": 2.4,
 			"max_level": 8,
 			"unit_id": -1,
 			"req_currency": "essence",

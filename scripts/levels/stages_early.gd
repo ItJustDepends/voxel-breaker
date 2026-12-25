@@ -88,10 +88,15 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_infuser(grid, 49, 4, 54, P.MAT_INFUSER_FROST)
 	_Kit.place_prism(grid, 31, 4, 30)
 
-	# 6 Weak-Point Cores distributed into 3 progressive demolition zones (M16 Pacing):
-	# Zone 1 (Front Approach, 2 Cores) — fast initial satisfaction on viaduct breach
-	_Kit.place_core_cluster(grid, 16, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Z1 Left Arch Pier
-	_Kit.place_core_cluster(grid, 45, 12, 41, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Z1 Right Arch Pier
+	# 6 Weak-Point Cores distributed into 3 progressive demolition zones (M16/23C Siege Pacing):
+	# Zone 1 (Front Approach, 2 Cores, z>=36) — grounded reinforced outer-buttress vaults flush with
+	# the front curtain wall (z=34..46) with 8-voxel reinforced masonry bulkhead so Core #1 survives >10s!
+	grid.fill_box(5, 4, 34, 11, 10, 46, P.MAT_REINFORCED)
+	grid.fill_box(52, 4, 34, 58, 10, 46, P.MAT_REINFORCED)
+	_Kit.fill_noisy_box(grid, 5, 4, 46, 11, 10, 46, P.MAT_STONE_MASONRY, P.MAT_BRICK_RED, 30, seed_val + 61)
+	_Kit.fill_noisy_box(grid, 52, 4, 46, 58, 10, 46, P.MAT_STONE_MASONRY, P.MAT_BRICK_RED, 30, seed_val + 62)
+	_Kit.place_core_cluster(grid, 7, 6, 36, P.MAT_CORE_CYAN, P.MAT_REINFORCED, false)         # Z1 Left Buttress Vault
+	_Kit.place_core_cluster(grid, 55, 6, 36, P.MAT_CORE_CYAN, P.MAT_REINFORCED, false)        # Z1 Right Buttress Vault
 	# Zone 2 (Mid-Compound, 2 Cores) — grounded reinforced vaults surviving early roof collapse
 	grid.fill_box(14, 4, 20, 17, 5, 23, P.MAT_REINFORCED)
 	grid.fill_box(42, 4, 21, 45, 5, 24, P.MAT_REINFORCED)
@@ -104,10 +109,10 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 	_Kit.place_core_cluster(grid, 35, 9, 10, P.MAT_CORE_MAGENTA, P.MAT_REINFORCED, true)      # Z3 Citadel East
 
 	# M15 Load-Bearing Viaduct Piers & Sawmill Corner Columns (barrel blasts trigger cascades!)
-	grid.mark_load_bearing_box(9, 4, 38, 12, 12, 46)
+	grid.mark_load_bearing_box(12, 4, 40, 13, 12, 46)
 	grid.mark_load_bearing_box(22, 4, 38, 25, 12, 46)
 	grid.mark_load_bearing_box(38, 4, 38, 41, 12, 46)
-	grid.mark_load_bearing_box(51, 4, 38, 54, 12, 46)
+	grid.mark_load_bearing_box(50, 4, 40, 51, 12, 46)
 	grid.mark_load_bearing_box(7, 4, 29, 11, 10, 31)
 	grid.mark_load_bearing_box(21, 4, 29, 25, 10, 31)
 
