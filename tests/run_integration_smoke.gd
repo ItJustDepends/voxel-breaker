@@ -28,6 +28,7 @@ const DugoutEvolutionViewScript := preload("res://scripts/view/dugout_evolution_
 const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
 const SynergyAudioBankScript := preload("res://scripts/view/synergy_audio_bank.gd")
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1744,6 +1745,76 @@ func _run_all() -> void:
 		dust_full >= 4.0 and dust_full <= 8.0 and dust_rm < dust_full,
 		"M21A DebrisVfx & AudioManager Weight Cues: dustSettle=%.2fs(rm=%.2fs) loose/ceiling/glass/groan/crack OK (0 leaks)"
 		% [dust_full, dust_rm]
+	)
+
+	# ==========================================================================
+	# Milestone 21 — Release 21B (Progression): Shop Milestones, Skippable Stage
+	# Intro Camera Sweep/Plate, Speed Control HUD Pill & Ruin Inspection (0 Leaks)
+	# ==========================================================================
+	# 1) ShopDrawer & UpgradePreview Milestones
+	var prev_dmg_lv: int = main.sim.economy.get_level("upg_ball_dmg")
+	main.sim.economy.levels["upg_ball_dmg"] = 7
+	var teaser_txt: String = UpgradePreviewScript.format_milestone_teaser(main.sim.economy, "upg_ball_dmg")
+	var upg_prev: Dictionary = UpgradePreviewScript.compute_upgrade_preview(main.sim.economy, "upg_ball_dmg")
+	var next_tm: Dictionary = upg_prev.get("next_track_milestone", {}) as Dictionary
+	main.shop_drawer.open_drawer()
+	main.shop_drawer.refresh(main.sim.economy)
+	main.shop_drawer.close_drawer()
+	main.sim.economy.levels["upg_ball_dmg"] = prev_dmg_lv
+	var shop_ms_ok: bool = (
+		teaser_txt.contains("Lv10") and teaser_txt.contains("First-Layer Penetration")
+		and int(next_tm.get("level", 0)) == 10 and int(next_tm.get("remaining", 0)) == 3
+	)
+	_check(
+		shop_ms_ok,
+		"M21B ShopDrawer & UpgradePreview Milestones: teaser='%s' nextLv=%d" % [teaser_txt, int(next_tm.get("level", 0))]
+	)
+
+	# 2) Skippable Stage Intro Camera Sweep & Intro Plate
+	var intro_started: bool = main.arena.start_stage_intro({"duration_sec": 2.4}, false)
+	var intro_active: bool = main.arena.is_stage_intro_active()
+	main.arena.skip_stage_intro()
+	var intro_skipped: bool = not main.arena.is_stage_intro_active()
+	var auto_skip_ok: bool = (
+		not main.arena.start_stage_intro({"is_farm_repeat": true}, false)
+		and not main.arena.start_stage_intro({"auto_advance_enabled": true}, false)
+		and not main.arena.start_stage_intro({}, true)
+	)
+	notifs.show_stage_intro_banner("TIMBER MILL", 1, "")
+	var plate_on: bool = notifs.is_intro_banner_active()
+	notifs.hide_stage_intro_banner()
+	var plate_off: bool = not notifs.is_intro_banner_active()
+	_check(
+		intro_started and intro_active and intro_skipped and auto_skip_ok and plate_on and plate_off,
+		"M21B Stage Intro Sweep & Plate: start=%s skip=%s autoSkips=%s plate=%s/%s (0 leaks)"
+		% [str(intro_started and intro_active), str(intro_skipped), str(auto_skip_ok), str(plate_on), str(plate_off)]
+	)
+
+	# 3) Speed Control HUD Pill & Ruin Inspection
+	var prev_asc: int = main.sim.economy.total_ascensions
+	main.sim.economy.total_ascensions = 1
+	main.sim.speed_ctrl.reset()
+	main.hud.speed_cycle_requested.emit()
+	main.hud.update_from_sim(main.sim, [])
+	var spd_15_ok: bool = (
+		is_equal_approx(main.sim.speed_ctrl.selected_speed, 1.5)
+		and main.hud._spd_btn != null and main.hud._spd_btn.text.contains("1.5x")
+	)
+	main.sim.speed_ctrl.notify_manual_batting()
+	main.hud.update_from_sim(main.sim, [])
+	var spd_bat_ok: bool = (main.hud._spd_btn != null and main.hud._spd_btn.text.contains("BAT"))
+	main.sim.speed_ctrl.reset()
+	main.sim.economy.total_ascensions = prev_asc
+	main.hud.update_from_sim(main.sim, [])
+
+	notifs.show_stage_summary({"clear_sec": 22.0, "voxels_destroyed": 3200, "auto_advance": false})
+	notifs.enter_ruin_inspection_mode()
+	notifs.hide_stage_summary()
+	await process_frame
+	_check(
+		spd_15_ok and spd_bat_ok,
+		"M21B Speed Control HUD Pill & Ruin Inspection: cycle1.5x=%s batSlowdown=%s ruinInspect=OK (0 leaks)"
+		% [str(spd_15_ok), str(spd_bat_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

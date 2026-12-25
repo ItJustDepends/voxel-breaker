@@ -12,6 +12,7 @@ const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const MetaProgressionStateScript := preload("res://scripts/incremental/meta_progression_state.gd")
+const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
@@ -159,6 +160,7 @@ var cached_ball_dmg: float = 1.0
 var cached_player_swing_mult: float = 1.0
 var cached_crater_mult: float = 1.0
 var cached_scrap_mult: float = 1.0
+var cached_salvage_mult: float = 1.0
 var cached_recycle_cd: float = 1.5
 var cached_worker_speed_mult: float = 1.0
 var cached_offline_hours: float = 4.0
@@ -375,7 +377,8 @@ func add_scrap(base_amount: float, source_mult: float = 1.0, source_tag: String 
 	var hype_scrap: float = 1.0 + (0.20 * float(team_hype_tier) * (1.0 + 0.25 * float(get_level("upg_hype_buff")))) if team_hype_timer > 0.0 else 1.0
 	var active_bonus: float = 1.0 + (cached_frenzy_scrap_mult - 1.0) + (rally_fever - 1.0) + (hype_scrap - 1.0)
 	var sweet_mult: float = cached_trial_sweet_spot_scrap_mult if source_tag == "sweet_spot" else 1.0
-	var extra: float = source_mult * active_bonus * sweet_mult
+	var salv_mult: float = cached_salvage_mult if source_tag != "crew" else 1.0
+	var extra: float = source_mult * active_bonus * sweet_mult * salv_mult
 	return ledger.earn("scrap", base_amount, source_tag, extra)
 
 
@@ -978,6 +981,9 @@ func recompute_stats() -> void:
 	var tier_mult: float = get_plot_tier_scrap_mult(plot_tier_unlocked)
 	var boss_scrap_mult: float = float(boss_bonuses["all_scrap_mult"])
 	var syn_scrap_mult: float = collection.get_synergy_scrap_mult() if collection != null else 1.0
+	var drone_salv_mult: float = 1.0 + minf(0.48, 0.06 * float(unit_counts[VoxelTypes.CrewUnitId.MAGNET_DRONE]))
+	var ms_salv_mult: float = float(UpgradeMilestonesScript.compute_combat_bonuses(self)["salvage_mult"])
+	cached_salvage_mult = drone_salv_mult * ms_salv_mult
 	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult * boss_scrap_mult * syn_scrap_mult
 
 	ledger.set_multiplier_breakdown("scrap", {

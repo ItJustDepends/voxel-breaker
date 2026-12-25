@@ -46,6 +46,13 @@ var _photo_min: Vector3 = Vector3(-28.0, 0.8, -68.0)
 var _photo_max: Vector3 = Vector3(28.0, 34.0, 22.0)
 var _trailer_mode: bool = false
 var _trailer_time: float = 0.0
+var _intro_active: bool = false
+var _intro_elapsed: float = 0.0
+var _intro_dur: float = 2.4
+var _intro_p0: Vector3 = Vector3(-11.0, 11.0, 2.0)
+var _intro_p1: Vector3 = Vector3(0.0, 12.6, -1.0)
+var _intro_p2: Vector3 = Vector3(9.0, 9.2, 1.0)
+var _intro_look: Vector3 = Vector3(0.0, 6.0, -16.0)
 var _rng := RandomNumberGenerator.new()
 
 
@@ -70,6 +77,8 @@ func reset_for_sim(sim: GameSim) -> void:
 	_impact_resp_strength = 0.0
 	_impact_resp_elapsed = 0.0
 	_impact_resp_dur = 0.0
+	_intro_active = false
+	_intro_elapsed = 0.0
 	if sim == null or sim.phase == VoxelTypes.GamePhase.TITLE or not _cam_initialized:
 		_cam_smooth_dist = CAM_DIST_NORMAL
 		_cam_spring_dist = CAM_DIST_NORMAL
@@ -90,6 +99,7 @@ func set_photo_mode(enabled: bool, grid: VoxelGrid = null) -> void:
 	if enabled == _photo_mode:
 		return
 	if enabled:
+		_intro_active = false
 		if _trailer_mode:
 			_trailer_mode = false
 		else:
@@ -120,6 +130,7 @@ func set_trailer_mode(enabled: bool) -> void:
 	if enabled == _trailer_mode:
 		return
 	if enabled:
+		_intro_active = false
 		if _photo_mode:
 			_photo_mode = false
 		else:
@@ -135,6 +146,46 @@ func set_trailer_mode(enabled: bool) -> void:
 
 func is_trailer_mode() -> bool:
 	return _trailer_mode
+
+
+func start_stage_intro_sweep(grid: VoxelGrid, duration_sec: float = 2.4, reduced_motion: bool = false) -> bool:
+	if _camera == null or reduced_motion or _photo_mode or _trailer_mode or duration_sec <= 0.05:
+		_intro_active = false
+		return false
+	var cx: float = 0.0
+	var cy: float = 6.2
+	var cz: float = -16.0
+	var span_x: float = 10.5
+	if grid != null:
+		var cmin: Vector3 = grid.court_min
+		var cmax: Vector3 = grid.court_max
+		cx = (cmin.x + cmax.x) * 0.5
+		cz = lerpf(cmin.z, cmax.z, 0.34)
+		cy = clampf(cmax.y * 0.42, 4.2, 11.0)
+		span_x = clampf((cmax.x - cmin.x) * 0.46, 7.5, 16.5)
+	_intro_look = Vector3(cx, cy, cz)
+	_intro_p0 = Vector3(cx - span_x, cy + 4.8, cz + 17.5)
+	_intro_p1 = Vector3(cx, cy + 6.4, cz + 14.5)
+	_intro_p2 = Vector3(cx + span_x * 0.78, cy + 3.2, cz + 16.0)
+	_intro_dur = clampf(duration_sec, 0.4, 5.0)
+	_intro_elapsed = 0.0
+	_intro_active = true
+	return true
+
+
+func cancel_stage_intro_sweep() -> void:
+	_intro_active = false
+	_intro_elapsed = 0.0
+
+
+func is_intro_sweep_active() -> bool:
+	return _intro_active
+
+
+func get_intro_sweep_progress() -> float:
+	if not _intro_active or _intro_dur <= 0.0:
+		return 1.0
+	return clampf(_intro_elapsed / _intro_dur, 0.0, 1.0)
 
 
 func step_trailer_camera(dt: float, sim: GameSim = null) -> void:
@@ -318,6 +369,9 @@ func update(
 	)
 
 	var safe_cam: Vector3 = _sweep_spring_arm_smooth(sim.grid, shoulder_pivot, ideal_offset, dt)
+	if _intro_active:
+		_apply_intro_sweep_frame(safe_cam, cam_basis, player_rig, dt)
+		return
 
 	# Harmonic lateral/rotational micro-trauma only (scaled by camera_shake_scale).
 	var shake: float = _trauma * _trauma * _shake_scale
@@ -443,3 +497,27 @@ static func _sample_ground_y_safe(grid: VoxelGrid, wx: float, wz: float, max_y: 
 	if grid != null:
 		return grid.sample_ground_y(wx, wz, max_y)
 	return VoxelTypes.APRON_GROUND_Y if wz >= VoxelTypes.FORECOURT_Z else 0.0
+
+
+func _apply_intro_sweep_frame(safe_cam: Vector3, cam_basis: Basis, player_rig: PlayerRig, dt: float) -> void:
+	_intro_elapsed += clampf(dt, 0.0, 0.1)
+	var u: float = clampf(_intro_elapsed / maxf(0.1, _intro_dur), 0.0, 1.0)
+	if u < 0.68:
+		var t: float = u / 0.68
+		var s: float = t * t * (3.0 - 2.0 * t)
+		var omt: float = 1.0 - s
+		var pos: Vector3 = omt * omt * _intro_p0 + 2.0 * omt * s * _intro_p1 + s * s * _intro_p2
+		_camera.look_at_from_position(pos, _intro_look, Vector3.UP)
+		_camera.fov = lerpf(60.0, 63.0, s)
+	else:
+		var t: float = clampf((u - 0.68) / 0.32, 0.0, 1.0)
+		var s: float = t * t * (3.0 - 2.0 * t)
+		_camera.global_position = _intro_p2.lerp(safe_cam, s)
+		var look_dir: Vector3 = (_intro_look - _intro_p2).normalized()
+		var start_basis: Basis = Basis.looking_at(look_dir, Vector3.UP)
+		_camera.global_basis = start_basis.slerp(cam_basis, s)
+		_camera.fov = lerpf(63.0, CAM_BASE_FOV, s)
+	if player_rig != null:
+		player_rig.set_camera_distance_fade(1.0)
+	if u >= 1.0:
+		_intro_active = false

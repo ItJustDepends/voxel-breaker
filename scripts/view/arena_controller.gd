@@ -267,12 +267,11 @@ func screen_to_strike_plane(screen_pos: Vector2) -> Vector2: _ensure_built(); re
 func warm_up_shaders() -> void: _ensure_built(); _chunk_view.warm_up(); _player_rig.warm_up(); _debris_vfx.warm_up()
 
 
-func set_background_throttled(throttled: bool) -> void:
-	_ensure_built(); _biome_atmo.set_background_paused(throttled)
-
-
-func apply_settings(cfg: Dictionary) -> void:
-	apply_graphics_settings(cfg)
+func set_background_throttled(throttled: bool) -> void: _ensure_built(); _biome_atmo.set_background_paused(throttled)
+func start_stage_intro(meta: Dictionary = {}, skip_auto: bool = false) -> bool: _ensure_built(); return _cam_ctrl.start_stage_intro_sweep(_last_grid, float(meta.get("duration_sec", 2.4)), _reduced_motion) if DugoutHQ.should_play_stage_intro(meta, skip_auto, _reduced_motion) else false
+func skip_stage_intro() -> void: _ensure_built(); _cam_ctrl.cancel_stage_intro_sweep()
+func is_stage_intro_active() -> bool: _ensure_built(); return _cam_ctrl.is_intro_sweep_active()
+func apply_settings(cfg: Dictionary) -> void: apply_graphics_settings(cfg)
 
 
 func apply_graphics_settings(cfg: Dictionary) -> void:
@@ -436,7 +435,7 @@ func _handle_stage_event(ev: Dictionary, ev_type: String, is_farm: bool) -> void
 		"vault_unlock": vfx.spawn_collapse_dust(pos, 24, 3.5); aud.play_vault_unlock(pos); cam.add_trauma(0.26)
 		"ball_missed":
 			if int(ev.get("remaining_balls", 0)) <= 0: aud.play_ball_missed(); cam.add_trauma(0.32)
-		"stage_clear": _finisher_armed = false; aud.play_stage_clear(); cam.add_trauma(0.30); cam.add_fov_punch(1.35); _spawn_stage_clear_crumble(ev.get("crumbled", []))
+		"stage_clear": _finisher_armed = false; aud.play_stage_clear(); cam.add_trauma(0.30); cam.add_fov_punch(1.35); DugoutHQ.spawn_stage_clear_crumble(ev.get("crumbled", []), vfx)
 		"tti_cue": aud.play_tti_cue()
 		"golden_pinata_spawn": aud.play_golden_spawn()
 		"golden_pinata_smashed": vfx.spawn_golden_burst(pos); aud.play_golden_smash(); cam.add_trauma(0.36); cam.add_fov_punch(1.65)
@@ -483,13 +482,6 @@ func _forward_rubble_list(ev: Dictionary, origin: Vector3, power: float) -> void
 	if not ev.has("rubble_positions"): return
 	var rp: Variant = ev.get("rubble_positions")
 	if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(rp as PackedVector3Array, ev.get("rubble_colors", PackedColorArray()), origin, power)
-
-func _spawn_stage_clear_crumble(cv: Variant) -> void:
-	if not (cv is Array): return
-	var cr: Array = cv; var mx: int = mini(cr.size(), 32); var st: int = maxi(1, cr.size() / maxi(1, mx)); var idx := 0; var sp := 0
-	while idx < cr.size() and sp < mx:
-		if cr[idx] is Dictionary: var d: Dictionary = cr[idx]; _debris_vfx.spawn_brick_break(d.get("pos", Vector3.ZERO), d.get("color", Color(0.65, 0.62, 0.56)), VoxelTypes.BrickKind.STANDARD)
-		idx += st; sp += 1
 
 func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 	for d: Dictionary in fall_evs:

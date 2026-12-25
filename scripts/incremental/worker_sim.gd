@@ -478,12 +478,27 @@ func _step_loaner_automation(
 		})
 
 
+static func get_retrieval_speed_mult(econ: Variant) -> float:
+	if econ == null:
+		return 1.0
+	var n_rookie: int = maxi(econ.unit_counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER], econ.get_level("crew_rookie_batter"))
+	return maxf(0.60, 1.0 - 0.08 * float(maxi(0, n_rookie)))
+
+
+static func get_drone_salvage_mult(econ: Variant) -> float:
+	if econ == null:
+		return 1.0
+	var n_drone: int = maxi(econ.unit_counts[VoxelTypes.CrewUnitId.MAGNET_DRONE], econ.get_level("crew_magnet_drone"))
+	return 1.0 + minf(0.48, 0.06 * float(maxi(0, n_drone)))
+
+
 func get_cannon_cadence(econ: EconomyStateScript, hype_mult: float = 1.0) -> float:
 	if econ == null:
 		return 1.15
 	var n_cannon: int = maxi(1, econ.unit_counts[VoxelTypes.CrewUnitId.PITCHING_CANNON])
 	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
-	return maxf(0.08, 1.15 / ((1.0 + 0.30 * float(n_cannon - 1)) * clampf(hype_mult, 1.0, 2.5) * twin_mult))
+	var early_pace: float = lerpf(1.20, 1.0, clampf(float(n_cannon - 1) / 7.0, 0.0, 1.0))
+	return maxf(0.08, (1.15 * early_pace) / ((1.0 + 0.30 * float(n_cannon - 1)) * clampf(hype_mult, 1.0, 2.5) * twin_mult))
 
 
 func _tag_player_reserved_balls(

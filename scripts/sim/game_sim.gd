@@ -31,6 +31,8 @@ const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_sys
 const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 const BattingCageStateScript := preload("res://scripts/sim/batting_cage_state.gd")
+const SpeedControlSystemScript := preload("res://scripts/sim/speed_control_system.gd")
+const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -71,6 +73,7 @@ var synergies: ProjectileSynergySystemScript
 var trials: MasteryTrialStateScript
 var dps_dummy: DpsDummySimScript
 var batting_cage: BattingCageStateScript
+var speed_ctrl: SpeedControlSystemScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -206,7 +209,7 @@ func _init() -> void:
 	synergies = ProjectileSynergySystemScript.new()
 	trials = MasteryTrialStateScript.new()
 	dps_dummy = DpsDummySimScript.new()
-	batting_cage = BattingCageStateScript.new()
+	batting_cage = BattingCageStateScript.new(); speed_ctrl = SpeedControlSystemScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -484,13 +487,10 @@ func next_stage() -> void:
 
 
 func set_move_input(move_2d: Vector2) -> void:
-	player.set_move_input(move_2d)
-	replay.note_move(move_2d)
-
+	player.set_move_input(move_2d); replay.note_move(move_2d)
 
 func set_aim(yaw: float, pitch: float, world_point: Vector3) -> void:
-	player.set_aim(yaw, pitch, world_point)
-	replay.note_aim(yaw, pitch, world_point)
+	player.set_aim(yaw, pitch, world_point); replay.note_aim(yaw, pitch, world_point)
 
 
 func request_jump() -> void:
@@ -527,6 +527,7 @@ func set_charge_held(held: bool) -> void:
 			weapon_solver.charge_time = 0.0
 		return
 	if phase == VoxelTypes.GamePhase.PLAYING:
+		speed_ctrl.notify_manual_batting()
 		var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER)
 		var ev: Dictionary = weapon_solver.set_charge_held(held, player, balls, hazards, meteor_active, slugger_f)
 		if not ev.is_empty():
@@ -540,6 +541,7 @@ func trigger_swing() -> void:
 		launch_serve()
 		return
 	if phase == VoxelTypes.GamePhase.PLAYING:
+		speed_ctrl.notify_manual_batting()
 		var ev: Dictionary = weapon_solver.trigger_swing_3d(player, balls, hazards, meteor_active)
 		if not ev.is_empty():
 			workers.record_player_swing()
@@ -548,6 +550,7 @@ func trigger_swing() -> void:
 
 func set_bunt(active: bool) -> void:
 	bunt_held = active
+	if active: speed_ctrl.notify_manual_batting()
 	player.set_bunt(active)
 	weapon_solver.set_bunt(active)
 	replay.note_bunt(active)
@@ -607,6 +610,8 @@ func step(dt: float) -> Array[Dictionary]:
 	if dt <= 0.0:
 		return events
 	if batting_cage != null and batting_cage.active: dt *= batting_cage.slow_mo_scale
+	elif speed_ctrl != null: dt *= speed_ctrl.get_effective_scale(self, dt)
+	weapon_solver.set_milestone_bonuses(UpgradeMilestonesScript.compute_combat_bonuses(economy))
 	if not _pending_events.is_empty():
 		events.append_array(_pending_events)
 		_pending_events.clear()
@@ -808,7 +813,7 @@ func get_active_modifier_turret_rate_mult() -> float: return 1.0 if active_modif
 func get_active_modifier_bonus_balls() -> int: return 0 if active_modifier_id.is_empty() else maxi(0, int(StageModifiersScript.get_modifier(active_modifier_id).get("bonus_balls", 0)))
 func get_ball_recycle_delay() -> float:
 	if economy == null: return BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC
-	return clampf(BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC / maxf(1.0, economy.get_recycle_speed_mult()), BalanceConfigScript.RECYCLE_COOLDOWN_MIN_SEC, BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC)
+	return clampf((BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC / maxf(1.0, economy.get_recycle_speed_mult())) * WorkerSimScript.get_retrieval_speed_mult(economy), BalanceConfigScript.RECYCLE_COOLDOWN_MIN_SEC, BalanceConfigScript.RECYCLE_COOLDOWN_BASE_SEC)
 func get_collapse_scrap_mult() -> float: return BalanceConfigScript.COLLAPSE_SCRAP_MULT_BASE if economy == null else economy.get_avalanche_bonus_mult()
 func get_structural_integrity() -> float: return grid.get_structural_integrity() if grid != null else 0.0
 func get_remaining_building_voxels() -> int:

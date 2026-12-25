@@ -209,6 +209,7 @@ func _handle_clubhouse_3d_input(event: InputEvent) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _paused or sim == null: return
+	if panel_deck.try_skip_intro_input(event, arena, hud): get_viewport().set_input_as_handled(); return
 	if _is_action_just_pressed_event(event, "restart") and sim.phase != VoxelTypes.GamePhase.TITLE and not panel_deck.is_any_panel_open():
 		_on_restart_requested(); get_viewport().set_input_as_handled(); return
 	if event is InputEventKey and _handle_hotkeys(event as InputEventKey):
@@ -397,6 +398,7 @@ func _reset_view_from_sim(lock_input: bool) -> void:
 	_update_mouse_capture()
 	if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	if hud != null: hud.set_temporary_mode(not mode_ctrl.is_career_mode()); hud.update_from_sim(sim, [])
+	panel_deck.on_stage_loaded_intro(sim, arena, hud, mode_ctrl.is_career_mode())
 	PanelDeckCoordinatorScript.check_demo_cap_banner(sim, hud)
 	panel_deck.refresh_shop_drawer(sim)
 

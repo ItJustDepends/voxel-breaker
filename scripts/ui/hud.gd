@@ -26,6 +26,7 @@ signal shop_requested
 signal foreman_report_requested
 signal contract_accept_requested(contract_id: String)
 signal contract_skip_requested
+signal speed_cycle_requested
 
 const MAX_CORE_PIPS := 12; const MAX_ELEM_PIPS := 6; const EXTRA_CUR_IDS: PackedStringArray = ["shards", "essence", "permits", "relics"]
 
@@ -45,7 +46,7 @@ var _frenzy_panel: PanelContainer; var _frenzy_label: Label; var _frenzy_fill: C
 var _weapon_icon: TextureRect; var _weapon_label: Label; var _meteor_pips: Array[Panel] = []; var _weapon_panel: PanelContainer
 var _elem_panel: PanelContainer; var _elem_icon: TextureRect; var _elem_label: Label; var _elem_pips: Array[Panel] = []
 var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label; var _loaner_panel: PanelContainer; var _loaner_label: Label
-var _tempo_panel: PanelContainer; var _tempo_label: Label; var _xh_root: Control
+var _tempo_panel: PanelContainer; var _tempo_label: Label; var _spd_btn: Button; var _xh_root: Control
 var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: ColorRect; var _xh_dot: ColorRect
 var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
 var _xh_cbg: Panel; var _xh_cfill: ColorRect; var _xh_clbl: Label
@@ -121,6 +122,7 @@ func show_tempo_toast(code: String, lbl: String, p: int) -> void:
 func trigger_callout(t: String, col: Color, prio: int = 1, dur: float = 0.95) -> void:
 	if _overlays != null: _overlays.trigger_callout(t, col, prio, dur)
 func get_contract_card() -> CC: return _contract_card
+func get_notifications() -> HN: return _overlays._notifications if _overlays != null else null
 func _trigger_hit_confirm(col: Color) -> void:
 	if _xh_hit == null: return
 	_fc(_xh_hit, col); _xh_ht = 0.22; _xh_hit.visible = true; _xh_hit.modulate.a = 1.0; _xh_ha = true
@@ -301,6 +303,7 @@ func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, ac
 		if ls != int(_c.get("ln_s", -1)):
 			_c["ln_s"] = ls; _loaner_panel.visible = la
 			if la: _loaner_label.text = "TRIAL CREW: %ds" % ls
+	if _spd_btn != null and sim.speed_ctrl != null: HN.sync_speed_btn(_spd_btn, sim.speed_ctrl, econ, _c)
 
 func _update_element_ui(elem: int, charges: int) -> void:
 	var pip_k: String = "pip_0"; var pan_k: String = "el_0"; var txt: String = "NEUTRAL"; var col: Color = COL_MUTED; var tex: ImageTexture = _tex["ball_standard"]
@@ -416,6 +419,7 @@ func _build_top_bar() -> void:
 	var mbtn := HO.make_button("MENU", COL_BORDER, Vector2(72, 44), 13); mbtn.focus_mode = Control.FOCUS_NONE; mbtn.pressed.connect(settings_requested.emit); rrow_top.add_child(mbtn)
 	var drow := _make_hbox(right_v, 6); drow.alignment = BoxContainer.ALIGNMENT_END
 	var rbtn := HO.make_button("STATS [F4]", COL_GOLD, Vector2(88, 24), 10); rbtn.focus_mode = Control.FOCUS_NONE; rbtn.pressed.connect(foreman_report_requested.emit); drow.add_child(rbtn)
+	_spd_btn = HO.make_button("SPD 1.0x", COL_CYAN, Vector2(86, 24), 10); _spd_btn.focus_mode = Control.FOCUS_NONE; _spd_btn.pressed.connect(speed_cycle_requested.emit); drow.add_child(_spd_btn)
 	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]
 	var dp: Array = _make_pill(drow, "dsh_1", "dash", "DASH READY", COL_CYAN); _dash_panel = dp[0]; _dash_label = dp[1]
 	var cp: Array = _make_pill(drow, "dsh_1", "echo_clone", "CLONE [Q]", COL_CYAN); _clone_panel = cp[0]; _clone_label = cp[1]; _clone_panel.visible = false

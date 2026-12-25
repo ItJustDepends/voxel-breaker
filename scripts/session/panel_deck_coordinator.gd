@@ -193,6 +193,7 @@ func connect_all_signals(
 		if not steam_node.achievement_unlocked.is_connected(cb_ach):
 			steam_node.achievement_unlocked.connect(cb_ach)
 	_connect_m20_signals(main_node, sim, settings_node)
+	_connect_m21b_signals(main_node, hud, sim)
 
 
 func _connect_m20_signals(main_node: Node, sim: GameSim, settings_node: SettingsManagerScript) -> void:
@@ -271,6 +272,49 @@ func _apply_preset_live(sim: GameSim, slot_idx: int) -> bool:
 		sim.auto_foreman.from_dict(sim.economy.foreman_config)
 	if sim.workers != null:
 		sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	return true
+
+
+func _connect_m21b_signals(main_node: Node, hud: HudController, sim: GameSim) -> void:
+	if hud == null:
+		return
+	hud.speed_cycle_requested.connect(func() -> void:
+		if sim != null and sim.speed_ctrl != null: sim.speed_ctrl.cycle_speed(sim.economy)
+	)
+	var notifs := hud.get_notifications()
+	if notifs != null:
+		notifs.workshop_from_summary_requested.connect(Callable(main_node, "_toggle_shop"))
+		notifs.next_stage_from_summary_requested.connect(Callable(main_node, "_on_next_stage_requested"))
+
+
+func on_stage_loaded_intro(sim: GameSim, arena: ArenaController, hud: HudController, is_career: bool) -> void:
+	var notifs := hud.get_notifications() if hud != null else null
+	if notifs != null:
+		notifs.hide_stage_summary()
+	if not is_career or sim == null or arena == null or sim.phase == VoxelTypes.GamePhase.TITLE:
+		return
+	var skip_auto: bool = (sim.economy != null and sim.economy.farm_current_tier) or (sim.auto_foreman != null and sim.auto_foreman.enabled and sim.auto_foreman.auto_stage_advance)
+	arena.start_stage_intro({"stage_name": sim.stage_name, "stage_number": sim.stage_number}, skip_auto)
+	if not skip_auto and notifs != null:
+		var mod_name: String = str(sim.get_active_modifier().get("name", ""))
+		notifs.show_stage_intro_banner(sim.stage_name, sim.stage_number, mod_name)
+
+
+func try_skip_intro_input(event: InputEvent, arena: ArenaController, hud: HudController) -> bool:
+	var is_skip: bool = (event is InputEventKey and (event as InputEventKey).pressed and (event as InputEventKey).keycode == KEY_SPACE) or (event is InputEventMouseButton and (event as InputEventMouseButton).pressed)
+	return is_skip and try_skip_intro_sweep(arena, hud)
+
+
+func try_skip_intro_sweep(arena: ArenaController, hud: HudController) -> bool:
+	var cam_on: bool = arena != null and arena._cam_ctrl != null and arena._cam_ctrl.is_intro_sweep_active()
+	var notifs := hud.get_notifications() if hud != null else null
+	var ui_on: bool = notifs != null and notifs.is_intro_banner_active()
+	if not cam_on and not ui_on:
+		return false
+	if arena != null:
+		arena.skip_stage_intro()
+	if notifs != null:
+		notifs.hide_stage_intro_banner()
 	return true
 
 

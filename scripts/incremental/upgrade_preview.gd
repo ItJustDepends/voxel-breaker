@@ -7,6 +7,7 @@ extends RefCounted
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
 
 # Single source of truth mirrored directly from BalanceConfig.CREW_BASE_SPS
 const CREW_BASE_SPS: PackedFloat32Array = BalanceConfigScript.CREW_BASE_SPS
@@ -113,6 +114,8 @@ static func compute_upgrade_preview(
 
 	var cur_tier: int = BalanceConfigScript.get_visual_tier(owned)
 	var new_tier: int = BalanceConfigScript.get_visual_tier(owned + count)
+	var next_tm: Dictionary = UpgradeMilestonesScript.get_next_milestone(upgrade_id, owned)
+	var unlocked_tms: Array[Dictionary] = UpgradeMilestonesScript.get_unlocked_milestones(upgrade_id, owned)
 
 	return {
 		"ok": not maxed and count > 0,
@@ -138,7 +141,24 @@ static func compute_upgrade_preview(
 		"triggers_visual_tier": new_tier > cur_tier,
 		"current_visual_tier": cur_tier,
 		"new_visual_tier": new_tier,
+		"next_track_milestone": next_tm,
+		"unlocked_track_milestones": unlocked_tms.size(),
 	}
+
+
+## Formats a concise upcoming UpgradeMilestones teaser ("NEXT Lv10: First-Layer Penetration (3 away)").
+static func format_milestone_teaser(econ: EconomyStateScript, upgrade_id: String) -> String:
+	if econ == null:
+		return ""
+	var owned: int = econ.get_level(upgrade_id)
+	var next_tm: Dictionary = UpgradeMilestonesScript.get_next_milestone(upgrade_id, owned)
+	if next_tm.is_empty():
+		return ""
+	return "NEXT Lv%d: %s (%d away)" % [
+		int(next_tm.get("level", 0)),
+		str(next_tm.get("name", "")),
+		int(next_tm.get("remaining", 0)),
+	]
 
 
 ## Estimates Scrap remaining, progress ratio, and time (seconds) to the next Demolition Permit.
@@ -445,4 +465,6 @@ static func _empty_preview(upgrade_id: String) -> Dictionary:
 		"triggers_visual_tier": false,
 		"current_visual_tier": 0,
 		"new_visual_tier": 0,
+		"next_track_milestone": {},
+		"unlocked_track_milestones": 0,
 	}

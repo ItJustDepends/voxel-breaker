@@ -382,6 +382,30 @@ static func _count_active_balls(sim: GameSim) -> int:
 	return maxi(1, n)
 
 
+static func should_play_stage_intro(meta: Dictionary, skip_auto: bool, reduced_motion: bool) -> bool:
+	if skip_auto or reduced_motion:
+		return false
+	if bool(meta.get("is_farm_repeat", false)) or bool(meta.get("auto_advance_enabled", false)) or bool(meta.get("skip_intro", false)):
+		return false
+	return true
+
+
+static func spawn_stage_clear_crumble(cv: Variant, vfx: DebrisVfx) -> void:
+	if not (cv is Array):
+		return
+	var cr: Array = cv
+	var mx: int = mini(cr.size(), 32)
+	var st: int = maxi(1, cr.size() / maxi(1, mx))
+	var idx: int = 0
+	var sp: int = 0
+	while idx < cr.size() and sp < mx:
+		if cr[idx] is Dictionary:
+			var d: Dictionary = cr[idx]
+			vfx.spawn_brick_break(d.get("pos", Vector3.ZERO), d.get("color", Color(0.65, 0.62, 0.56)), VoxelTypes.BrickKind.STANDARD)
+		idx += st
+		sp += 1
+
+
 static func _box(parent: Node3D, pos: Vector3, sz: Vector3, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()

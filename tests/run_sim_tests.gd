@@ -67,6 +67,8 @@ const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_syn
 const BattingCageStateScript := preload("res://scripts/sim/batting_cage_state.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
+const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
+const SpeedControlSystemScript := preload("res://scripts/sim/speed_control_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -115,6 +117,7 @@ func _init() -> void:
 	_test_milestone19_projectile_synergies_and_codex()
 	_test_milestone20_batting_cage_foreman_queue_and_qol()
 	_test_milestone21a_weight_velocity_windows_and_collapse()
+	_test_milestone21b_progression_milestones_speed_and_crew()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5321,6 +5324,121 @@ func _test_milestone21a_weight_velocity_windows_and_collapse() -> void:
 		dur_ok and seq_ok,
 		"M21A 4-Tier Collapse Hierarchy: d60=%.2fs d150=%.2fs d350=%.2fs ticks(creak=%d joint=%d loose=%d crack=%d) (0 leaks)"
 		% [d60, d150, d350, t_creak, t_joint, t_loose, t_crack]
+	)
+
+
+# ==============================================================================
+# Milestone 21 — Release 21B (Progression): Upgrade Milestones, Speed Control & Crew Roles
+# ==============================================================================
+func _test_milestone21b_progression_milestones_speed_and_crew() -> void:
+	# 1) UpgradeMilestones: next milestone, unlocked milestones & combat bonuses
+	var next_m: Dictionary = UpgradeMilestonesScript.get_next_milestone("upg_ball_dmg", 7)
+	var next_ok: bool = (
+		int(next_m.get("level", 0)) == 10
+		and str(next_m.get("name", "")) == "First-Layer Penetration"
+		and int(next_m.get("remaining", 0)) == 3
+	)
+	var econ_m := EconomyStateScript.new()
+	econ_m.levels["upg_ball_dmg"] = 10
+	var b10: Dictionary = UpgradeMilestonesScript.compute_combat_bonuses(econ_m)
+	econ_m.levels["upg_ball_dmg"] = 15
+	var b15: Dictionary = UpgradeMilestonesScript.compute_combat_bonuses(econ_m)
+	econ_m.levels["upg_ball_dmg"] = 75
+	var b75: Dictionary = UpgradeMilestonesScript.compute_combat_bonuses(econ_m)
+	econ_m.levels["upg_ball_dmg"] = 100
+	var b100: Dictionary = UpgradeMilestonesScript.compute_combat_bonuses(econ_m)
+	var unl100: Array[Dictionary] = UpgradeMilestonesScript.get_unlocked_milestones("upg_ball_dmg", 100)
+	var bonus_ok: bool = (
+		int(b10.get("pierce_bonus", 0)) >= 1
+		and float(b15.get("crater_bonus", 0.0)) >= 0.54
+		and int(b75.get("pierce_bonus", 0)) >= 2
+		and float(b100.get("crater_bonus", 0.0)) >= 1.39
+		and unl100.size() == 7
+		and CurrencyLedgerScript.IDS.size() == 5
+	)
+	# Verify live GameSim syncs milestone bonuses into weapon_solver
+	var sim_ms := GameSim.new()
+	sim_ms.load_incremental_stage(0, 0, 1, false)
+	sim_ms.economy.levels["upg_ball_dmg"] = 15
+	sim_ms.economy.recompute_stats()
+	sim_ms.step(DT)
+	var ws_synced: bool = (sim_ms.weapon_solver._milestone_pierce_bonus >= 1 and sim_ms.weapon_solver._milestone_crater_bonus >= 0.54)
+	_assert(
+		next_ok and bonus_ok and ws_synced,
+		"M21B UpgradeMilestones: next(Lv7)=Lv10(rem=3) bonuses(10/15/75/100)=%s wsSynced=%s curr=5"
+		% [str(bonus_ok), str(ws_synced)]
+	)
+
+	# 2) SpeedControlSystem: 5 unlock tiers, cycling, 2.8s manual batting grace & Batting Cage isolation
+	var econ_sp := EconomyStateScript.new()
+	var u0: float = SpeedControlSystemScript.get_max_unlocked_speed(econ_sp)
+	econ_sp.total_ascensions = 1
+	var u1: float = SpeedControlSystemScript.get_max_unlocked_speed(econ_sp)
+	econ_sp.levels["crew_rookie_batter"] = 10
+	econ_sp.recompute_stats()
+	var u2: float = SpeedControlSystemScript.get_max_unlocked_speed(econ_sp)
+	econ_sp.total_ascensions = 3
+	var u3: float = SpeedControlSystemScript.get_max_unlocked_speed(econ_sp)
+	econ_sp.total_ascensions = 5
+	econ_sp.levels["crew_rookie_batter"] = 25
+	econ_sp.recompute_stats()
+	var u4: float = SpeedControlSystemScript.get_max_unlocked_speed(econ_sp)
+	var sp := SpeedControlSystemScript.new()
+	var cyc: Array[float] = [
+		sp.cycle_speed(econ_sp),
+		sp.cycle_speed(econ_sp),
+		sp.cycle_speed(econ_sp),
+		sp.cycle_speed(econ_sp),
+		sp.cycle_speed(econ_sp),
+	]
+	var cyc_ok: bool = (
+		is_equal_approx(cyc[0], 1.5) and is_equal_approx(cyc[1], 2.0)
+		and is_equal_approx(cyc[2], 3.0) and is_equal_approx(cyc[3], 4.0)
+		and is_equal_approx(cyc[4], 1.0)
+	)
+	var sim_sp := GameSim.new()
+	sim_sp.economy = econ_sp
+	sim_sp.speed_ctrl.set_speed(econ_sp, 3.0)
+	sim_sp.speed_ctrl.notify_manual_batting()
+	var eff_bat: float = sim_sp.speed_ctrl.get_effective_scale(sim_sp, 0.1)
+	var eff_after: float = sim_sp.speed_ctrl.get_effective_scale(sim_sp, 3.0)
+	sim_sp.batting_cage.active = true
+	var eff_cage: float = sim_sp.speed_ctrl.get_effective_scale(sim_sp, 0.01)
+	sim_sp.batting_cage.active = false
+	_assert(
+		is_equal_approx(u0, 1.0) and is_equal_approx(u1, 1.5) and is_equal_approx(u2, 2.0)
+		and is_equal_approx(u3, 3.0) and is_equal_approx(u4, 4.0)
+		and cyc_ok and is_equal_approx(eff_bat, 1.0) and is_equal_approx(eff_after, 3.0) and is_equal_approx(eff_cage, 1.0),
+		"M21B SpeedControlSystem: unlocks=1.0/1.5/2.0/3.0/4.0 cycle=%s batGrace=1.0->3.0 cageIso=1.0" % str(cyc_ok)
+	)
+
+	# 3) Enriched Early Crew Support Roles (WorkerSim: Rookie retrieval, Drone salvage, Cannon cadence)
+	var econ_cr := EconomyStateScript.new()
+	var ret0: float = WorkerSimScript.get_retrieval_speed_mult(econ_cr)
+	econ_cr.levels["crew_rookie_batter"] = 1
+	var ret1: float = WorkerSimScript.get_retrieval_speed_mult(econ_cr)
+	econ_cr.levels["crew_rookie_batter"] = 10
+	var ret10: float = WorkerSimScript.get_retrieval_speed_mult(econ_cr)
+
+	var dr0: float = WorkerSimScript.get_drone_salvage_mult(econ_cr)
+	econ_cr.levels["crew_magnet_drone"] = 1
+	var dr1: float = WorkerSimScript.get_drone_salvage_mult(econ_cr)
+	econ_cr.levels["crew_magnet_drone"] = 12
+	var dr12: float = WorkerSimScript.get_drone_salvage_mult(econ_cr)
+
+	var ws_cr := WorkerSimScript.new()
+	econ_cr.levels["crew_pitching_cannon"] = 1
+	econ_cr.recompute_stats()
+	var cad1: float = ws_cr.get_cannon_cadence(econ_cr, 1.0)
+	econ_cr.levels["crew_pitching_cannon"] = 8
+	econ_cr.recompute_stats()
+	var cad8: float = ws_cr.get_cannon_cadence(econ_cr, 1.0)
+	_assert(
+		is_equal_approx(ret0, 1.0) and absf(ret1 - 0.92) < 0.005 and is_equal_approx(ret10, 0.60)
+		and is_equal_approx(dr0, 1.0) and absf(dr1 - 1.06) < 0.005 and is_equal_approx(dr12, 1.48)
+		and cad1 > cad8,
+		"M21B Crew Roles: rookieRet=%.2f/%.2f/%.2f droneSalv=%.2f/%.2f/%.2f cannonCad=%.2fs->%.2fs"
+		% [ret0, ret1, ret10, dr0, dr1, dr12, cad1, cad8]
 	)
 
 

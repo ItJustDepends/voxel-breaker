@@ -14,6 +14,7 @@ const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal upgrade_bought(id: String, mode: int)
@@ -92,6 +93,7 @@ var _prev_out_lbl: Label
 var _prev_payback_lbl: Label
 var _prev_eta_lbl: Label
 var _prev_tier_lbl: Label
+var _prev_track_lbl: Label
 var _hovered_id: String = ""
 var _hold_buy_id: String = ""
 var _hold_timer: float = 0.0
@@ -304,6 +306,7 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 		var pin_btn: Button = card_ref.get("pin_btn", null)
 		var ms_fill: ColorRect = card_ref.get("ms_fill", null)
 		var ms_lbl: Label = card_ref.get("ms_lbl", null)
+		var track_lbl: Label = card_ref.get("track_lbl", null)
 
 		if is_ref:
 			lv_lbl.text = "%dx smelted" % owned
@@ -316,6 +319,14 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 			var mi: Dictionary = EconomyStateScript.milestone_info(owned)
 			ms_fill.size.x = 128.0 * float(mi["ratio"])
 			ms_lbl.text = "%d/%d -> 2x" % [owned, int(mi["next"])]
+
+		if track_lbl != null:
+			var next_tm: Dictionary = UpgradeMilestonesScript.get_next_milestone(id, owned) if (not maxed and unlocked) else {}
+			if not next_tm.is_empty():
+				track_lbl.text = "★ Lv%d %s · %d away" % [int(next_tm["level"]), str(next_tm["name"]), int(next_tm["remaining"])]
+				track_lbl.visible = true
+			else:
+				track_lbl.visible = false
 
 		if eta_lbl != null:
 			if maxed or not unlocked:
@@ -671,7 +682,27 @@ func _update_preview_tooltip(id: String) -> void:
 				_prev_tier_lbl.visible = true
 			else:
 				_prev_tier_lbl.visible = false
+	_update_preview_track_milestones(id, int(p.get("owned", 0)), p.get("next_track_milestone", {}) as Dictionary)
 	_preview_tip.visible = true
+
+
+func _update_preview_track_milestones(id: String, owned: int, next_tm: Dictionary) -> void:
+	if _prev_track_lbl == null:
+		return
+	var lines: PackedStringArray = []
+	if not next_tm.is_empty():
+		lines.append("NEXT Lv%d: %s (%d away) — %s" % [
+			int(next_tm.get("level", 0)), str(next_tm.get("name", "")),
+			int(next_tm.get("remaining", 0)), str(next_tm.get("desc", "")),
+		])
+	var unlocked_tms: Array[Dictionary] = UpgradeMilestonesScript.get_unlocked_milestones(id, owned)
+	if not unlocked_tms.is_empty():
+		var names: PackedStringArray = []
+		for m: Dictionary in unlocked_tms:
+			names.append("Lv%d %s" % [int(m.get("level", 0)), str(m.get("name", ""))])
+		lines.append("UNLOCKED (%d): %s" % [unlocked_tms.size(), " · ".join(names)])
+	_prev_track_lbl.text = "\n".join(lines)
+	_prev_track_lbl.visible = not lines.is_empty()
 
 
 func _apply_slide(t: float) -> void:
@@ -964,9 +995,9 @@ func _build_preview_tooltip() -> void:
 	_preview_tip.anchor_top = 0.0
 	_preview_tip.anchor_bottom = 0.0
 	_preview_tip.offset_left = 14.0
-	_preview_tip.offset_top = 316.0
-	_preview_tip.offset_right = 408.0
-	_preview_tip.offset_bottom = 472.0
+	_preview_tip.offset_top = 304.0
+	_preview_tip.offset_right = 420.0
+	_preview_tip.offset_bottom = 524.0
 	_preview_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_preview_tip.add_theme_stylebox_override("panel", _make_style(Color(0.032, 0.048, 0.098, 0.96), COL_CYAN, 10, 2, 12, 9, 6))
 	_preview_tip.visible = false
@@ -988,6 +1019,10 @@ func _build_preview_tooltip() -> void:
 	_prev_tier_lbl = _make_label("★ VISUAL EVOLUTION AT LV 10!", 12, COL_GOLD)
 	_prev_tier_lbl.visible = false
 	pv.add_child(_prev_tier_lbl)
+	_prev_track_lbl = _make_label("", 11, COL_GOLD)
+	_prev_track_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_prev_track_lbl.visible = false
+	pv.add_child(_prev_track_lbl)
 
 
 func _build_ascension_confirm_modal() -> void:
@@ -1201,6 +1236,11 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 		ms_lbl = _make_label("0/10 -> 2x", 10, accent.lightened(0.18))
 		ms_row.add_child(ms_lbl)
 
+	var track_lbl := _make_label("", 10, COL_GOLD)
+	track_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	track_lbl.visible = false
+	info_v.add_child(track_lbl)
+
 	var buy_btn := Button.new()
 	buy_btn.text = "+1\n450 SCR"
 	buy_btn.custom_minimum_size = Vector2(106, 42)
@@ -1240,6 +1280,7 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 		"q_btn": mini_btns["q_btn"],
 		"ms_fill": ms_fill,
 		"ms_lbl": ms_lbl,
+		"track_lbl": track_lbl,
 	}
 
 

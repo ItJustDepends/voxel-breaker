@@ -12,6 +12,10 @@ const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 
+signal inspect_ruins_requested
+signal workshop_from_summary_requested
+signal next_stage_from_summary_requested
+
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
 const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
 const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
@@ -96,6 +100,17 @@ var _demo_title: Label
 var _demo_sub: Label
 var _demo_active: bool = false
 
+var _intro_wrap: CenterContainer
+var _intro_panel: PanelContainer
+var _intro_title: Label
+var _intro_sub: Label
+var _intro_timer: float = 0.0
+var _intro_active: bool = false
+
+var _summary_btn_row: HBoxContainer
+var _ruin_continue_wrap: MarginContainer
+var _ruin_inspecting: bool = false
+
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -104,6 +119,7 @@ func _ready() -> void:
 	_build_callout_and_toast()
 	_build_clubhouse_dps_bar()
 	_build_demo_banner()
+	_build_stage_intro_and_ruin_ui()
 
 
 func step_timers(delta: float) -> void:
@@ -175,6 +191,16 @@ func step_timers(delta: float) -> void:
 	elif _toast_active and _toast_panel != null:
 		_toast_panel.visible = false
 		_toast_active = false
+
+	if _intro_timer > 0.0:
+		_intro_timer = maxf(0.0, _intro_timer - delta)
+		if not _intro_active:
+			_intro_wrap.visible = true
+			_intro_active = true
+		_intro_panel.modulate.a = 1.0 if _intro_timer > 0.45 else clampf(_intro_timer / 0.45, 0.0, 1.0)
+	elif _intro_active:
+		_intro_wrap.visible = false
+		_intro_active = false
 
 
 func hide_stage_banner(reset_stage: bool = false) -> void:
@@ -313,10 +339,79 @@ func show_stage_summary(ev: Dictionary) -> void:
 	if has_rep:
 		parts.append("[F6] INSTANT REPLAY")
 	_summary_sub.text = "  ·  ".join(parts)
-	_summary_timer = 4.6
+	var manual_pause: bool = not bool(ev.get("auto_advance", true))
+	if _summary_btn_row != null:
+		_summary_btn_row.visible = manual_pause
+	if _ruin_continue_wrap != null:
+		_ruin_continue_wrap.visible = false
+	_ruin_inspecting = false
+	_summary_timer = 999.0 if manual_pause else 4.6
 	_summary_panel.modulate.a = 1.0
 	_summary_wrap.visible = true
 	_summary_active = true
+
+
+func show_stage_intro_banner(stage_name: String, stage_num: int, modifier_name: String = "") -> void:
+	if _intro_wrap == null:
+		return
+	_intro_title.text = "STAGE %d  ·  %s" % [maxi(1, stage_num), stage_name.to_upper() if not stage_name.is_empty() else "ARENA"]
+	_intro_sub.text = ("%s  ·  [SPACE / CLICK] SKIP" % modifier_name.to_upper()) if not modifier_name.is_empty() else "[SPACE / CLICK] SKIP"
+	_intro_timer = 2.6
+	_intro_panel.modulate.a = 1.0
+	_intro_wrap.visible = true
+	_intro_active = true
+
+
+func hide_stage_intro_banner() -> void:
+	_intro_timer = 0.0
+	if _intro_wrap != null:
+		_intro_wrap.visible = false
+	_intro_active = false
+
+
+func is_intro_banner_active() -> bool:
+	return _intro_active
+
+
+func enter_ruin_inspection_mode() -> void:
+	_ruin_inspecting = true
+	_summary_timer = 0.0
+	_summary_active = false
+	if _summary_wrap != null:
+		_summary_wrap.visible = false
+	if _ruin_continue_wrap != null:
+		_ruin_continue_wrap.visible = true
+	inspect_ruins_requested.emit()
+
+
+func hide_stage_summary() -> void:
+	_ruin_inspecting = false
+	_summary_timer = 0.0
+	_summary_active = false
+	if _summary_wrap != null:
+		_summary_wrap.visible = false
+	if _ruin_continue_wrap != null:
+		_ruin_continue_wrap.visible = false
+
+
+static func format_speed_pill(snap: Dictionary) -> Dictionary:
+	var sel: float = float(snap.get("selected", snap.get("selected_speed", 1.0)))
+	var eff: float = float(snap.get("effective", snap.get("effective_speed", 1.0)))
+	var max_u: float = float(snap.get("max_unlocked", 1.0))
+	var bat_slow: bool = bool(snap.get("manual_slowed", snap.get("manual_slowdown", sel > 1.01 and eff <= 1.01)))
+	var txt: String = "SPD 1.0x (BAT)" if bat_slow else ("SPD %.1fx" % sel)
+	var tip: String = "Game Speed (click to cycle)\n1.5x: 1st Ascension · 2.0x: Auto-Foreman / 10 Crew\n3.0x: 3rd Asc / 4 Prestige · 4.0x: 5th Asc + 25 Crew\nMax unlocked: %.1fx" % max_u
+	return {"text": txt, "tooltip": tip, "highlight": (sel > 1.01 or bat_slow)}
+
+
+static func sync_speed_btn(btn: Button, speed_ctrl: Variant, econ: Variant, cache: Dictionary) -> void:
+	var sp: Dictionary = format_speed_pill(speed_ctrl.get_snapshot(econ))
+	var st: String = str(sp["text"])
+	if st != str(cache.get("sp_t", "")):
+		cache["sp_t"] = st
+		btn.text = st
+		btn.tooltip_text = str(sp["tooltip"])
+		btn.add_theme_color_override("font_color", COL_GOLD if bool(sp["highlight"]) else COL_CYAN)
 
 
 func show_currency_unlock_banner(display_name: String, icon_id: String, desc: String, accent: Color = COL_GOLD) -> void:
@@ -923,6 +1018,20 @@ func _build_banners() -> void:
 	_summary_sub = _make_label("0 VOXELS · MAX COLLAPSE 0", 12, COL_TEXT)
 	_summary_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sum_v.add_child(_summary_sub)
+	_summary_btn_row = HBoxContainer.new()
+	_summary_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_summary_btn_row.add_theme_constant_override("separation", 8)
+	_summary_btn_row.visible = false
+	sum_v.add_child(_summary_btn_row)
+	var b_ins := _make_summary_btn("INSPECT RUINS", COL_CYAN)
+	b_ins.pressed.connect(enter_ruin_inspection_mode)
+	_summary_btn_row.add_child(b_ins)
+	var b_wk := _make_summary_btn("WORKSHOP [TAB]", COL_GOLD)
+	b_wk.pressed.connect(workshop_from_summary_requested.emit)
+	_summary_btn_row.add_child(b_wk)
+	var b_nxt := _make_summary_btn("NEXT STAGE [SPACE]", COL_GREEN)
+	b_nxt.pressed.connect(func() -> void: hide_stage_summary(); next_stage_from_summary_requested.emit())
+	_summary_btn_row.add_child(b_nxt)
 
 
 func _build_callout_and_toast() -> void:
@@ -1003,6 +1112,53 @@ func _build_demo_banner() -> void:
 	_demo_sub = _make_label("Wishlist Voxel Slugger on Steam to unlock the full campaign!", 14, COL_TEXT)
 	_demo_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(_demo_sub)
+
+
+func _build_stage_intro_and_ruin_ui() -> void:
+	_intro_wrap = _make_center_band(0.72, 0.85)
+	_intro_wrap.visible = false
+	_intro_panel = PanelContainer.new()
+	_intro_panel.add_theme_stylebox_override("panel", _make_style(Color(0.038, 0.055, 0.112, 0.90), COL_GOLD, 12, 2, 28, 9, 6))
+	_intro_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_wrap.add_child(_intro_panel)
+	var iv := VBoxContainer.new()
+	iv.add_theme_constant_override("separation", 2)
+	iv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_intro_panel.add_child(iv)
+	_intro_title = _make_label("STAGE 1  ·  TIMBER MILL", 20, COL_TEXT)
+	_intro_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	iv.add_child(_intro_title)
+	_intro_sub = _make_label("[SPACE / CLICK] SKIP", 11, COL_GOLD)
+	_intro_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	iv.add_child(_intro_sub)
+
+	_ruin_continue_wrap = MarginContainer.new()
+	_ruin_continue_wrap.name = "RuinContinueWrap"
+	_ruin_continue_wrap.anchor_left = 1.0
+	_ruin_continue_wrap.anchor_right = 1.0
+	_ruin_continue_wrap.anchor_top = 1.0
+	_ruin_continue_wrap.anchor_bottom = 1.0
+	_ruin_continue_wrap.offset_left = -274
+	_ruin_continue_wrap.offset_top = -60
+	_ruin_continue_wrap.offset_right = -18
+	_ruin_continue_wrap.offset_bottom = -18
+	_ruin_continue_wrap.visible = false
+	add_child(_ruin_continue_wrap)
+	var cont_btn := _make_summary_btn("CONTINUE TO NEXT STAGE [SPACE]", COL_GREEN)
+	cont_btn.custom_minimum_size = Vector2(246, 36)
+	cont_btn.pressed.connect(func() -> void: hide_stage_summary(); next_stage_from_summary_requested.emit())
+	_ruin_continue_wrap.add_child(cont_btn)
+
+
+func _make_summary_btn(txt: String, col: Color) -> Button:
+	var b := Button.new()
+	b.text = txt
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(126, 28)
+	b.add_theme_font_size_override("font_size", 11)
+	b.add_theme_color_override("font_color", col)
+	b.add_theme_stylebox_override("normal", _make_style(Color(0.06, 0.10, 0.19, 0.94), col, 7, 1, 10, 4))
+	return b
 
 
 func _make_center_band(top_a: float, bot_a: float) -> CenterContainer:

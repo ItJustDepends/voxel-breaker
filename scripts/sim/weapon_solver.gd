@@ -49,6 +49,9 @@ var _alchemist_primer_idx: int = 0
 var _bunt_cooldown: float = 0.0
 var _combo_speed_mult: float = 1.0
 var _combo_crater_bonus: float = 0.0
+var _milestone_pierce_bonus: int = 0
+var _milestone_crater_bonus: float = 0.0
+var _milestone_knockback_mult: float = 1.0
 
 # Hold-to-Charge Swing state (0.0..1.0, tiers 0..3)
 var charge_held: bool = false
@@ -100,6 +103,9 @@ func reset() -> void:
 	_bunt_cooldown = 0.0
 	_combo_speed_mult = 1.0
 	_combo_crater_bonus = 0.0
+	_milestone_pierce_bonus = 0
+	_milestone_crater_bonus = 0.0
+	_milestone_knockback_mult = 1.0
 	charge_held = false
 	charge_time = 0.0
 	charge_ratio = 0.0
@@ -111,6 +117,12 @@ func reset() -> void:
 func set_combo_momentum_bonuses(speed_mult: float, crater_bonus: float) -> void:
 	_combo_speed_mult = maxf(1.0, speed_mult)
 	_combo_crater_bonus = maxf(0.0, crater_bonus)
+
+
+func set_milestone_bonuses(bonuses: Dictionary) -> void:
+	_milestone_pierce_bonus = maxi(0, int(bonuses.get("pierce_bonus", 0)))
+	_milestone_crater_bonus = maxf(0.0, float(bonuses.get("crater_bonus", 0.0)))
+	_milestone_knockback_mult = maxf(1.0, float(bonuses.get("knockback_mult", 1.0)))
 
 
 func set_target(x: float, y: float) -> void:
@@ -761,7 +773,7 @@ func _try_resolve_swing_hit_3d(
 	if is_air_slam:
 		out_speed *= config.air_slam_speed_mult
 		hitstop += 0.015
-	out_speed *= _combo_speed_mult
+	out_speed *= _combo_speed_mult * (1.0 + (_milestone_knockback_mult - 1.0) * 0.25)
 
 	var primer_elem: int = _apply_archetype_and_element_effects(ball, player, grade, rel_x, active_evolutions)
 	if grade == VoxelTypes.HitGrade.SWEET_SPOT:
@@ -778,7 +790,8 @@ func _try_resolve_swing_hit_3d(
 	ball.split_gen = 0
 	ball.corridor_dmg_mult = 1.0
 	ball.corridor_gate_mask = 0
-	ball.crater_bonus = config.crater_bonus + _combo_crater_bonus
+	ball.pierce_charges += _milestone_pierce_bonus
+	ball.crater_bonus = config.crater_bonus + _combo_crater_bonus + _milestone_crater_bonus
 	ball.armor_pen_mult = config.armor_pen_mult
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
