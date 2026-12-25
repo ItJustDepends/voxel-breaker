@@ -370,7 +370,7 @@ func do_evolution_select(sim: GameSim, evo_id: String) -> bool:
 
 func do_prestige_buy(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, node_id: String) -> bool:
 	if sim == null or not sim.try_buy_prestige_node(node_id): return false
-	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
+	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock(); arena.audio.play_organ_riff()
 	if steam != null: steam.trigger_rumble(0.32, 0.58, 0.12, 2)
 	if prestige_panel != null: prestige_panel.refresh(sim.economy)
 	refresh_shop_drawer(sim)
@@ -410,7 +410,7 @@ func do_unequip_slot(sim: GameSim, slot: String, paused: bool) -> bool:
 
 func do_character_unlock(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, char_id: String, paused: bool) -> bool:
 	if sim == null or not sim.try_unlock_character(char_id): return false
-	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock()
+	if arena != null and arena.audio != null: arena.audio.play_evolution_unlock(); arena.audio.play_organ_riff()
 	if steam != null: steam.trigger_rumble(0.48, 0.85, 0.20, 3)
 	if museum_panel != null: museum_panel.refresh(sim.economy)
 	refresh_shop_drawer(sim); sync_command_deck(sim, paused)
@@ -528,11 +528,14 @@ func handle_stage_editor_input(event: InputEvent, vp: Viewport, arena: ArenaCont
 
 
 func do_upgrade_bought(sim: GameSim, arena: ArenaController, steam: SteamBridgeScript, id: String, mode: int) -> bool:
-	var is_ref: bool = bool(EconomyCatalogScript.get_entry(id).get("is_refinery", false))
+	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
+	var is_ref: bool = bool(entry.get("is_refinery", false))
 	var res: Dictionary = sim.try_buy_refinery(id) if is_ref else sim.try_buy_upgrade(id, mode)
 	if not bool(res.get("ok", false)): return false
 	if is_ref and int(res.get("total_transmutes", 0)) >= 5 and steam != null: steam.unlock_achievement("ACH_REFINERY_MASTER")
 	if steam != null: steam.trigger_rumble(0.22, 0.35, 0.07, 2)
+	var is_major: bool = bool(entry.get("is_milestone", false)) or str(entry.get("category", "")) == "crew" or id.begins_with("crew_") or id.begins_with("expand_") or sim.grid_rebuilt
+	if is_major and arena != null and arena.audio != null: arena.audio.play_organ_riff()
 	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	check_incremental_milestones(sim, steam, true); refresh_shop_drawer(sim)
 	return true
@@ -541,6 +544,7 @@ func do_upgrade_bought(sim: GameSim, arena: ArenaController, steam: SteamBridgeS
 func do_ascend(sim: GameSim, arena: ArenaController, persistence: PersistenceCoordinatorScript, steam: SteamBridgeScript, is_headless: bool) -> bool:
 	var res: Dictionary = persistence.ascend_and_persist(sim, steam, is_headless)
 	if not bool(res.get("ok", false)): return false
+	if arena != null and arena.audio != null: arena.audio.play_organ_riff()
 	if steam != null: steam.unlock_achievement("ACH_FIRST_ASCENSION"); steam.trigger_blast_rumble(1.0)
 	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	refresh_shop_drawer(sim)
@@ -796,6 +800,22 @@ static func sync_high_score(sim: GameSim, steam: SteamBridgeScript, score: int, 
 	if submit_lb: steam.submit_score(score)
 
 
+static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript) -> bool:
+	match str(ev.get("type", "")):
+		"combo_tier_reached":
+			if steam != null:
+				var t: int = clampi(int(ev.get("tier", 1)), 1, 5)
+				steam.trigger_rumble(0.30 + 0.08 * float(t), 0.50 + 0.10 * float(t), 0.12 + 0.02 * float(t), mini(4, 2 + int(t / 2)))
+			return true
+		"golden_opportunity_claimed":
+			if steam != null: steam.trigger_rumble(0.42, 0.76, 0.16, 3)
+			return true
+		"stadium_demolition_event":
+			if steam != null: steam.trigger_blast_rumble(1.0)
+			return true
+	return false
+
+
 static func dispatch_sim_events(
 	events: Array[Dictionary],
 	sim: GameSim,
@@ -806,6 +826,8 @@ static func dispatch_sim_events(
 	var aud := arena.audio if arena != null else null
 	var wants_save: bool = false
 	for ev: Dictionary in events:
+		if _dispatch_spectacle_event(ev, steam):
+			continue
 		match str(ev.get("type", "")):
 			"bat_hit":
 				var g: int = int(ev.get("grade", 0))
@@ -832,9 +854,11 @@ static func dispatch_sim_events(
 			"orbital_strike":
 				if steam != null: steam.unlock_achievement("ACH_ORBITAL_STRIKE"); steam.trigger_blast_rumble(1.0)
 			"stage_expand":
+				if aud != null: aud.play_organ_riff()
 				if steam != null: steam.trigger_blast_rumble(0.80)
 				wants_save = true
 			"ascension":
+				if aud != null: aud.play_organ_riff()
 				if steam != null: steam.unlock_achievement("ACH_FIRST_ASCENSION")
 				wants_save = true
 			"currency_unlocked":

@@ -55,9 +55,7 @@ var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false
 
 
 func _ready() -> void:
-	layer = 10
-	_build_cached_styles()
-	_build_ui()
+	layer = 10; _build_cached_styles(); _build_ui()
 
 
 func _build_cached_styles() -> void:
@@ -204,11 +202,11 @@ func _sync_currency_bar(sim: GameSim, econ: EconScript) -> float:
 
 func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_cores: int, rem_destr: int, plot_tier: int, phase: int, is_live: bool, scrap_val_num: float, shards_num: int, events: Array[Dictionary]) -> void:
 	if sim.combo != int(_c.get("cmb", -1)):
-		_c["cmb"] = sim.combo; _combo_pill.visible = (sim.combo >= 2)
-		if sim.combo >= 2:
-			_combo_label.text = "x%d" % sim.combo
-			var ig: int = 1 if sim.combo >= 10 else 0
-			if ig != int(_c.get("cmb_g", -1)): _c["cmb_g"] = ig; _fc(_combo_label, COL_GOLD if ig == 1 else COL_CYAN)
+		var cm: int = sim.combo; _c["cmb"] = cm; _combo_pill.visible = (cm >= 2)
+		if cm >= 2:
+			var ct: int = 5 if cm >= 250 else (4 if cm >= 100 else (3 if cm >= 50 else (2 if cm >= 25 else (1 if cm >= 10 else 0))))
+			_combo_label.text = "x%d%s" % [cm, ["", " · +10% SCR", " · +25% SPD", " · EXPLOSIVE", " · FRENZY", " · CATACLYSM"][ct]]
+			if ct != int(_c.get("cmb_g", -1)): _c["cmb_g"] = ct; _fc(_combo_label, COL_MAGENTA if ct >= 5 else (COL_ORANGE if ct >= 3 else (COL_GOLD if ct >= 1 else COL_CYAN)))
 	var active_elem: int = VoxelTypes.Element.NONE; var active_charges: int = 0
 	var pb: VoxelTypes.BallState = sim.ball
 	if pb != null and pb.active and pb.element != VoxelTypes.Element.NONE and pb.elem_charges > 0:

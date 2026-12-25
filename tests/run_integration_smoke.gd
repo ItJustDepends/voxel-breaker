@@ -23,6 +23,8 @@ const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const UpgradeTierVisualsScript := preload("res://scripts/view/upgrade_tier_visuals.gd")
 const ProjectileModelsScript := preload("res://scripts/view/projectile_models.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const CrowdAudioDirectorScript := preload("res://scripts/view/crowd_audio_director.gd")
+const DugoutEvolutionViewScript := preload("res://scripts/view/dugout_evolution_view.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1290,6 +1292,119 @@ func _run_all() -> void:
 		beacon_on and beacon_off and cin_ok and armed_hud_ok and trig_hud_ok and asc_hud_ok,
 		"M16 Live Integration: beacon=%s/%s cinematics=%s finisherHUD=%s/%s ascHUD=%s (0 leaks)"
 		% [str(beacon_on), str(beacon_off), str(cin_ok), str(armed_hud_ok), str(trig_hud_ok), str(asc_hud_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 17: CrowdAudioDirector, DugoutEvolutionView, DebrisVfx Spectacle
+	# & Spectacle HUD / Rich Stage Summary Seam (0 Dup Banners, 0 Leaks)
+	# ==========================================================================
+	# 1) CrowdAudioDirector: all 6 procedural 32kHz ballpark streams + live AudioManager hooks
+	var crowd_streams: Dictionary = CrowdAudioDirectorScript.build_all_streams()
+	var crowd_keys_ok: bool = (crowd_streams.size() == 6)
+	for ck: StringName in [&"crowd_murmur", &"crowd_cheer", &"crowd_chant", &"crowd_gasp", &"stadium_horn", &"organ_riff"]:
+		var cw: AudioStreamWAV = crowd_streams.get(ck, null) as AudioStreamWAV
+		if cw == null or cw.mix_rate != CrowdAudioDirectorScript.SAMPLE_RATE or cw.data.is_empty():
+			crowd_keys_ok = false
+	var crowd_node: Node = main.arena.audio.crowd
+	var crowd_live_ok: bool = (crowd_node != null)
+	if crowd_live_ok:
+		for _i: int in range(15):
+			main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.PLAYING, 25, false, 0.08)
+		var g_cheer: PackedFloat32Array = crowd_node.get_loop_gains()
+		for _i: int in range(15):
+			main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.PLAYING, 60, true, 0.08)
+		var g_chant: PackedFloat32Array = crowd_node.get_loop_gains()
+		main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.STAGE_CLEAR, 0, false, 0.08)
+		main.arena.audio.play_crowd_gasp(fin_pos)
+		main.arena.audio.play_stadium_horn(fin_pos)
+		main.arena.audio.play_organ_riff()
+		crowd_live_ok = (g_cheer[1] > 0.50 and g_chant[2] > 0.85)
+	_check(
+		crowd_keys_ok and crowd_live_ok,
+		"M17 CrowdAudioDirector: 6 procedural 32kHz streams=%s, live sync/gasp/horn/organ=%s (0 leaks)"
+		% [str(crowd_keys_ok), str(crowd_live_ok)]
+	)
+
+	# 2) DugoutEvolutionView (5 tiers 0..4) & DebrisVfx Spectacle (beacon, power tier, cataclysm)
+	var dugout_v: Node3D = main.arena.get_dugout_view()
+	var dugout_ok: bool = (
+		dugout_v != null
+		and DugoutEvolutionViewScript.compute_dugout_tier(0, 1, 0) == 0
+		and DugoutEvolutionViewScript.compute_dugout_tier(1, 1, 0) == 1
+		and DugoutEvolutionViewScript.compute_dugout_tier(4, 2, 0) == 2
+		and DugoutEvolutionViewScript.compute_dugout_tier(8, 3, 0) == 3
+		and DugoutEvolutionViewScript.compute_dugout_tier(10, 4, 2) == 4
+	)
+	if dugout_v != null:
+		for dtier: int in range(5):
+			dugout_v.set_tier(dtier)
+			dugout_v.tick(0.05)
+			if dugout_v.get_current_tier() != dtier:
+				dugout_ok = false
+		dugout_v.set_tier(0)
+
+	var opp_pos := Vector3(2.0, 6.0, -16.0)
+	vfx14.sync_opportunity_beacon({"active": true, "kind": 1, "pos": opp_pos, "ttl": 14.0, "max_ttl": 18.0}, 0.05)
+	var opp_beacon_on: bool = vfx14.is_opportunity_beacon_visible()
+	vfx14.sync_opportunity_beacon({"active": false}, 0.05)
+	var opp_beacon_off: bool = not vfx14.is_opportunity_beacon_visible()
+	vfx14.set_power_visual_tier(4)
+	var pvt_ok: bool = (vfx14.get_power_visual_tier() == 4)
+	vfx14.spawn_opportunity_claimed(opp_pos, 2)
+	vfx14.spawn_stadium_cataclysm(opp_pos)
+	vfx14.set_power_visual_tier(0)
+	await process_frame
+	_check(
+		dugout_ok and opp_beacon_on and opp_beacon_off and pvt_ok,
+		"M17 DugoutEvolutionView & DebrisVfx: 5 dugout tiers=%s oppBeacon=%s/%s powerTier4=%s cataclysm OK (0 leaks)"
+		% [str(dugout_ok), str(opp_beacon_on), str(opp_beacon_off), str(pvt_ok)]
+	)
+
+	# 3) Spectacle HUD / HudNotifications / Rich Stage Summary Seam (0 Duplicate Banners)
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	popups.set_density(2)
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "combo_tier_reached", "tier": 4, "threshold": 100, "label": "100x FRENZY", "pos": opp_pos}, 2, 0, popups)
+	var cm_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("100X")
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "stadium_demolition_event", "pos": opp_pos, "destroyed_count": 320, "bonus_scrap": 900.0}, 2, 0, popups)
+	var cata_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("CATACLYSM")
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "golden_opportunity_spawned", "kind": 1, "name": "GOLDEN CORE", "pos": opp_pos, "ttl": 18.0}, 2, 0, popups)
+	var gspawn_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("GOLDEN CORE")
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "golden_opportunity_claimed", "kind": 1, "name": "GOLDEN CORE", "pos": opp_pos, "scrap_bonus": 1500.0, "detail": "GOLDEN JACKPOT!"}, 2, 0, popups)
+	var gclaim_world_only_ok: bool = (popups.get_active_count() >= 1 and not notifs._callout_active)
+	popups.clear_all()
+
+	main.hud._overlays.show_stage_summary({
+		"clear_sec": 24.5,
+		"voxels_destroyed": 4200,
+		"max_collapse": 680,
+		"best_combo": 55,
+		"is_new_record": false,
+		"max_ball_speed": 48.0,
+		"best_impact_scrap": 2400.0,
+		"mvp_worker": "Pro Slugger",
+		"has_replay_highlight": true,
+	})
+	var sum_txt: String = notifs._summary_sub.text
+	var summary_rich_ok: bool = (
+		notifs._summary_active
+		and sum_txt.contains("FASTEST 48 u/s")
+		and sum_txt.contains("MVP PRO SLUGGER")
+		and sum_txt.contains("[F6] INSTANT REPLAY")
+	)
+	await process_frame
+	_check(
+		cm_hud_ok and cata_hud_ok and gspawn_hud_ok and gclaim_world_only_ok and summary_rich_ok,
+		"M17 Spectacle HUD & Rich Stage Summary: combo=%s cata=%s gSpawn=%s gClaimWorldOnly=%s richSummary=%s"
+		% [str(cm_hud_ok), str(cata_hud_ok), str(gspawn_hud_ok), str(gclaim_world_only_ok), str(summary_rich_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

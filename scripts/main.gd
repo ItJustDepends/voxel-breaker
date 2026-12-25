@@ -548,7 +548,9 @@ func _set_paused(paused: bool) -> void:
 func _career_ok() -> bool:
 	return sim != null and mode_ctrl.can_modify_career_loadout()
 func _on_evolution_unlock_requested(id: String) -> void:
-	if _career_ok() and panel_deck.do_evolution_unlock(sim, hud, _get_steam_bridge(), id, _paused): _save_incremental_state()
+	if _career_ok() and panel_deck.do_evolution_unlock(sim, hud, _get_steam_bridge(), id, _paused):
+		if arena != null and arena.audio != null: arena.audio.play_organ_riff()
+		_save_incremental_state()
 func _on_evolution_select_requested(id: String) -> void:
 	if _career_ok() and panel_deck.do_evolution_select(sim, id): _save_incremental_state()
 func _on_prestige_node_buy_requested(id: String) -> void:

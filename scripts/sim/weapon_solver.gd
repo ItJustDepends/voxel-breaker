@@ -47,6 +47,8 @@ var has_hit_this_swing: bool = false
 var _hits_this_swing: int = 0
 var _alchemist_primer_idx: int = 0
 var _bunt_cooldown: float = 0.0
+var _combo_speed_mult: float = 1.0
+var _combo_crater_bonus: float = 0.0
 
 # Hold-to-Charge Swing state (0.0..1.0, tiers 0..3)
 var charge_held: bool = false
@@ -96,12 +98,19 @@ func reset() -> void:
 	has_hit_this_swing = false
 	_hits_this_swing = 0
 	_bunt_cooldown = 0.0
+	_combo_speed_mult = 1.0
+	_combo_crater_bonus = 0.0
 	charge_held = false
 	charge_time = 0.0
 	charge_ratio = 0.0
 	charge_tier = 0
 	_released_charge_ratio = 0.0
 	_released_charge_tier = 0
+
+
+func set_combo_momentum_bonuses(speed_mult: float, crater_bonus: float) -> void:
+	_combo_speed_mult = maxf(1.0, speed_mult)
+	_combo_crater_bonus = maxf(0.0, crater_bonus)
 
 
 func set_target(x: float, y: float) -> void:
@@ -752,12 +761,13 @@ func _try_resolve_swing_hit_3d(
 	if is_air_slam:
 		out_speed *= config.air_slam_speed_mult
 		hitstop += 0.015
+	out_speed *= _combo_speed_mult
 
 	var primer_elem: int = _apply_archetype_and_element_effects(ball, player, grade, rel_x, active_evolutions)
 	if grade == VoxelTypes.HitGrade.SWEET_SPOT:
 		charge_dmg_mult *= maxf(1.0, config.sweet_spot_dmg_mult)
 
-	var speed_cap: float = minf(max_out_spd * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
+	var speed_cap: float = minf(max_out_spd * _combo_speed_mult * (1.15 if (is_meteor_hit or charge_t >= 3) else 1.0), SweptPhysics.MAX_BALL_SPEED)
 	ball.forecourt_bounces = 0
 	ball.worker_shot = false
 	ball.last_hit_source = "player"
@@ -768,7 +778,7 @@ func _try_resolve_swing_hit_3d(
 	ball.split_gen = 0
 	ball.corridor_dmg_mult = 1.0
 	ball.corridor_gate_mask = 0
-	ball.crater_bonus = config.crater_bonus
+	ball.crater_bonus = config.crater_bonus + _combo_crater_bonus
 	ball.armor_pen_mult = config.armor_pen_mult
 	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0

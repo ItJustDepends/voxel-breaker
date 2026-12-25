@@ -22,6 +22,7 @@ const BiomeAtmo := preload("res://scripts/view/biome_atmosphere.gd")
 const DemoProps := preload("res://scripts/view/demo_props_view.gd")
 const Clubhouse3d := preload("res://scripts/view/clubhouse_3d_view.gd")
 const StageEditor := preload("res://scripts/view/stage_editor_view.gd")
+const DugoutHQ := preload("res://scripts/view/dugout_evolution_view.gd")
 
 const VOID_SWIRL_INTERVAL: float = 0.06
 const VOID_RUBBLE_RADIUS_MULT: float = 1.25
@@ -67,6 +68,7 @@ var _biome_atmo: BiomeAtmo
 var _demo_props_view: DemoProps
 var _clubhouse_3d: Clubhouse3d
 var _stage_editor: StageEditor
+var _dugout_hq: DugoutHQ
 var _last_grid: VoxelGrid
 var _finisher_armed := false
 var _finisher_target := Vector3.ZERO
@@ -102,6 +104,7 @@ func _resolve_nodes() -> void:
 	_boss_rig = _cn(null, "BossRigOverlay", BossRig.new); _corridor_view = _cn(null, "CorridorPowerupView", CorridorView.new)
 	_biome_atmo = _cn(null, "BiomeAtmosphere", BiomeAtmo.new); _demo_props_view = _cn(null, "DemoPropsView", DemoProps.new)
 	_clubhouse_3d = _cn(null, "Clubhouse3dView", Clubhouse3d.new); _stage_editor = _cn(null, "StageEditorView", StageEditor.new)
+	_dugout_hq = _cn(null, "DugoutEvolutionView", DugoutHQ.new)
 
 
 func _cn(existing: Node, node_name: String, factory: Callable) -> Variant:
@@ -160,6 +163,7 @@ func get_corridor_view() -> CorridorView: _ensure_built(); return _corridor_view
 func get_biome_atmosphere() -> BiomeAtmo: _ensure_built(); return _biome_atmo
 func get_demo_props_view() -> DemoProps: _ensure_built(); return _demo_props_view
 func get_clubhouse_3d_view() -> Clubhouse3d: _ensure_built(); return _clubhouse_3d
+func get_dugout_view() -> DugoutHQ: _ensure_built(); return _dugout_hq
 func set_clubhouse_3d_mode(active: bool, sim: GameSim = null) -> void:
 	_ensure_built(); if active and _stage_editor.is_active(): _stage_editor.set_active(false)
 	_clubhouse_3d.set_active(active, sim); if active: _clubhouse_3d.apply_camera(_camera)
@@ -197,25 +201,9 @@ func _rebuild_scenic_skirt(biome_id: int, plot_tier: int = 2) -> void:
 	if _scenic_skirt_node != null and is_instance_valid(_scenic_skirt_node): _scenic_skirt_node.queue_free(); _scenic_skirt_node = null
 	var built := false; var sd: Dictionary = DioramaKit.build_scenic_skirt(biome_id, plot_tier)
 	if not sd.is_empty():
-		var mm: MultiMeshInstance3D = _build_scenic_skirt_multimesh(sd)
+		var mm: MultiMeshInstance3D = DugoutHQ.build_scenic_skirt_multimesh(sd)
 		if mm != null: _scenic_skirt_node = mm; _scenic_root.add_child(_scenic_skirt_node); built = true
 	_fallback_apron.visible = not built
-
-
-func _build_scenic_skirt_multimesh(data: Dictionary) -> MultiMeshInstance3D:
-	var xfs_v: Variant = data.get("transforms", [])
-	if not (xfs_v is Array) or (xfs_v as Array).is_empty(): return null
-	var xfs: Array = xfs_v; var n: int = xfs.size()
-	var cols: PackedColorArray = data.get("colors", PackedColorArray()); var ems: PackedFloat32Array = data.get("emissive", PackedFloat32Array())
-	var ub := BoxMesh.new(); ub.size = Vector3.ONE; var sh := Shader.new()
-	sh.code = "shader_type spatial;\nrender_mode blend_mix,depth_draw_opaque,cull_back,diffuse_lambert,specular_schlick_ggx;\nuniform float u_inv_vs=2.1333333;\nvarying flat vec3 v_col;varying flat float v_emit;varying vec3 v_wp;varying flat vec3 v_wn;\nfloat h31(vec3 p){p=fract(p*vec3(.1031,.103,.0973));p+=dot(p,p.yxz+33.33);return fract((p.x+p.y)*p.z);}\nvoid vertex(){v_col=COLOR.rgb;v_emit=INSTANCE_CUSTOM.r;v_wp=(MODEL_MATRIX*vec4(VERTEX,1.)).xyz;v_wn=normalize((MODEL_MATRIX*vec4(NORMAL,0.)).xyz);}\nvoid fragment(){float j=(h31(floor((v_wp-v_wn*.01)*u_inv_vs))-.5)*.1;ALBEDO=clamp(v_col*(1.+j)*(1.+v_wn.y*.06-abs(v_wn.x)*.03),vec3(0.),vec3(1.));ROUGHNESS=v_emit>.05?.25:.9;METALLIC=0.;SPECULAR=.14;EMISSION=v_col*v_emit;}\n"
-	var sm := ShaderMaterial.new(); sm.shader = sh; sm.set_shader_parameter("u_inv_vs", 1.0 / maxf(0.05, float(data.get("voxel_size", VoxelTypes.GRID_VOXEL_SIZE)))); ub.material = sm
-	var mm := MultiMesh.new(); mm.transform_format = MultiMesh.TRANSFORM_3D; mm.use_colors = true; mm.use_custom_data = true; mm.mesh = ub; mm.instance_count = n
-	for i: int in range(n):
-		mm.set_instance_transform(i, xfs[i]); mm.set_instance_color(i, cols[i] if i < cols.size() else Color(0.55, 0.52, 0.46)); mm.set_instance_custom_data(i, Color(ems[i] if i < ems.size() else 0.0, 0, 0, 0))
-	var mmi := MultiMeshInstance3D.new(); mmi.name = "ScenicVoxelSkirtMM"; mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; mmi.custom_aabb = AABB(Vector3(-48,-2,-78), Vector3(96,34,102))
-	return mmi
 
 
 func setup_from_sim(sim: GameSim) -> void:
@@ -266,7 +254,7 @@ func sync_from_sim(sim: GameSim, events: Array[Dictionary], render_dt: float) ->
 	_trophy_shelf.tick(dt); _boss_rig.sync_from_boss_snapshot(sim.get_boss_snapshot(), sim.grid, dt)
 	if sim.corridor != null: _corridor_view.sync_from_snapshot(sim.corridor.get_snapshot(), dt)
 	if sim.demo_props != null: _demo_props_view.sync_from_snapshot(sim.demo_props.get_snapshot(), dt, _debris_vfx)
-	_biome_atmo.tick(dt); _sync_finisher_vfx(sim, dt); _debris_vfx.tick(dt); _audio.flush_frame_destruction(); _audio.tick(dt)
+	_biome_atmo.tick(dt); _dugout_hq.sync_m17_frame(sim, dt, _debris_vfx, _audio); _sync_finisher_vfx(sim, dt); _debris_vfx.tick(dt); _audio.flush_frame_destruction(); _audio.tick(dt)
 	_ball_swarm.update_core_beacons(sim, _time_elapsed); _ball_swarm.update_called_shot_beacon(sim.grid, sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, _time_elapsed)
 	_sync_swarm_and_cam(sim, dt, true)
 
@@ -299,12 +287,13 @@ func _sync_tiers(sim: GameSim, announce: bool) -> void:
 		e.get_level("crew_rookie_batter") + e.get_level("crew_pro_slugger"), e.get_level("crew_orbital_beam"), _tier_cache
 	)
 	if bool(res["bat_changed"]):
-		_player_rig.set_visual_tier(_tier_cache[0])
+		_player_rig.set_visual_tier(_tier_cache[0]); _debris_vfx.set_power_visual_tier(_tier_cache[0])
 		if announce and bool(res["bat_evolved"]): _debris_vfx.spawn_tier_evolution_burst(_player_rig.global_position, _tier_cache[0]); _audio.play_tier_evolution(_tier_cache[0])
 	if bool(res["crew_changed"]):
 		_worker_pool.set_visual_tiers(_tier_cache[1], _tier_cache[2], _tier_cache[3])
 		var ev_t: int = int(res["crew_evolved"])
 		if announce and ev_t >= 0: _debris_vfx.spawn_tier_evolution_burst(_player_rig.global_position, ev_t); _audio.play_tier_evolution(ev_t)
+	_dugout_hq.sync_from_sim(sim, _tier_cache[0])
 
 
 func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
@@ -315,6 +304,7 @@ func _process_events(sim: GameSim, events: Array[Dictionary]) -> void:
 		if _handle_element_event(ev, ev_type, caps): continue
 		if _corridor_view.handle_m10_event(ev, ev_type, ppos, _debris_vfx, _audio, _cam_ctrl, _cinematics): continue
 		if _demo_props_view.handle_m11_event(ev, ev_type, _debris_vfx, _audio, _cam_ctrl, _rubble_sim): continue
+		if _dugout_hq.handle_m17_event(ev, ev_type, _debris_vfx, _audio, _cam_ctrl, _rubble_sim): continue
 		_handle_stage_event(ev, ev_type, is_farm)
 
 
@@ -353,7 +343,7 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 			vfx.spawn_collapse_dust(pos, count, spread_x); aud.play_collapse(pos, count, int(ev.get("dominant_mat", VoxelTypes.AudioMaterial.STONE)), spread_x); cam.add_trauma(clampf(float(count) * 0.004, 0.14, 0.48))
 			if count >= BalCfg.COLLAPSE_PULLBACK_MIN_VOXELS:
 				_cinematics.trigger_collapse(count, bool(ev.get("is_farm_repeat", is_farm))); vfx.spawn_collapse_dust_vents(pos, spread_x, count); vfx.spawn_shockwave_ripple(pos, clampf(spread_x * 1.4, 4.0, 10.0))
-				aud.play_cascade_bass(count, pos); aud.play_shockwave_ripple(clampf(float(count) / 260.0, 0.7, 1.5), pos)
+				aud.play_cascade_bass(count, pos); aud.play_shockwave_ripple(clampf(float(count) / 260.0, 0.7, 1.5), pos); aud.play_stadium_horn(pos)
 			_xray_view.mark_dirty()
 		"bat_hit":
 			var grade: int = int(ev.get("grade", VoxelTypes.HitGrade.GOOD)); var meteor: bool = bool(ev.get("meteor", false))
@@ -442,10 +432,10 @@ func _handle_stage_event(ev: Dictionary, ev_type: String, is_farm: bool) -> void
 		"called_shot_hit": vfx.spawn_golden_burst(pos); cam.add_trauma(0.28); cam.add_fov_punch(1.25)
 		"final_core_shatter":
 			if _cinematics.trigger_final_core_slowmo(bool(ev.get("is_farm_repeat", is_farm))): aud.play_final_core_slowmo()
-		"finisher_armed": _finisher_armed = true; _finisher_target = pos; aud.play_finisher_armed(pos); cam.add_trauma(0.18)
+		"finisher_armed": _finisher_armed = true; _finisher_target = pos; aud.play_finisher_armed(pos); aud.play_crowd_gasp(pos); cam.add_trauma(0.18)
 		"demolition_finisher_triggered":
 			_finisher_armed = false; vfx.spawn_finisher_climax(pos); _cinematics.trigger_finisher_climax(bool(ev.get("is_farm_repeat", is_farm)))
-			_forward_rubble_list(ev, pos, 9.0); aud.play_finisher_climax(pos); cam.add_trauma(0.52); cam.add_fov_punch(1.85)
+			_forward_rubble_list(ev, pos, 9.0); aud.play_finisher_climax(pos); aud.play_stadium_horn(pos); cam.add_trauma(0.52); cam.add_fov_punch(1.85)
 		"stage_record", "new_record", "stage_new_record": aud.play_record_fanfare()
 		"tier_evolution", "tier_evolved": var et: int = int(ev.get("tier", 1)); vfx.spawn_tier_evolution_burst(ev.get("pos", ppos), et); aud.play_tier_evolution(et)
 		"evolution_unlocked": vfx.spawn_tier_evolution_burst(ev.get("pos", ppos), clampi(int(ev.get("tier", 1)) + 1, 1, 5)); aud.play_evolution_unlock(); cam.add_trauma(0.16)
@@ -491,7 +481,7 @@ func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 			else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(cnt, 48), 8.2, 1.8, false)
 			if bool(d.get("crushes_structure", false)) and sim != null: sim.apply_collapse_crush_impact(pos, cnt); _xray_view.mark_dirty()
 			_audio.play_collapse(pos, cnt, VoxelTypes.AudioMaterial.STONE, sp); _audio.play_rubble_settle(pos); _cam_ctrl.add_trauma(0.28)
-		elif t == "collapse_creak": _audio.play_structure_creak(pos)
+		elif t == "collapse_creak": _audio.play_structure_creak(pos); _audio.play_crowd_gasp(pos)
 		elif t == "collapse_topple_dust": _debris_vfx.emit_collapse_dust_cloud(pos, float(d.get("spread_x", 2.8)), Color(0.64, 0.60, 0.54), mini(14, maxi(6, cnt / 10)))
 		elif t == "collapse_dust": _debris_vfx.spawn_collapse_dust(pos, 4, 1.6)
 

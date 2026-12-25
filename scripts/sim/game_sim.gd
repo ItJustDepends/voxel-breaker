@@ -27,6 +27,8 @@ const DpsDummySimScript := preload("res://scripts/sim/dps_dummy_sim.gd")
 const VoxelDestructionScript := preload("res://scripts/sim/voxel_destruction.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 const DemolitionFinisherSystemScript := preload("res://scripts/sim/demolition_finisher_system.gd")
+const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
+const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -61,6 +63,8 @@ var auto_foreman: AutoForemanScript
 var corridor: CorridorPowerupSystemScript
 var demo_props: DemoPropsSystemScript
 var finisher: DemolitionFinisherSystemScript
+var combo_momentum: ComboMomentumSystemScript
+var opportunities: GoldenOpportunitySystemScript
 var trials: MasteryTrialStateScript
 var dps_dummy: DpsDummySimScript
 var active_modifier_id: String = ""
@@ -159,6 +163,9 @@ var stage_elapsed_sec: float = 0.0
 var stage_voxels_destroyed: int = 0
 var stage_max_collapse: int = 0
 var stage_best_combo: int = 0
+var stage_max_ball_speed: float = 0.0
+var stage_best_impact_scrap: float = 0.0
+var stage_worker_scrap: Dictionary = {}
 var is_farm_repeat: bool = false
 var grid_rebuilt: bool = false
 
@@ -190,6 +197,8 @@ func _init() -> void:
 	corridor = CorridorPowerupSystemScript.new()
 	demo_props = DemoPropsSystemScript.new()
 	finisher = DemolitionFinisherSystemScript.new()
+	combo_momentum = ComboMomentumSystemScript.new()
+	opportunities = GoldenOpportunitySystemScript.new()
 	trials = MasteryTrialStateScript.new()
 	dps_dummy = DpsDummySimScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
@@ -622,7 +631,8 @@ func step(dt: float) -> Array[Dictionary]:
 		_ingestor.ingest_player_events(self, player_evs, events)
 
 	var core_positions: Array[Vector3] = grid.get_core_world_positions()
-	var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER)
+	var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER) or opportunities.is_supply_cache_active()
+	weapon_solver.set_combo_momentum_bonuses(combo_momentum.get_ball_speed_mult(), combo_momentum.get_explosive_crater_bonus())
 	var crew_dps_bonus: float = economy.ema_scrap_per_sec * economy.cached_crew_dps_share * 0.002
 	var veteran_mult: float = economy.get_veteran_blitz_mult(stage_number)
 	var player_power_mult: float = economy.cached_ball_dmg * economy.cached_player_swing_mult * economy.cached_frenzy_swing_mult * veteran_mult + crew_dps_bonus
@@ -648,6 +658,11 @@ func step(dt: float) -> Array[Dictionary]:
 	corridor.step(self, dt, events)
 	demo_props.observe_events(self, events)
 	demo_props.step(self, dt, events)
+	combo_momentum.step(dt)
+	opportunities.step(self, dt, events)
+	for b_spd: VoxelTypes.BallState in balls:
+		if b_spd.active and b_spd.speed > stage_max_ball_speed:
+			stage_max_ball_speed = b_spd.speed
 
 	_pinata_sys.step(self, dt, events)
 	_ingestor.step_relic_auto_refinery(self, dt, events)
@@ -744,6 +759,7 @@ func _step_world_destruction_and_hazards(dt: float, events: Array[Dictionary]) -
 			stage_voxels_destroyed += f_cnt
 			fev["scrap_add"] = _award_voxel_scrap(float(f_cnt) * 0.45, 1.0, "crew")
 			events.append(fev)
+			opportunities.try_claim_at(self, fev.get("pos", Vector3.ZERO), events)
 			if finisher.armed:
 				finisher.try_execute_on_hit(self, fev.get("pos", finisher.target_pos), events)
 
@@ -1006,11 +1022,16 @@ func _reset_stage_counters() -> void:
 	grid_rebuilt = true
 	demo_props.scan_stage_props(grid, stage_meta.biome_id)
 	finisher.reset()
+	combo_momentum.reset()
+	opportunities.reset(stage_meta.seed if stage_meta != null else (1001 + stage_number * 7919))
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0
 	stage_max_collapse = 0
 	stage_best_combo = 0
+	stage_max_ball_speed = 0.0
+	stage_best_impact_scrap = 0.0
+	stage_worker_scrap.clear()
 	is_farm_repeat = (stage_number <= economy.highest_stage_cleared)
 	_final_core_shatter_emitted = false
 	hitstop_timer = 0.0
@@ -1065,11 +1086,28 @@ func _register_brick_break_score(base_score: int, is_player_source: bool = true)
 	return awarded
 
 
+func record_impact_scrap(amount: float, contributor: String = "Player") -> void:
+	if amount <= 0.0: return
+	if amount > stage_best_impact_scrap: stage_best_impact_scrap = amount
+	stage_worker_scrap[contributor] = float(stage_worker_scrap.get(contributor, 0.0)) + amount
+
+
+func get_stage_mvp_worker() -> String:
+	var best_name: String = "Player"
+	var best_val: float = -1.0
+	for k: Variant in stage_worker_scrap.keys():
+		var v: float = float(stage_worker_scrap[k])
+		if v > best_val:
+			best_val = v; best_name = str(k)
+	return best_name
+
+
 func _award_voxel_scrap(base_points: float, source_mult: float, source_tag: String = "voxels") -> float:
 	if economy == null or base_points <= 0.0:
 		return 0.0
 	var tier_scale: float = pow(1.38, float(maxi(0, material_tier - 1)))
-	return economy.add_scrap(base_points * tier_scale * get_active_modifier_scrap_mult(), source_mult, source_tag)
+	var combo_m: float = combo_momentum.get_scrap_mult() if (combo_momentum != null and source_tag == "manual") else 1.0
+	return economy.add_scrap(base_points * tier_scale * get_active_modifier_scrap_mult(), source_mult * combo_m, source_tag)
 
 
 func _get_effective_crater_mult() -> float:
@@ -1084,6 +1122,8 @@ func _get_superconduct_grid_mult() -> float:
 
 
 func _break_player_combo(out_events: Array[Dictionary]) -> void:
+	if combo_momentum != null:
+		combo_momentum.on_combo_broken()
 	if combo > 0:
 		var prev: int = combo
 		combo = 0

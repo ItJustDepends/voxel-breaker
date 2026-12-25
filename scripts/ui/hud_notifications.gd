@@ -287,20 +287,32 @@ func show_stage_summary(ev: Dictionary) -> void:
 	var best_cmb: int = int(ev.get("best_combo", 0))
 	var is_rec: bool = bool(ev.get("is_new_record", false))
 	var c_bonus: float = float(ev.get("contract_bonus", 0.0))
+	var max_spd: float = float(ev.get("max_ball_speed", 0.0))
+	var best_imp: float = float(ev.get("best_impact_scrap", 0.0))
+	var mvp: String = str(ev.get("mvp_worker", ""))
+	var has_rep: bool = bool(ev.get("has_replay_highlight", false))
 	if clear_sec <= 0.0 and vox <= 0:
 		return
-	_summary_title.text = "★ NEW PERSONAL RECORD! · CLEARED IN %.1fs" % clear_sec if is_rec else "STAGE DEMOLITION SUMMARY · %.1fs" % clear_sec
+	_summary_title.text = "★ NEW PERSONAL RECORD! · CLEARED IN %.1fs" % clear_sec if is_rec else "STAGE DEMOLITION REPORT · %.1fs" % clear_sec
 	_summary_title.add_theme_color_override("font_color", COL_GOLD if is_rec else COL_CYAN)
 	var parts := PackedStringArray()
 	parts.append("%s VOXELS" % BigNumScript.fmt(float(vox)))
 	if max_col > 0:
 		parts.append("MAX COLLAPSE %d" % max_col)
+	if max_spd > 0.0:
+		parts.append("FASTEST %.0f u/s" % max_spd)
+	if best_imp > 0.0:
+		parts.append("BEST HIT %s" % BigNumScript.fmt(best_imp))
+	if not mvp.is_empty():
+		parts.append("MVP %s" % mvp.to_upper())
 	if best_cmb >= 2:
-		parts.append("BEST COMBO x%d" % best_cmb)
+		parts.append("BEST x%d" % best_cmb)
 	if c_bonus > 0.0:
 		parts.append("CONTRACT +%s" % BigNumScript.fmt(c_bonus))
-	_summary_sub.text = "   ·   ".join(parts)
-	_summary_timer = 3.8
+	if has_rep:
+		parts.append("[F6] INSTANT REPLAY")
+	_summary_sub.text = "  ·  ".join(parts)
+	_summary_timer = 4.6
 	_summary_panel.modulate.a = 1.0
 	_summary_wrap.visible = true
 	_summary_active = true
@@ -484,12 +496,41 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
+func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScript) -> Color:
+	match str(ev.get("type", "")):
+		"combo_tier_reached":
+			var thr: int = int(ev.get("threshold", 10))
+			var lbl: String = str(ev.get("label", ""))
+			var txt: String = "%dx COMBO · %s!" % [thr, lbl.to_upper()] if not lbl.is_empty() else "%dx COMBO TIER!" % thr
+			var col: Color = Color(1.0, 0.42, 0.76, 1.0) if thr >= 250 else (Color(1.0, 0.56, 0.16, 1.0) if thr >= 100 else COL_GOLD)
+			trigger_callout(txt, col, 6 if thr >= 100 else 5, 1.35 if thr >= 100 else 1.1)
+			return col
+		"stadium_demolition_event":
+			trigger_callout("250x GRAND SLAM CATACLYSM!", Color(1.0, 0.42, 0.76, 1.0), 8, 2.2)
+			return Color(1.0, 0.42, 0.76, 1.0)
+		"golden_opportunity_spawned":
+			trigger_callout("GOLDEN TARGET: %s!" % str(ev.get("name", "GOLDEN TARGET")).to_upper(), COL_GOLD, 5, 1.4)
+			return COL_GOLD
+		"golden_opportunity_claimed":
+			var detail: String = str(ev.get("detail", ""))
+			var g_scrap: float = float(ev.get("scrap_bonus", 0.0))
+			var g_name: String = str(ev.get("name", "GOLDEN")).to_upper()
+			var ptxt: String = detail if not detail.is_empty() else ("%s +%s!" % [g_name, BigNumScript.fmt(g_scrap)] if g_scrap > 0.0 else "%s CLAIMED!" % g_name)
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], ptxt, COL_GOLD, 24, 1.3, 4)
+			return COL_GOLD
+	return Color(-1.0, 0.0, 0.0, 0.0)
+
+
 func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: FloatingPopupsScript) -> Color:
 	## Routes sim events to callouts, banners & floating popups.
 	## Returns non-transparent hit-confirm Color if crosshair X should flash.
 	var m_col: Color = _handle_milestone_event_callout(ev, popups)
 	if m_col.r >= 0.0:
 		return m_col
+	var s_col: Color = _handle_spectacle_event_callout(ev, popups)
+	if s_col.r >= 0.0:
+		return s_col
 	var ev_type: String = str(ev.get("type", ""))
 	match ev_type:
 		"bat_hit":

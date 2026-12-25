@@ -39,6 +39,7 @@ func ingest_weapon_events(
 	for wev: Dictionary in weapon_evs:
 		var wtype: String = str(wev.get("type", ""))
 		if wtype == "bat_hit":
+			sim.stage_max_ball_speed = maxf(sim.stage_max_ball_speed, float(wev.get("speed", 0.0)))
 			var grade: int = int(wev.get("grade", 0))
 			if grade == VoxelTypes.HitGrade.SWEET_SPOT:
 				sim.sweet_spot_streak += 1
@@ -93,6 +94,7 @@ func ingest_worker_events(
 		if wet == "brick_break":
 			var awarded: int = sim._register_brick_break_score(int(we.get("score", 100)), false)
 			var scrap_g: float = sim._award_voxel_scrap(base_voxel_scrap_for_event(we), 1.0, "crew")
+			sim.record_impact_scrap(scrap_g, _crew_label(sim, we))
 			sim.stage_voxels_destroyed += 1
 			equipment_fx.record_voxels(sim, 1)
 			equipment_fx.record_material(sim, int(we.get("mat_id", 0)))
@@ -108,13 +110,17 @@ func ingest_worker_events(
 			var orb_cnt: int = maxi(40, int(we.get("destroyed_count", 80)))
 			sim.stage_voxels_destroyed += orb_cnt
 			equipment_fx.record_voxels(sim, orb_cnt)
-			we["scrap_add"] = sim._award_voxel_scrap(float(orb_cnt) * 0.75, 2.0, "crew")
+			var orb_s: float = sim._award_voxel_scrap(float(orb_cnt) * 0.75, 2.0, "crew")
+			we["scrap_add"] = orb_s
+			sim.record_impact_scrap(orb_s, "Orbital Strike")
 			out_events.append(we)
 		elif wet == "explosion":
 			var exp_cnt: int = maxi(6, int(we.get("destroyed_count", 16)))
 			sim.stage_voxels_destroyed += exp_cnt
 			equipment_fx.record_voxels(sim, exp_cnt)
-			we["scrap_add"] = sim._award_voxel_scrap(float(exp_cnt) * 0.45, 1.25, "crew")
+			var exp_s: float = sim._award_voxel_scrap(float(exp_cnt) * 0.45, 1.25, "crew")
+			we["scrap_add"] = exp_s
+			sim.record_impact_scrap(exp_s, _crew_label(sim, we))
 			out_events.append(we)
 		else:
 			if (wet == "worker_hit" or wet == "cannon_fire") and we.has("ball_id"):
@@ -176,6 +182,7 @@ func _ingest_phys_brick_break(
 	var base_v_scrap: float = base_voxel_scrap_for_event(ev)
 	var d_mult: float = clampf(float(ev.get("dmg_mult", 1.0)), 1.0, 20.0)
 	var scrap_gained: float = sim._award_voxel_scrap(base_v_scrap * (1.0 + 0.08 * log(d_mult)), 1.0, scrap_bucket)
+	sim.record_impact_scrap(scrap_gained, "Player" if is_player_hit else _crew_label(sim, ev))
 	var extra_v: int = 0
 	var crater_cells: Variant = ev.get("crater_cells", [])
 	if crater_cells is Array and not (crater_cells as Array).is_empty():
@@ -206,6 +213,8 @@ func _ingest_phys_brick_break(
 		evo_resolver.handle_special_brick_impact(sim, ev, true, out_events, self)
 		if is_player_hit:
 			equipment_fx.tick_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
+			sim.combo_momentum.evaluate_combo(sim, sim.combo, ev.get("pos", Vector3.ZERO), out_events)
+		sim.opportunities.try_claim_at(sim, ev.get("pos", Vector3.ZERO), out_events)
 		_try_execute_finisher_on_struct_event(sim, ev, out_events)
 
 
@@ -236,6 +245,7 @@ func _ingest_phys_brick_hit(
 		evo_resolver.handle_special_brick_impact(sim, ev, false, out_events, self)
 		if hit_src_h == "player":
 			equipment_fx.tick_demo_order(sim, ev.get("pos", Vector3.ZERO), out_events)
+		sim.opportunities.try_claim_at(sim, ev.get("pos", Vector3.ZERO), out_events)
 		_try_execute_finisher_on_struct_event(sim, ev, out_events)
 
 
@@ -273,7 +283,9 @@ func step_collapse(
 					sim.high_score = maxi(sim.high_score, sim.score)
 					cev["score_add"] = bonus
 					var eff_v: float = BalanceConfigScript.effective_collapse_scrap_voxels(cnt)
-					cev["scrap_add"] = sim._award_voxel_scrap(eff_v * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
+					var col_scrap: float = sim._award_voxel_scrap(eff_v * 0.5, sim.economy.get_avalanche_bonus_mult(), "manual")
+					cev["scrap_add"] = col_scrap
+					sim.record_impact_scrap(col_scrap, "Player")
 					sim.workers.shave_orbital_cooldown(2.0)
 					if sim.replay != null and sim.replay.is_recording() and cnt >= BalanceConfigScript.FALLING_BODY_VOXEL_THRESHOLD:
 						sim.replay.record_collapse_bookmark(sim.sim_tick, cnt, cev.get("center", sim.grid.last_blast_world))
@@ -475,6 +487,10 @@ func _emit_stage_clear_events(
 		"is_farm_repeat": sim.is_farm_repeat,
 		"contract_bonus": contract_bonus_scrap,
 		"crumbled": crumbled,
+		"max_ball_speed": sim.stage_max_ball_speed,
+		"best_impact_scrap": sim.stage_best_impact_scrap,
+		"mvp_worker": sim.get_stage_mvp_worker(),
+		"has_replay_highlight": sim.stage_max_collapse >= 100,
 	})
 	if is_new_record:
 		out_events.append({
@@ -925,6 +941,17 @@ func record_collection_collapse(sim: Variant, count: int) -> void:
 
 func record_collection_combo(sim: Variant, combo_val: int) -> void:
 	equipment_fx.record_combo(sim, combo_val)
+
+static func _crew_label(sim: Variant, ev: Dictionary) -> String:
+	var explicit: String = str(ev.get("worker_name", ""))
+	if not explicit.is_empty():
+		return explicit
+	if sim != null and sim.economy != null:
+		if sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER) > 0: return "Pro Slugger"
+		if sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0: return "Pitching Cannon"
+		if sim.economy.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) > 0: return "Rookie Batter"
+	return "Demolition Crew"
+
 
 static func base_voxel_scrap_for_event(ev: Dictionary) -> float:
 	return EquipmentEffectSystemScript.base_voxel_scrap_for_event(ev)

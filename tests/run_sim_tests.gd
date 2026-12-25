@@ -61,6 +61,8 @@ const VoxExporterScript := preload("res://scripts/levels/vox_exporter.gd")
 const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const InputRebindManagerScript := preload("res://scripts/steam/input_rebind_manager.gd")
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
+const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
+const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -104,6 +106,7 @@ func _init() -> void:
 	_test_milestone14_demolition_overhaul()
 	_test_milestone15_load_bearing_rotors_and_material_debris()
 	_test_milestone16_finisher_stage0_pacing_and_ascension_power()
+	_test_milestone17_spectacle_momentum_opportunities_and_telemetry()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -4550,6 +4553,195 @@ func _test_milestone16_finisher_stage0_pacing_and_ascension_power() -> void:
 		and econ_m16.get_equipped_item("bat") == "eq_bat_rebar_club",
 		"M16 Diminishing Collapse & Post-Asc Power: eff(40/400/1400)=(%.0f/%.1f/%.1f) crew=%d stipend=%.0f blitz=%.2fx/%.2fx bat=%s"
 		% [eff_40, eff_400, eff_1400, econ_m16.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER), econ_m16.scrap, blitz_stg1, blitz_stg8, econ_m16.get_equipped_item("bat")]
+	)
+
+
+# ==============================================================================
+# Milestone 17: Combo Momentum Escalation, Golden Opportunities & Stage Telemetry
+# ==============================================================================
+func _test_milestone17_spectacle_momentum_opportunities_and_telemetry() -> void:
+	# 1) ComboMomentumSystem: all 5 tiers (10x/25x/50x/100x/250x) + combo break & stage reload reset
+	var sim_cm := GameSim.new()
+	sim_cm.load_incremental_stage(0, 0, 1, false)
+	sim_cm.phase = VoxelTypes.GamePhase.PLAYING
+	var hit_p := Vector3(0.0, 6.0, -18.0)
+	var cm_evs: Array[Dictionary] = []
+
+	var t1: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 10, hit_p, cm_evs)
+	var t1_ok: bool = (
+		t1 == 1
+		and is_equal_approx(sim_cm.combo_momentum.get_scrap_mult(), 1.10)
+		and is_equal_approx(sim_cm.combo_momentum.get_ball_speed_mult(), 1.0)
+		and is_equal_approx(sim_cm.combo_momentum.get_explosive_crater_bonus(), 0.0)
+	)
+	var t2: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 25, hit_p, cm_evs)
+	var t2_ok: bool = (t2 == 2 and is_equal_approx(sim_cm.combo_momentum.get_ball_speed_mult(), 1.25))
+
+	var t3: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 50, hit_p, cm_evs)
+	var t3_ok: bool = (t3 == 3 and is_equal_approx(sim_cm.combo_momentum.get_explosive_crater_bonus(), 1.6))
+
+	var balls_before_frenzy: int = sim_cm._count_active_balls()
+	var t4: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 100, hit_p, cm_evs)
+	var balls_after_frenzy: int = sim_cm._count_active_balls()
+	var snap_t4: Dictionary = sim_cm.combo_momentum.get_snapshot()
+	var t4_ok: bool = (
+		t4 == 4
+		and is_equal_approx(float(snap_t4.get("multiball_timer", 0.0)), 12.0)
+		and int(snap_t4.get("bonus_balls", 0)) == 6
+		and balls_after_frenzy >= balls_before_frenzy + 6
+		and balls_after_frenzy <= 50
+	)
+
+	var t5: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 250, hit_p, cm_evs)
+	var tier_ev_cnt: int = 0
+	var saw_cataclysm: bool = false
+	var cata_vox: int = 0
+	var cata_scrap: float = 0.0
+	for ev: Dictionary in cm_evs:
+		var et: String = str(ev.get("type", ""))
+		if et == "combo_tier_reached":
+			tier_ev_cnt += 1
+		elif et == "stadium_demolition_event":
+			saw_cataclysm = true
+			cata_vox = int(ev.get("destroyed_count", 0))
+			cata_scrap = float(ev.get("bonus_scrap", 0.0))
+	var t5_ok: bool = (t5 == 5 and tier_ev_cnt == 5 and saw_cataclysm and cata_vox > 0 and cata_scrap > 0.0)
+
+	# Break combo -> tier resets cleanly to 0; stage reload clears frenzy timer & bonus balls
+	sim_cm.combo_momentum.evaluate_combo(sim_cm, 0, hit_p, cm_evs)
+	var break_ok: bool = (
+		sim_cm.combo_momentum.tier == 0
+		and is_equal_approx(sim_cm.combo_momentum.get_scrap_mult(), 1.0)
+		and is_equal_approx(sim_cm.combo_momentum.get_ball_speed_mult(), 1.0)
+		and is_equal_approx(sim_cm.combo_momentum.get_explosive_crater_bonus(), 0.0)
+	)
+	sim_cm.load_incremental_stage(0, 0, 1, false)
+	var reload_ok: bool = (
+		sim_cm.combo_momentum.tier == 0
+		and is_equal_approx(sim_cm.combo_momentum.multiball_timer, 0.0)
+		and sim_cm.combo_momentum.bonus_balls_active == 0
+	)
+	_assert(
+		t1_ok and t2_ok and t3_ok and t4_ok and t5_ok and break_ok and reload_ok,
+		"M17 ComboMomentumSystem: 5 tiers=%s/%s/%s/%s/%s (balls=%d->%d cata=%dvox/+%.0fSCR) break=%s reload=%s"
+		% [str(t1_ok), str(t2_ok), str(t3_ok), str(t4_ok), str(t5_ok), balls_before_frenzy, balls_after_frenzy, cata_vox, cata_scrap, str(break_ok), str(reload_ok)]
+	)
+
+	# 2) GoldenOpportunitySystem: surface spawn, TTL expiry, Gold Rush 1.8x rate & all 4 claim kinds (0 new currencies)
+	var sim_op := GameSim.new()
+	sim_op.load_incremental_stage(0, 0, 1, false)
+	sim_op.phase = VoxelTypes.GamePhase.PLAYING
+	sim_op.economy.ledger.grant_raw("relics", 1.0, "test")
+	var op_evs: Array[Dictionary] = []
+
+	# Gold Rush spawn acceleration (1.8x)
+	sim_op.active_modifier_id = ""
+	sim_op.opportunities.spawn_timer = 30.0
+	sim_op.opportunities.step(sim_op, 5.0, op_evs)
+	var norm_delta: float = 30.0 - sim_op.opportunities.spawn_timer
+	sim_op.active_modifier_id = "gold_rush"
+	sim_op.opportunities.spawn_timer = 30.0
+	sim_op.opportunities.step(sim_op, 5.0, op_evs)
+	var rush_delta: float = 30.0 - sim_op.opportunities.spawn_timer
+	var rush_rate_ok: bool = absf((rush_delta / maxf(0.01, norm_delta)) - 1.8) < 0.02
+	sim_op.active_modifier_id = ""
+
+	# Surface spawn (y >= 4), miss outside 3.2u, expire at TTL
+	op_evs.clear()
+	var spawned_ok: bool = sim_op.opportunities.spawn_opportunity(sim_op, GoldenOpportunitySystemScript.OpportunityKind.GOLDEN_CORE, op_evs)
+	var spawn_y_ok: bool = sim_op.opportunities.cell.y >= 4 and sim_op.opportunities.active
+	var saw_spawn_ev: bool = (not op_evs.is_empty() and str(op_evs[0].get("type", "")) == "golden_opportunity_spawned")
+	var far_miss: bool = not sim_op.opportunities.try_claim_at(sim_op, sim_op.opportunities.pos + Vector3(6.0, 0.0, 0.0), op_evs)
+	sim_op.opportunities.step(sim_op, 19.0, op_evs)
+	var ttl_expired_ok: bool = not sim_op.opportunities.active
+
+	# Claim 1: GOLDEN_CORE (finite capped Scrap)
+	op_evs.clear()
+	sim_op.opportunities.spawn_opportunity(sim_op, GoldenOpportunitySystemScript.OpportunityKind.GOLDEN_CORE, op_evs)
+	var gc_claimed: bool = sim_op.opportunities.try_claim_at(sim_op, sim_op.opportunities.pos, op_evs)
+	var gc_scrap: float = 0.0
+	for ev: Dictionary in op_evs:
+		if str(ev.get("type", "")) == "golden_opportunity_claimed":
+			gc_scrap = float(ev.get("scrap_bonus", 0.0))
+	var gc_ok: bool = gc_claimed and gc_scrap > 0.0 and is_finite(gc_scrap) and gc_scrap <= GoldenOpportunitySystemScript.MAX_FINITE_SCRAP_PAYOUT
+
+	# Claim 2: UNSTABLE_REACTOR (3 staggered chain blasts)
+	op_evs.clear()
+	sim_op.opportunities.spawn_opportunity(sim_op, GoldenOpportunitySystemScript.OpportunityKind.UNSTABLE_REACTOR, op_evs)
+	var ur_claimed: bool = sim_op.opportunities.try_claim_at(sim_op, sim_op.opportunities.pos, op_evs)
+	for _s: int in range(10):
+		sim_op.opportunities.step(sim_op, 0.05, op_evs)
+	var reactor_blasts: int = 0
+	var reactor_vox: int = 0
+	for ev: Dictionary in op_evs:
+		if str(ev.get("type", "")) == "explosion":
+			reactor_blasts += 1
+			reactor_vox += int(ev.get("destroyed_count", 0))
+	var ur_ok: bool = ur_claimed and reactor_blasts >= 3 and reactor_vox > 0
+
+	# Claim 3: SUPPLY_CACHE (12s Super-Charge + elem swings + 4 temp balls <= 50)
+	op_evs.clear()
+	var sc_balls0: int = sim_op._count_active_balls()
+	sim_op.opportunities.spawn_opportunity(sim_op, GoldenOpportunitySystemScript.OpportunityKind.SUPPLY_CACHE, op_evs)
+	var sc_claimed: bool = sim_op.opportunities.try_claim_at(sim_op, sim_op.opportunities.pos, op_evs)
+	var sc_balls1: int = sim_op._count_active_balls()
+	var sc_ok: bool = (
+		sc_claimed
+		and sim_op.opportunities.is_supply_cache_active()
+		and sim_op.player.state.bat_element != VoxelTypes.Element.NONE
+		and sim_op.player.state.bat_elem_swings >= 6
+		and sc_balls1 >= sc_balls0 + 4
+		and sc_balls1 <= 50
+	)
+
+	# Claim 4: TREASURE_VAULT (Core Shards + Relics when unlocked, strictly 5 currencies)
+	op_evs.clear()
+	sim_op.opportunities.spawn_opportunity(sim_op, GoldenOpportunitySystemScript.OpportunityKind.TREASURE_VAULT, op_evs)
+	var tv_claimed: bool = sim_op.opportunities.try_claim_at(sim_op, sim_op.opportunities.pos, op_evs)
+	var tv_shards: int = 0
+	var tv_relics: int = 0
+	for ev: Dictionary in op_evs:
+		if str(ev.get("type", "")) == "golden_opportunity_claimed":
+			tv_shards = int(ev.get("shards_bonus", 0))
+			tv_relics = int(ev.get("relics_bonus", 0))
+	var tv_ok: bool = tv_claimed and tv_shards >= 3 and tv_shards <= 8 and tv_relics >= 1 and tv_relics <= 2
+	var five_curr_ok: bool = (CurrencyLedgerScript.IDS.size() == 5)
+	_assert(
+		rush_rate_ok and spawned_ok and spawn_y_ok and saw_spawn_ev and far_miss and ttl_expired_ok
+		and gc_ok and ur_ok and sc_ok and tv_ok and five_curr_ok,
+		"M17 GoldenOpportunitySystem: rush1.8x=%s spawn(y>=4)=%s ttl=%s kinds=(GC=%.0f UR=%dx/%dvox SC=%d->%d TV=+%dS/+%dR) curr=%d"
+		% [str(rush_rate_ok), str(spawn_y_ok), str(ttl_expired_ok), gc_scrap, reactor_blasts, reactor_vox, sc_balls0, sc_balls1, tv_shards, tv_relics, CurrencyLedgerScript.IDS.size()]
+	)
+
+	# 3) Rich Stage Report Telemetry on stage_clear (max_ball_speed, best_impact_scrap, mvp_worker, has_replay_highlight)
+	var sim_tel := GameSim.new()
+	sim_tel.load_incremental_stage(0, 0, 1, false)
+	sim_tel.phase = VoxelTypes.GamePhase.PLAYING
+	sim_tel.stage_max_ball_speed = 46.5
+	sim_tel.record_impact_scrap(1850.0, "Pro Slugger")
+	sim_tel.record_impact_scrap(420.0, "Player")
+	sim_tel.stage_max_collapse = 140
+	for wpos: Vector3 in sim_tel.grid.get_core_world_positions():
+		sim_tel.grid.damage_cell(sim_tel.grid.world_to_cell(wpos), 999, true)
+	var clear_ev: Dictionary = {}
+	for _t: int in range(4):
+		for ev: Dictionary in sim_tel.step(DT):
+			if str(ev.get("type", "")) == "stage_clear":
+				clear_ev = ev
+				break
+		if not clear_ev.is_empty():
+			break
+	var tel_ok: bool = (
+		not clear_ev.is_empty()
+		and float(clear_ev.get("max_ball_speed", 0.0)) >= 46.5
+		and float(clear_ev.get("best_impact_scrap", 0.0)) >= 1850.0
+		and str(clear_ev.get("mvp_worker", "")) == "Pro Slugger"
+		and bool(clear_ev.get("has_replay_highlight", false))
+	)
+	_assert(
+		tel_ok,
+		"M17 Stage Report Telemetry: spd=%.1f bestHit=%.0f mvp=%s replayHighlight=%s"
+		% [float(clear_ev.get("max_ball_speed", 0.0)), float(clear_ev.get("best_impact_scrap", 0.0)), str(clear_ev.get("mvp_worker", "")), str(clear_ev.get("has_replay_highlight", false))]
 	)
 
 

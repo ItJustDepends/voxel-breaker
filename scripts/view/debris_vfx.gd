@@ -105,6 +105,15 @@ var _finisher_needle: MeshInstance3D
 var _finisher_needle_mat: StandardMaterial3D
 var _finisher_dust_accum: float = 0.0
 
+# Pooled 3D Golden Opportunity Target Beacon (hidden & 0 draw calls when inactive)
+var _opp_beacon: Node3D
+var _opp_diamond: MeshInstance3D
+var _opp_diamond_mat: StandardMaterial3D
+var _opp_halo: MeshInstance3D
+var _opp_halo_mat: StandardMaterial3D
+var _opp_kind_cached: int = -1
+var _power_visual_tier: int = 0
+
 var _time: float = 0.0
 
 
@@ -125,6 +134,7 @@ func _ensure_initialized() -> void:
 	_setup_shockwaves()
 	_setup_orbital_beams()
 	_setup_finisher_beacon()
+	_setup_opportunity_beacon()
 
 
 func set_rubble_sim(sim_node: Node) -> void:
@@ -133,6 +143,14 @@ func set_rubble_sim(sim_node: Node) -> void:
 
 func set_player_guard_pos(pos: Vector3) -> void:
 	_player_guard_pos = pos
+
+
+func set_power_visual_tier(tier: int) -> void:
+	_power_visual_tier = clampi(tier, 0, 5)
+
+
+func get_power_visual_tier() -> int:
+	return _power_visual_tier
 
 
 func set_quality_tier(tier: int) -> void:
@@ -597,6 +615,49 @@ func _setup_finisher_beacon() -> void:
 	_finisher_beacon.add_child(_finisher_needle)
 
 
+func _setup_opportunity_beacon() -> void:
+	_opp_beacon = Node3D.new()
+	_opp_beacon.name = "GoldenOpportunityBeacon"
+	_opp_beacon.visible = false
+	add_child(_opp_beacon)
+
+	var dia_mesh := SphereMesh.new()
+	dia_mesh.radius = 0.85
+	dia_mesh.height = 1.95
+	dia_mesh.radial_segments = 4
+	dia_mesh.rings = 2
+	_opp_diamond_mat = StandardMaterial3D.new()
+	_opp_diamond_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_opp_diamond_mat.albedo_color = Color(1.0, 0.88, 0.22)
+	_opp_diamond_mat.emission_enabled = true
+	_opp_diamond_mat.emission = Color(1.0, 0.84, 0.16)
+	_opp_diamond_mat.emission_energy_multiplier = 2.6
+	_opp_diamond = MeshInstance3D.new()
+	_opp_diamond.name = "OpportunityDiamond"
+	_opp_diamond.mesh = dia_mesh
+	_opp_diamond.material_override = _opp_diamond_mat
+	_opp_diamond.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_opp_beacon.add_child(_opp_diamond)
+
+	var halo_mesh := TorusMesh.new()
+	halo_mesh.inner_radius = 1.45
+	halo_mesh.outer_radius = 1.72
+	halo_mesh.rings = 8
+	halo_mesh.ring_segments = 4
+	_opp_halo_mat = StandardMaterial3D.new()
+	_opp_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_opp_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_opp_halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_opp_halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_opp_halo_mat.albedo_color = Color(1.0, 0.88, 0.22, 0.88)
+	_opp_halo = MeshInstance3D.new()
+	_opp_halo.name = "OpportunityTimerHalo"
+	_opp_halo.mesh = halo_mesh
+	_opp_halo.material_override = _opp_halo_mat
+	_opp_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_opp_beacon.add_child(_opp_halo)
+
+
 func warm_up() -> void:
 	_ensure_initialized()
 	var offscreen := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.01), Vector3(0.0, -45.0, 8.0))
@@ -637,6 +698,9 @@ func clear_all() -> void:
 	if _finisher_beacon != null:
 		_finisher_beacon.visible = false
 	_finisher_dust_accum = 0.0
+	if _opp_beacon != null:
+		_opp_beacon.visible = false
+	_opp_kind_cached = -1
 
 
 func spawn_brick_hit(pos: Vector3, color: Color, audio_mat: int = -1) -> void:
@@ -740,6 +804,11 @@ func spawn_explosion(pos: Vector3, radius: float, element: int = VoxelTypes.Elem
 
 	spawn_blast_light(pos, light_col, r * 4.8, 9.4, 0.24)
 	_spawn_flash_core(pos, r * 0.92, 0.13, flash_col)
+	if _power_visual_tier >= 2:
+		var tier_mult: float = 1.0 + float(_power_visual_tier) * 0.15
+		_spawn_shockwave(pos, Vector3.UP, clampf(r * 1.15 * tier_mult, 2.5, 11.5), 0.30, light_col)
+		if _power_visual_tier >= 4:
+			_spawn_shockwave(pos, Vector3.BACK, clampf(r * 1.35 * tier_mult, 3.2, 13.0), 0.36, light_col.lightened(0.28))
 
 	# 2. Billowing opaque voxel cube smoke plume
 	if _can_spawn_smoke(pos):
@@ -846,8 +915,11 @@ func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelT
 
 	_emit_embers(pos, col, _scaled_count(embers), 6.0, 16.5)
 	if ring_r > 0.1:
-		_spawn_shockwave(pos, Vector3.BACK, ring_r, 0.24, col)
-		spawn_blast_light(pos, col, 7.5, 4.2 if meteor else 2.8, 0.14)
+		var tier_mult: float = 1.0 + float(_power_visual_tier) * 0.15
+		_spawn_shockwave(pos, Vector3.BACK, ring_r * tier_mult, 0.24, col)
+		if _power_visual_tier >= 3:
+			_spawn_shockwave(pos, Vector3.UP, ring_r * tier_mult * 1.25, 0.32, col.lightened(0.25))
+		spawn_blast_light(pos, col, 7.5 * tier_mult, (4.2 if meteor else 2.8) * (1.0 + float(_power_visual_tier) * 0.08), 0.14)
 
 
 func spawn_wall_bounce(pos: Vector3, normal: Vector3) -> void:
@@ -1545,6 +1617,9 @@ func spawn_finisher_climax(pos: Vector3) -> void:
 	if _finisher_beacon != null:
 		_finisher_beacon.visible = false
 	_finisher_dust_accum = 0.0
+	if _opp_beacon != null:
+		_opp_beacon.visible = false
+	_opp_kind_cached = -1
 	var gold := Color(1.0, 0.82, 0.20, 1.0)
 	var blaze := Color(1.0, 0.48, 0.12, 1.0)
 	spawn_blast_light(pos + Vector3(0.0, 1.8, 0.0), gold, 30.0, 12.5, 0.42)
@@ -1556,6 +1631,81 @@ func spawn_finisher_climax(pos: Vector3) -> void:
 	_emit_embers(pos, gold, _scaled_count(44), 9.0, 24.0)
 	if _rubble_sim != null:
 		_rubble_sim.wake_rubble_in_sphere(pos, 13.0, 17.0)
+
+
+func is_opportunity_beacon_visible() -> bool:
+	return _opp_beacon != null and _opp_beacon.visible
+
+
+func sync_opportunity_beacon(snap: Dictionary, _dt: float) -> void:
+	_ensure_initialized()
+	if _opp_beacon == null:
+		return
+	if snap.is_empty() or not bool(snap.get("active", false)):
+		if _opp_beacon.visible:
+			_opp_beacon.visible = false
+		return
+	var kind: int = int(snap.get("kind", 1))
+	var pos: Vector3 = snap.get("pos", Vector3.ZERO)
+	var ttl: float = maxf(0.0, float(snap.get("ttl", 10.0)))
+	var max_ttl: float = maxf(0.1, float(snap.get("max_ttl", 18.0)))
+	var frac: float = clampf(ttl / max_ttl, 0.18, 1.0)
+
+	_opp_beacon.visible = true
+	_opp_beacon.position = pos + Vector3(0.0, 0.45 + sin(_time * 4.5) * 0.28, 0.0)
+	_opp_diamond.rotation = Vector3(0.0, _time * 3.4, sin(_time * 2.2) * 0.16)
+	var halo_sc: float = lerpf(0.35, 1.25, frac)
+	_opp_halo.scale = Vector3(halo_sc, 1.0, halo_sc)
+	_opp_halo.rotation = Vector3(PI * 0.5 + sin(_time * 2.6) * 0.22, _time * 2.4, 0.0)
+
+	if kind != _opp_kind_cached:
+		_opp_kind_cached = kind
+		var c: Color = _opportunity_kind_color(kind)
+		_opp_diamond_mat.albedo_color = c
+		_opp_diamond_mat.emission = c
+		_opp_halo_mat.albedo_color = Color(c.r, c.g, c.b, 0.88)
+
+
+func spawn_opportunity_claimed(pos: Vector3, kind: int = 1) -> void:
+	_ensure_initialized()
+	if _opp_beacon != null:
+		_opp_beacon.visible = false
+	var c: Color = _opportunity_kind_color(kind)
+	spawn_blast_light(pos, c, 20.0, 10.0, 0.34)
+	_spawn_flash_core(pos, 3.4, 0.16, Color(c.r * 2.5, c.g * 2.4, c.b * 2.4))
+	_spawn_shockwave(pos, Vector3.UP, 8.2, 0.44, c)
+	_spawn_shockwave(pos, Vector3.BACK, 6.4, 0.38, c.lightened(0.35))
+	_emit_embers(pos, c.lightened(0.25), _scaled_count(36), 8.5, 22.0)
+	_emit_shards(pos, c, _scaled_count(22), 7.0, 18.0)
+
+
+func spawn_stadium_cataclysm(pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.86, 0.18, 1.0)
+	var cyan := Color(0.26, 0.96, 1.0, 1.0)
+	var mag := Color(1.0, 0.32, 0.86, 1.0)
+	spawn_blast_light(pos + Vector3(0.0, 2.5, 0.0), gold, 34.0, 13.5, 0.48)
+	_spawn_flash_core(pos + Vector3(0.0, 1.0, 0.0), 5.6, 0.24, Color(2.9, 2.3, 0.9))
+	_spawn_shockwave(pos + Vector3(0.0, 0.4, 0.0), Vector3.UP, 14.0, 0.62, gold)
+	_spawn_shockwave(pos + Vector3(0.0, 0.7, 0.0), Vector3.BACK, 11.2, 0.52, cyan)
+	emit_collapse_dust_cloud(pos, 8.5, Color(0.68, 0.62, 0.56), 34)
+	_emit_fire_cubes(pos, Color(1.0, 0.52, 0.12), _scaled_count(22), 4.5, 13.0, 1.50)
+	# Celebratory firework bursts across the stadium sky
+	const FW_COLS: Array[Color] = [Color(1.0, 0.86, 0.20), Color(0.26, 0.96, 1.0), Color(1.0, 0.34, 0.84)]
+	for k: int in range(3):
+		var fp: Vector3 = pos + Vector3(float(k - 1) * 5.2, 5.5 + float(k % 2) * 2.2, -1.5)
+		_emit_embers(fp, FW_COLS[k], _scaled_count(22), 7.5, 22.0)
+		spawn_lightning_arc(pos + Vector3(0.0, 0.5, 0.0), fp, mag if k == 2 else cyan)
+	if _rubble_sim != null:
+		_rubble_sim.wake_rubble_in_sphere(pos, 15.0, 18.0)
+
+
+static func _opportunity_kind_color(kind: int) -> Color:
+	match kind:
+		2: return Color(1.0, 0.30, 0.10) # UNSTABLE_REACTOR
+		3: return Color(0.22, 0.96, 1.0) # SUPPLY_CACHE
+		4: return Color(0.84, 0.42, 1.0) # TREASURE_VAULT
+		_: return Color(1.0, 0.86, 0.16) # GOLDEN_CORE
 
 
 func tick(dt: float) -> void:
