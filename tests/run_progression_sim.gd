@@ -51,10 +51,10 @@ func _init() -> void:
 	_calibrate_live_gamesim()
 	var t2: int = Time.get_ticks_msec()
 
-	# 3 Player Archetypes (4-hour runs each, Contracts ON)
-	var res_active: Dictionary = _run_archetype_sim("ACTIVE PLAYER", _make_active_policy(true), SIM_DURATION_SEC, 101)
-	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID PLAYER", _make_hybrid_policy(true), SIM_DURATION_SEC, 202)
-	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(true), SIM_DURATION_SEC, 303)
+	# 3 Player Archetypes (4-hour runs each, Contracts ON, fine first-hour stepping)
+	var res_active: Dictionary = _run_archetype_sim("ACTIVE PLAYER", _make_active_policy(true), SIM_DURATION_SEC, 101, true, true)
+	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID PLAYER", _make_hybrid_policy(true), SIM_DURATION_SEC, 202, true, true)
+	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(true), SIM_DURATION_SEC, 303, true, true)
 	var t3: int = Time.get_ticks_msec()
 
 	_print_archetype_summary([res_active, res_hybrid, res_idle])
@@ -200,7 +200,8 @@ func _profile_real_stages() -> void:
 		# Scales naturally with actual structural_hp & core_count!
 		var core_breach_hp: float = maxf(600.0, struct_hp * 0.16 + core_hp * 1.5)
 		var est_crumble_voxels: float = float(dest_count) * 0.72
-		var crumble_base_scrap: float = (40.0 * float(s_idx + 1) + est_crumble_voxels * 0.12) * 1.5
+		var eff_crumble_vox: float = BalanceConfigScript.effective_collapse_scrap_voxels(int(est_crumble_voxels))
+		var crumble_base_scrap: float = (40.0 * float(s_idx + 1) + eff_crumble_vox * 0.12) * 1.5
 
 		var prof: Dictionary = {
 			"stage_idx": s_idx,
@@ -249,7 +250,8 @@ func _get_stage_profile(stage_num: int, plot_tier: int) -> Dictionary:
 	base_p["material_tier"] = mat_tier
 	base_p["avg_hp"] = minf(250.0, float(base_p["avg_hp"]) * ratio)
 	base_p["core_breach_hp"] = float(base_p["core_breach_hp"]) * ratio
-	base_p["crumble_base_scrap"] = (40.0 * float(stage_num) + float(base_p["destructible"]) * 0.72 * 0.12) * 1.5
+	var eff_endless_vox: float = BalanceConfigScript.effective_collapse_scrap_voxels(int(float(base_p["destructible"]) * 0.72))
+	base_p["crumble_base_scrap"] = (40.0 * float(stage_num) + eff_endless_vox * 0.12) * 1.5
 	return base_p
 
 
@@ -270,6 +272,8 @@ func _calibrate_live_gamesim() -> void:
 	var active_collapse_vox: int = 0
 	var active_eff_collapse_vox: float = 0.0
 	var active_fever_sum: float = 0.0
+	var t_first_destruction: float = -1.0
+	var t_first_meaningful_collapse: float = -1.0
 	var active_sec: float = 8.0
 	var steps_a: int = int(active_sec / DT_PHYSICS)
 	var swing_cd: float = 0.0
@@ -293,11 +297,15 @@ func _calibrate_live_gamesim() -> void:
 			sim_a.set_move_input(Vector2.ZERO)
 
 		var evs: Array[Dictionary] = sim_a.step(DT_PHYSICS)
+		var cur_t_a: float = float(_s + 1) * DT_PHYSICS
 		active_fever_sum += sim_a.economy.rally_fever
 		for ev: Dictionary in evs:
 			var t: String = str(ev.get("type", ""))
-			if t == "brick_break":
-				active_breaks += 1
+			if t == "brick_break" or t == "window_shatter":
+				if t_first_destruction < 0.0:
+					t_first_destruction = cur_t_a
+				if t == "brick_break":
+					active_breaks += 1
 			elif t == "brick_hit":
 				active_hits += 1
 			elif t == "collapse":
@@ -305,6 +313,8 @@ func _calibrate_live_gamesim() -> void:
 				active_collapses += 1
 				active_collapse_vox += cnt
 				active_eff_collapse_vox += BalanceConfigScript.effective_collapse_scrap_voxels(cnt)
+				if cnt >= 22 and t_first_meaningful_collapse < 0.0:
+					t_first_meaningful_collapse = cur_t_a
 
 	var emp_active_scrap_s: float = sim_a.economy.lifetime_scrap / active_sec
 	var emp_active_dps_s: float = (float(active_breaks) * float(_stage_profiles[0]["avg_hp"]) + float(active_hits)) / active_sec
@@ -360,6 +370,8 @@ func _calibrate_live_gamesim() -> void:
 		"active_collapses": active_collapses,
 		"active_collapse_vox": active_collapse_vox,
 		"active_eff_collapse_s": emp_active_eff_coll_s,
+		"t_first_destruction": t_first_destruction,
+		"t_first_meaningful_collapse": t_first_meaningful_collapse,
 		"active_dps_s": emp_active_dps_s,
 		"ball_strike_rate_active": 0.52,
 		"ball_strike_rate_idle": 0.42,
@@ -525,20 +537,23 @@ func _compute_rates(
 	var crew_impacts_s: float = physical_balls * crew_share * imp_per_ball_s * team_batter_spd_mult
 
 	var crater_area_factor: float = pow(econ.cached_crater_mult * econ.cached_frenzy_crater_mult * evo_crater_mult, 1.4)
-	# Player hit: 1 primary voxel (+ pierce_charges on Sweet-Spot/Charge) + micro-crater chip (chip_r=2.25..3.2, chip_power=5.4..12.0)
+	# Player hit: 1 primary voxel (+ pierce_charges on Sweet-Spot/Charge) + real impact_resolver crater scaling with player_dmg_mult!
 	var p_pierce_voxels: float = 1.0 + sweet_rate * 1.8 + charge_rate * 2.2
 	var p_primary_hp: float = p_pierce_voxels * minf(player_dmg_mult, avg_hp)
-	var p_chip_power: float = (9.0 if (sweet_rate > 0.3 or charge_rate > 0.2) else 5.4) * crater_area_factor
-	var p_chip_voxels: float = 9.5 * minf(1.0, p_chip_power / avg_hp)
+	var p_dmg_crater_scale: float = maxf(1.0, sqrt(player_dmg_mult / 8.0))
+	var p_chip_power: float = (9.0 if (sweet_rate > 0.3 or charge_rate > 0.2) else 5.4) * crater_area_factor * p_dmg_crater_scale
+	var p_chip_voxels: float = 7.2 * pow(crater_area_factor, 0.45) * minf(1.0, p_chip_power / avg_hp)
 	var player_voxels_per_impact: float = (p_primary_hp / avg_hp) + p_chip_voxels
-	var player_eff_hp_per_impact: float = p_primary_hp + p_chip_voxels * avg_hp
+	var late_pierce_hp: float = (maxf(0.0, player_dmg_mult - 25.0) * (18.0 * p_pierce_voxels)) if avg_hp >= 18.0 else 0.0
+	var player_eff_hp_per_impact: float = p_primary_hp + p_chip_voxels * avg_hp + late_pierce_hp
 
-	# Crew hit: 1 primary voxel + small micro-crater chip (chip_r=1.65..2.25, chip_power=3.75..5.4; weak against high HP)
+	# Crew hit: 1 primary voxel + micro-crater chip scaling with crew damage
 	var c_primary_hp: float = minf(avg_crew_dmg, avg_hp)
-	var c_chip_power: float = 5.4 if avg_crew_dmg >= 3.0 else (2.6 + avg_crew_dmg * 1.15)
+	var c_chip_power: float = maxf(5.4, avg_crew_dmg * 1.15) if avg_crew_dmg >= 3.0 else (2.6 + avg_crew_dmg * 1.15)
 	var c_chip_voxels: float = (3.2 if avg_crew_dmg >= 3.0 else 1.2) * minf(1.0, c_chip_power / avg_hp)
 	var crew_voxels_per_impact: float = (c_primary_hp / avg_hp) + c_chip_voxels
-	var crew_eff_hp_per_impact: float = c_primary_hp + c_chip_voxels * avg_hp
+	var c_late_pierce: float = (maxf(0.0, avg_crew_dmg - 6.0) * 3.5) if avg_hp >= 18.0 else 0.0
+	var crew_eff_hp_per_impact: float = c_primary_hp + c_chip_voxels * avg_hp + maxf(0.0, avg_crew_dmg - avg_hp) * 0.25 + c_late_pierce
 
 	# Milestone 3: Echo Clone return-intercept contribution (active play deploys temporary clones)
 	var clone_params: Dictionary = econ.get_echo_clone_params()
@@ -760,7 +775,8 @@ func _run_archetype_sim(
 	policy: Dictionary,
 	duration_sec: int,
 	seed_val: int,
-	record_snapshots: bool = true
+	record_snapshots: bool = true,
+	fine_first_hour: bool = false
 ) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
@@ -796,11 +812,19 @@ func _run_archetype_sim(
 	var t_plot_t1: int = -1
 	var t_plot_t2: int = -1
 	var t_plot_t3: int = -1
+	var t_first_synergy: int = -1
+	var t_first_boss: int = -1
 	var t_first_ascension: int = -1
+	var t_second_ascension: int = -1
 	var t_first_post_asc_buy: int = -1
 	var t_first_ability: int = -1
 	var t_relics_unlock: int = -1
 	var post_asc_fine_until: int = -1
+
+	var early_buy_count: int = 0
+	var early_last_event_t: int = 0
+	var early_max_dry_sec: int = 0
+	var early_window_closed: bool = false
 
 	var total_purchases: int = 0
 	var total_stage_clears: int = 0
@@ -822,9 +846,16 @@ func _run_archetype_sim(
 	var sec: int = 0
 	var next_snap_idx: int = 0
 
-	# Adaptive step: 1s precision early (exact First Upgrade & First Crew), coarser steps later (<3s total runtime!)
+	# Adaptive step: 1s early, 5s through 10m (exact early buy cadence & dry spells),
+	# 15s through 60m (exact synergy/boss/ascension), 60s thereafter (<10s total runtime!)
 	while sec < duration_sec:
-		var dt_i: int = 1 if (sec < fine_cutoff or (post_asc_fine_until > 0 and sec < post_asc_fine_until)) else coarse_dt
+		var dt_i: int = coarse_dt
+		if sec < fine_cutoff or (post_asc_fine_until > 0 and sec < post_asc_fine_until):
+			dt_i = 1
+		elif fine_first_hour and sec < 600:
+			dt_i = 5
+		elif fine_first_hour and sec < 3600:
+			dt_i = 15
 		if record_snapshots and next_snap_idx < snap_times.size():
 			var rem_to_snap: int = snap_times[next_snap_idx] - sec
 			if rem_to_snap > 0 and rem_to_snap < dt_i:
@@ -836,7 +867,7 @@ func _run_archetype_sim(
 
 		# Determine whether player is actively batting this step
 		var is_active_now: bool = false
-		if sec <= boot_sec and econ.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 0:
+		if (sec <= boot_sec and econ.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 0) or (post_asc_fine_until > 0 and sec < post_asc_fine_until):
 			is_active_now = true
 		elif active_frac >= 0.999:
 			is_active_now = true
@@ -982,6 +1013,9 @@ func _run_archetype_sim(
 				dead_zone_span = "%s -> %s (stage clear)" % [_fmt_t(last_event_t), _fmt_t(sec)]
 				dead_zone_stage = stage_num
 			last_event_t = sec
+			if sec <= 600:
+				early_max_dry_sec = maxi(early_max_dry_sec, sec - early_last_event_t)
+				early_last_event_t = sec
 
 			var next_s: int = stage_num + 1
 			var next_prof: Dictionary = _get_stage_profile(next_s, econ.plot_tier_unlocked)
@@ -989,6 +1023,8 @@ func _run_archetype_sim(
 			if est_next_clear_s <= 480.0 or not econ.farm_current_tier:
 				stage_num = next_s
 				plot_tier = econ.plot_tier_unlocked
+			if t_first_boss < 0 and stage_num >= 10:
+				t_first_boss = sec
 			var fresh_prof: Dictionary = _get_stage_profile(stage_num, plot_tier)
 			stage_hp_rem = float(fresh_prof["core_breach_hp"])
 			if stage_hp_rem <= 0.0:
@@ -1019,6 +1055,12 @@ func _run_archetype_sim(
 					dead_zone_span = "%s -> %s (upgrade)" % [_fmt_t(last_event_t), _fmt_t(sec)]
 					dead_zone_stage = stage_num
 				last_event_t = sec
+				if sec <= 600:
+					early_buy_count += 1
+					early_max_dry_sec = maxi(early_max_dry_sec, sec - early_last_event_t)
+					early_last_event_t = sec
+				if t_first_synergy < 0 and _count_active_synergy_elements(econ) >= 2:
+					t_first_synergy = sec
 
 				if t_first_upgrade < 0:
 					t_first_upgrade = sec
@@ -1053,11 +1095,11 @@ func _run_archetype_sim(
 					if contracts_on:
 						contracts.clear_for_reset()
 
-			# Check Ascension eligibility (uniform realistic prestige cadence: 1st asc @ 1 Permit, thereafter 3x Permits)
+			# Check Ascension eligibility (1st asc @ 1 Permit = 100M, 2nd asc @ +1 Permit = 800M, thereafter 2x Permits)
 			var pend: int = econ.calc_pending_permits()
 			var min_p: int = int(policy.get("ascend_min_permits", 1))
-			var target_p: int = min_p if econ.total_ascensions == 0 else maxi(4, econ.total_permits_earned * 2)
-			var ready_for_asc: bool = (pend >= target_p) and (econ.total_ascensions == 0 or econ.ledger.is_unlocked("relics") or stage_num > 4 or pend >= 4)
+			var target_p: int = min_p if econ.total_ascensions == 0 else (1 if econ.total_ascensions == 1 else maxi(4, econ.total_permits_earned * 2))
+			var ready_for_asc: bool = (pend >= target_p) and (econ.total_ascensions <= 1 or econ.ledger.is_unlocked("relics") or stage_num > 4 or pend >= 4)
 			if ready_for_asc:
 				var asc_r: Dictionary = econ.perform_ascension()
 				if bool(asc_r.get("ok", false)):
@@ -1065,6 +1107,8 @@ func _run_archetype_sim(
 						t_first_ascension = sec
 						post_asc_fine_until = sec + 35
 					else:
+						if t_second_ascension < 0:
+							t_second_ascension = sec
 						post_asc_fine_until = sec + 6
 					stage_num = 1
 					plot_tier = 0
@@ -1074,6 +1118,12 @@ func _run_archetype_sim(
 						contracts.clear_for_reset()
 						_begin_sim_contract_attempt(contracts, econ, stage_num, _stage_profiles[0], is_active_now, contract_accept_prob, contract_rng)
 					last_event_t = sec
+				if sec <= 600:
+					early_buy_count += 1
+					early_max_dry_sec = maxi(early_max_dry_sec, sec - early_last_event_t)
+					early_last_event_t = sec
+				if t_first_synergy < 0 and _count_active_synergy_elements(econ) >= 2:
+					t_first_synergy = sec
 
 		# Integrity check for NaN/Inf/negative balances AND int64 permit overflow
 		if econ.total_permits_earned < 0 or econ.calc_pending_permits() < 0:
@@ -1082,6 +1132,10 @@ func _run_archetype_sim(
 			var bal: float = econ.ledger.get_balance(cid)
 			if is_nan(bal) or is_inf(bal) or bal < -1e-6:
 				has_nan_or_neg = true
+
+		if not early_window_closed and sec >= 600:
+			early_max_dry_sec = maxi(early_max_dry_sec, 600 - early_last_event_t)
+			early_window_closed = true
 
 		# Record time snapshots
 		if record_snapshots and next_snap_idx < snap_times.size() and sec >= snap_times[next_snap_idx]:
@@ -1118,7 +1172,14 @@ func _run_archetype_sim(
 		"t_plot_t1": t_plot_t1,
 		"t_plot_t2": t_plot_t2,
 		"t_plot_t3": t_plot_t3,
+		"t_first_synergy": t_first_synergy,
+		"t_first_boss": t_first_boss,
 		"t_first_ascension": t_first_ascension,
+		"t_second_ascension": t_second_ascension,
+		"run2_duration_sec": (t_second_ascension - t_first_ascension) if (t_first_ascension >= 0 and t_second_ascension >= 0) else -1,
+		"early_buy_count": early_buy_count,
+		"early_avg_buy_sec": (600.0 / float(early_buy_count)) if early_buy_count > 0 else 600.0,
+		"early_max_dry_sec": early_max_dry_sec,
 		"t_first_post_asc_buy": t_first_post_asc_buy,
 		"t_first_ability": t_first_ability,
 		"t_relics_unlock": t_relics_unlock,
@@ -1143,6 +1204,23 @@ func _run_archetype_sim(
 		"contract_blocked_clears": contract_blocked_clears,
 		"snapshots": snapshots,
 	}
+
+
+static func _count_active_synergy_elements(econ: EconomyStateScript) -> int:
+	var n: int = 0
+	if econ.get_level("elem_burn_depth") > 0 or econ.get_unit_count(VoxelTypes.CrewUnitId.PYRO_PITCHER) > 0:
+		n += 1
+	if econ.get_level("elem_frost_shatter") > 0 or econ.get_unit_count(VoxelTypes.CrewUnitId.CRYO_GUNNER) > 0:
+		n += 1
+	if econ.get_level("elem_arc_chain") > 0 or econ.get_unit_count(VoxelTypes.CrewUnitId.TESLA_COIL) > 0:
+		n += 1
+	if econ.get_level("elem_poison_unlock") > 0:
+		n += 1
+	if econ.get_level("elem_void_unlock") > 0:
+		n += 1
+	if econ.get_level("elem_trinity_overclock") > 0 or econ.get_level("syn_thermal_forge") > 0 or econ.get_level("syn_superconduct_grid") > 0:
+		n += 1
+	return n
 
 
 func _begin_sim_contract_attempt(
@@ -1265,8 +1343,8 @@ func _execute_shop_policy(
 			if bool(cres.get("ok", false)):
 				policy["_last_bought_id"] = "crew_pitching_cannon"
 				return true
-		# Still buy Rookie Batter once to help bootstrap, then save for Cannon
-		if econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) >= 1 and econ.scrap >= 1000.0:
+		# Still buy Rookie Batter / 1st cheap upgrade to help bootstrap, then save for Cannon
+		if econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) >= 1 and econ.get_level("upg_ball_dmg") >= 1 and econ.scrap >= 1000.0:
 			return bought_any
 
 	# Fast O(1) per-candidate marginal ROI scan (zero recompute_stats() churn!)
@@ -1746,10 +1824,10 @@ func _run_contracts_sensitivity_analysis(
 	res_idle_on: Dictionary
 ) -> void:
 	print("\n--- 6B. DEMOLITION CONTRACTS PHASE 3 SENSITIVITY ANALYSIS (ON vs. OFF) ---")
-	# Use identical integration stepping (record_snapshots=true) so ON vs OFF differs ONLY by contracts_enabled!
-	var res_active_off: Dictionary = _run_archetype_sim("ACTIVE (OFF)", _make_active_policy(false), SIM_DURATION_SEC, 101, true)
-	var res_hybrid_off: Dictionary = _run_archetype_sim("HYBRID (OFF)", _make_hybrid_policy(false), SIM_DURATION_SEC, 202, true)
-	var res_idle_off: Dictionary = _run_archetype_sim("IDLE (OFF)", _make_idle_policy(false), SIM_DURATION_SEC, 303, true)
+	# Use identical integration stepping (record_snapshots=true, fine_first_hour=true for matched ON vs OFF)
+	var res_active_off: Dictionary = _run_archetype_sim("ACTIVE (OFF)", _make_active_policy(false), SIM_DURATION_SEC, 101, true, true)
+	var res_hybrid_off: Dictionary = _run_archetype_sim("HYBRID (OFF)", _make_hybrid_policy(false), SIM_DURATION_SEC, 202, true, true)
+	var res_idle_off: Dictionary = _run_archetype_sim("IDLE (OFF)", _make_idle_policy(false), SIM_DURATION_SEC, 303, true, true)
 
 	# 3-seed Active median Time-to-First-Ascension sensitivity (seeds 101, 102, 103; matched stepping)
 	var asc_on_vals: Array[float] = [float(res_active_on["t_first_ascension"])]
@@ -1757,8 +1835,8 @@ func _run_contracts_sensitivity_analysis(
 	var extra_dups: int = 0
 	var extra_blocks: int = 0
 	for s_seed: int in [102, 103]:
-		var a_on: Dictionary = _run_archetype_sim("ACT_ON_%d" % s_seed, _make_active_policy(true), 1800, s_seed, true)
-		var a_off: Dictionary = _run_archetype_sim("ACT_OFF_%d" % s_seed, _make_active_policy(false), 1800, s_seed, true)
+		var a_on: Dictionary = _run_archetype_sim("ACT_ON_%d" % s_seed, _make_active_policy(true), 4200, s_seed, true, false)
+		var a_off: Dictionary = _run_archetype_sim("ACT_OFF_%d" % s_seed, _make_active_policy(false), 4200, s_seed, true, false)
 		asc_on_vals.append(float(a_on["t_first_ascension"]))
 		asc_off_vals.append(float(a_off["t_first_ascension"]))
 		extra_dups += int(a_on.get("contract_dup_credits", 0))
@@ -2435,7 +2513,7 @@ func _verify_m18_casual_benchmark_and_assist(sim: GameSim) -> void:
 	)
 	var combo5_ok: bool = (best_combo >= 5 and tier1_hit)
 
-	# 2. Zero 150s Single-Core Stall: 3-Stage Adaptive Demolition Assistance (15s Highlight -> 25s Homing -> 35s Auto-Arm)
+	# 2. Release 21D Final-Core Cleanup < 20s: 3-Stage Adaptive Demolition Assistance (8s Highlight -> 14s Homing -> 19s Auto-Arm)
 	sim.load_incremental_stage(0, 0, 1)
 	sim.phase = VoxelTypes.GamePhase.PLAYING
 	sim.finisher.reset()
@@ -2445,14 +2523,15 @@ func _verify_m18_casual_benchmark_and_assist(sim: GameSim) -> void:
 	var saw_homing: bool = false
 	var saw_auto_arm: bool = false
 	var homing_curved_ok: bool = false
-	for sec_i: int in range(1, 37):
+	var auto_arm_sec: float = -1.0
+	for sec_i: int in range(1, 21):
 		var aevs: Array[Dictionary] = []
 		sim.finisher.step_adaptive_assist(sim.grid, sim.phase, 1.0, aevs, sim.boss)
 		for aev: Dictionary in aevs:
 			var at: String = str(aev.get("type", ""))
-			if at == "last_core_highlighted" and sec_i == 15:
+			if at == "last_core_highlighted" and sec_i == 8:
 				saw_hl = true
-			elif at == "last_core_homing_active" and sec_i == 25:
+			elif at == "last_core_homing_active" and sec_i == 14:
 				saw_homing = true
 				var hb: VoxelTypes.BallState = sim.balls[0]
 				hb.active = true
@@ -2462,12 +2541,14 @@ func _verify_m18_casual_benchmark_and_assist(sim: GameSim) -> void:
 				var dir_before: Vector3 = hb.vel.normalized()
 				var n_curved: int = sim.finisher.apply_adaptive_homing(sim.balls, 0.10)
 				homing_curved_ok = (n_curved >= 1 and is_equal_approx(hb.vel.length(), spd_before) and hb.vel.normalized().distance_to(dir_before) > 0.005)
-			elif at == "finisher_armed" and bool(aev.get("adaptive_fallback", false)) and sec_i == 35:
+			elif at == "finisher_armed" and bool(aev.get("adaptive_fallback", false)) and sec_i == 19:
 				saw_auto_arm = true
+				auto_arm_sec = float(sec_i)
 	var clear_evs: Array[Dictionary] = []
 	var exec_ok: bool = sim.finisher.try_execute_on_hit(sim, sim.finisher.target_pos, clear_evs) and sim.grid.remaining_cores == 0
+	_calibration["final_core_cleanup_sec"] = auto_arm_sec if exec_ok else -1.0
 
-	print("  M18 Casual Stage 0 (22s live 120Hz): Loaner deployed=%s shots=%d (0 econ mut) | BestCombo=%dx (5x Tier1=%s) | Adaptive 15s/25s/35s=%s/%s/%s (homing=%s, clear=%s)" % [
+	print("  M18/21D Casual Stage 0 (22s live 120Hz): Loaner deployed=%s shots=%d (0 econ mut) | BestCombo=%dx (5x Tier1=%s) | Adaptive 8s/14s/19s=%s/%s/%s (homing=%s, clear=%s)" % [
 		str(lsnap.get("deployed", false)), int(lsnap.get("shots_fired", 0)),
 		best_combo, str(tier1_hit), str(saw_hl), str(saw_homing), str(saw_auto_arm), str(homing_curved_ok), str(exec_ok)
 	])
@@ -2476,7 +2557,7 @@ func _verify_m18_casual_benchmark_and_assist(sim: GameSim) -> void:
 	_assert_hard(combo5_ok,
 		"M18 Accessible 5x Early Combo: live casual Stage 0 reaches Tier 1 spectacle (best=%dx >= 5x)" % best_combo)
 	_assert_hard(saw_hl and saw_homing and homing_curved_ok and saw_auto_arm and exec_ok,
-		"M18 Adaptive Demolition Assistance: eliminates 150s single-core stalls (15s highlight -> 25s speed-safe homing -> 35s auto-arm clear)")
+		"21D Adaptive Demolition Assistance (<20s cleanup): 8s highlight -> 14s speed-safe homing -> 19s auto-arm clear")
 
 
 # ==============================================================================
@@ -2549,48 +2630,74 @@ func _evaluate_balance_diagnostics(
 	res_i: Dictionary,
 	mc: Dictionary
 ) -> void:
-	print("\n--- 8. BALANCE TARGET DIAGNOSTIC CHECKS (M16 PLAYTESTER PACING TARGETS) ---")
-	var t_upg_a: int = int(res_a["t_first_upgrade"])
-	if t_upg_a < 15 or t_upg_a > 30:
-		_warn_balance("Active Time to First Upgrade = %s (M16 target: 15s-30s! First upgrade '%s')" % [
-			_fmt_t(t_upg_a), str(res_a["first_upgrade_id"])
-		])
-	else:
-		print("  [TARGET OK] Active Time to First Upgrade = %s (within 15s-30s target)" % _fmt_t(t_upg_a))
+	print("\n--- 8. RELEASE 21D FIRST-HOUR PACING BUDGET SCORECARD (ALL 13 METRICS) ---")
+	var m1_dest: float = float(_calibration.get("t_first_destruction", -1.0))
+	var m2_upg: int = int(res_a["t_first_upgrade"])
+	var m3_coll: float = float(_calibration.get("t_first_meaningful_collapse", -1.0))
+	var m4_wrk: int = int(res_a["t_first_worker"])
+	var m5_stg0: int = int(res_a["t_first_stage_clear"])
+	var m6_avg_buy: float = float(res_a.get("early_avg_buy_sec", 600.0))
+	var m7_dry: int = int(res_a.get("early_max_dry_sec", 600))
+	var m8_ess: int = int(res_a["t_essence_unlock"])
+	var m9_syn: int = int(res_a.get("t_first_synergy", -1))
+	var m10_boss: int = int(res_a.get("t_first_boss", -1))
+	var m11_asc1: int = int(res_a["t_first_ascension"])
+	var m12_run2: int = int(res_a.get("run2_duration_sec", -1))
+	var m12_post_buy: int = int(res_a.get("t_first_post_asc_buy", -1))
+	var m13_clean: float = float(_calibration.get("final_core_cleanup_sec", -1.0))
 
-	var t_wrk_a: int = int(res_a["t_first_worker"])
-	if t_wrk_a < 60 or t_wrk_a > 90:
-		_warn_balance("Active Time to First Crew Worker = %s (M16 target: 60s-90s)" % _fmt_t(t_wrk_a))
-	else:
-		print("  [TARGET OK] Active Time to First Crew Worker = %s (within 60s-90s target)" % _fmt_t(t_wrk_a))
+	var ok1: bool = m1_dest > 0.0 and m1_dest <= 5.0
+	var ok2: bool = m2_upg >= 20 and m2_upg <= 30
+	var ok3: bool = m3_coll > 0.0 and m3_coll <= 60.0
+	var ok4: bool = m4_wrk >= 60 and m4_wrk <= 120
+	var ok5: bool = m5_stg0 >= 120 and m5_stg0 <= 240
+	var ok6: bool = m6_avg_buy >= 20.0 and m6_avg_buy <= 45.0
+	var ok7: bool = m7_dry > 0 and m7_dry <= 60
+	var ok8: bool = m8_ess >= 300 and m8_ess <= 480
+	var ok9: bool = m9_syn >= 600 and m9_syn <= 900
+	var ok10: bool = m10_boss >= 1200 and m10_boss <= 1800
+	var ok11: bool = m11_asc1 >= 2100 and m11_asc1 <= 3600
+	var ok12: bool = (m12_run2 >= 1200 and m12_run2 <= 2100 and m12_run2 < m11_asc1 and m12_post_buy >= 0 and m12_post_buy <= 10)
+	var ok13: bool = m13_clean > 0.0 and m13_clean < 20.0
 
-	var t_stg1_a: int = int(res_a["t_first_stage_clear"])
-	if t_stg1_a < 120 or t_stg1_a > 240:
-		_warn_balance("Active Time to First Building Clear (Stage 0) = %s (M16 target: 2m00s-4m00s)" % _fmt_t(t_stg1_a))
-	else:
-		print("  [TARGET OK] Active Time to Stage 0 Clear = %s (within 2m-4m target)" % _fmt_t(t_stg1_a))
+	print("  #  | Metric                                     | Target           | Measured         | Status")
+	print("  ---+--------------------------------------------+------------------+------------------+-------")
+	print("   1 | First satisfying destruction (120Hz Stg0)  | <= 5.0s          | %-16s | %s" % ["%.2fs" % m1_dest, "PASS" if ok1 else "FAIL"])
+	print("   2 | First purchase (Active)                    | 20s-30s          | %-16s | %s" % [_fmt_t(m2_upg), "PASS" if ok2 else "FAIL"])
+	print("   3 | First meaningful collapse (>=22v, 120Hz)   | <= 60.0s         | %-16s | %s" % ["%.2fs" % m3_coll, "PASS" if ok3 else "FAIL"])
+	print("   4 | First permanent worker (Active)            | 1m00s-2m00s      | %-16s | %s" % [_fmt_t(m4_wrk), "PASS" if ok4 else "FAIL"])
+	print("   5 | First building cleared (Stage 0, Active)   | 2m00s-4m00s      | %-16s | %s" % [_fmt_t(m5_stg0), "PASS" if ok5 else "FAIL"])
+	print("   6 | Avg early purchase interval (0-10m Active) | 20s-45s          | %-16s | %s" % ["%.1fs (%d)" % [m6_avg_buy, int(res_a.get("early_buy_count", 0))], "PASS" if ok6 else "FAIL"])
+	print("   7 | Max early economic dry spell (0-10m Act)   | <= 60s           | %-16s | %s" % [_fmt_t(m7_dry), "PASS" if ok7 else "FAIL"])
+	print("   8 | First special projectile / Essence (Act)   | 5m00s-8m00s      | %-16s | %s" % [_fmt_t(m8_ess), "PASS" if ok8 else "FAIL"])
+	print("   9 | First projectile synergy window (Active)   | 10m00s-15m00s    | %-16s | %s" % [_fmt_t(m9_syn), "PASS" if ok9 else "FAIL"])
+	print("  10 | First Boss (Stage 10, Active)              | 20m00s-30m00s    | %-16s | %s" % [_fmt_t(m10_boss), "PASS" if ok10 else "FAIL"])
+	print("  11 | First Ascension (Active)                   | 35m00s-60m00s    | %-16s | %s" % [_fmt_t(m11_asc1), "PASS" if ok11 else "FAIL"])
+	print("  12 | Second Ascension Run 2 (+<=10s 1st buy)    | 20-35m (<R1)     | %-16s | %s" % ["%s (+%ds)" % [_fmt_t(m12_run2), m12_post_buy], "PASS" if ok12 else "FAIL"])
+	print("  13 | Final-core cleanup (120Hz Adaptive Assist) | < 20.0s          | %-16s | %s" % ["%.1fs" % m13_clean, "PASS" if ok13 else "FAIL"])
 
-	var t_ess_a: int = int(res_a["t_essence_unlock"])
-	if t_ess_a < 300 or t_ess_a > 480:
-		_warn_balance("Active Time to First Major Ability / Essence = %s (M16 target: 5m00s-8m00s)" % _fmt_t(t_ess_a))
-	else:
-		print("  [TARGET OK] Active Time to First Major Ability / Essence = %s (within 5m-8m target)" % _fmt_t(t_ess_a))
+	_assert_hard(ok1, "21D Budget #1 First satisfying destruction <= 5.0s (got %.2fs)" % m1_dest)
+	_assert_hard(ok2, "21D Budget #2 Active First purchase in [20s, 30s] (got %s, '%s')" % [_fmt_t(m2_upg), str(res_a["first_upgrade_id"])])
+	_assert_hard(ok3, "21D Budget #3 First meaningful collapse (>=22 vox) <= 60.0s (got %.2fs)" % m3_coll)
+	_assert_hard(ok4, "21D Budget #4 Active First permanent worker in [60s, 120s] (got %s)" % _fmt_t(m4_wrk))
+	_assert_hard(ok5, "21D Budget #5 Active First building clear (Stage 0) in [2m, 4m] (got %s)" % _fmt_t(m5_stg0))
+	_assert_hard(ok6, "21D Budget #6 Active 0-10m avg purchase interval in [20s, 45s] (got %.1fs)" % m6_avg_buy)
+	_assert_hard(ok7, "21D Budget #7 Active 0-10m max economic dry spell <= 60s (got %s)" % _fmt_t(m7_dry))
+	_assert_hard(ok8, "21D Budget #8 Active First special projectile / Essence in [5m, 8m] (got %s)" % _fmt_t(m8_ess))
+	_assert_hard(ok9, "21D Budget #9 Active First projectile synergy window in [10m, 15m] (got %s)" % _fmt_t(m9_syn))
+	_assert_hard(ok10, "21D Budget #10 Active First Boss (Stage 10) in [20m, 30m] (got %s)" % _fmt_t(m10_boss))
+	_assert_hard(ok11, "21D Budget #11 Active First Ascension in [35m, 60m] (got %s)" % _fmt_t(m11_asc1))
+	_assert_hard(ok12, "21D Budget #12 Active Run 2 Ascension in [20m, 35m] & <Run1 (%s < %s) with 1st buy <=10s (%ds)" % [_fmt_t(m12_run2), _fmt_t(m11_asc1), m12_post_buy])
+	_assert_hard(ok13, "21D Budget #13 Final-core cleanup < 20.0s via 8s/14s/19s Adaptive Assist (got %.1fs)" % m13_clean)
 
-	var t_asc_a: int = int(res_a["t_first_ascension"])
-	if t_asc_a < 900 or t_asc_a > 1500:
-		_warn_balance("Active Time to First Ascension = %s (M16 target: 15m00s-25m00s)" % _fmt_t(t_asc_a))
-	else:
-		print("  [TARGET OK] Active Time to First Ascension = %s (within 15m-25m target)" % _fmt_t(t_asc_a))
-
-	var t_post_asc_a: int = int(res_a.get("t_first_post_asc_buy", -1))
+	var t_upg_a: int = m2_upg
+	var t_wrk_a: int = m4_wrk
+	var t_stg1_a: int = m5_stg0
+	var t_post_asc_a: int = m12_post_buy
 	var t_post_asc_h: int = int(res_h.get("t_first_post_asc_buy", -1))
 	var t_post_asc_i: int = int(res_i.get("t_first_post_asc_buy", -1))
-	if t_post_asc_a < 0 or t_post_asc_a > 15:
-		_warn_balance("Active Time to First Post-Ascension Buy = %s (M18 target: <= 15s!)" % _fmt_t(t_post_asc_a))
-	else:
-		print("  [TARGET OK] Active First Post-Ascension Buy = %s (within <= 15s immediate-power target)" % _fmt_t(t_post_asc_a))
-	_assert_hard(t_post_asc_a >= 0 and t_post_asc_a <= 15 and t_post_asc_h >= 0 and t_post_asc_h <= 30 and t_post_asc_i >= 0 and t_post_asc_i <= 30,
-		"M18 Post-Ascension Purchase Band: 1st post-Asc buy in <=15s Active (%ds), <=30s Hybrid (%ds) & Idle (%ds)" % [
+	_assert_hard(t_post_asc_a >= 0 and t_post_asc_a <= 10 and t_post_asc_h >= 0 and t_post_asc_h <= 30 and t_post_asc_i >= 0 and t_post_asc_i <= 30,
+		"M18/21D Post-Ascension Purchase Band: 1st post-Asc buy in <=10s Active (%ds), <=30s Hybrid (%ds) & Idle (%ds)" % [
 			t_post_asc_a, t_post_asc_h, t_post_asc_i
 		])
 
@@ -2629,19 +2736,24 @@ func _evaluate_balance_diagnostics(
 			_fmt_t(dz_a), _fmt_t(dz_h), _fmt_t(dz_i)
 		])
 
-	# Active vs Idle reward check at 60m (P0-3 hard gate!)
+	# Active vs Idle reward check at 5m (same-run parity) & 60m (post-Ascension 21D band >= 1.5x!)
+	var a5: float = float(((res_a["snapshots"] as Dictionary).get(300, {}) as Dictionary).get("lifetime_scrap", 0.0))
+	var i5: float = float(((res_i["snapshots"] as Dictionary).get(300, {}) as Dictionary).get("lifetime_scrap", 0.0))
+	var ratio5: float = a5 / maxf(1.0, i5)
 	var a60: float = float(((res_a["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))
 	var i60: float = float(((res_i["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))
 	var ratio60: float = a60 / maxf(1.0, i60)
+	if ratio5 < 1.5 or ratio5 > 12.0:
+		_warn_balance("Active/Idle 5m Lifetime Scrap Ratio = %.2fx (outside healthy 1.5x-12x same-run band!)" % ratio5)
+	else:
+		print("  [TARGET OK] Active/Idle 5m Lifetime Scrap Ratio = %.2fx (healthy 1.5x-12x same-run band)" % ratio5)
 	if ratio60 < 1.5:
 		_warn_balance("Active/Idle 60m Lifetime Scrap Ratio = %.2fx (< 1.5x — active play not sufficiently rewarding vs idle!)" % ratio60)
-	elif ratio60 > 12.0:
-		_warn_balance("Active/Idle 60m Lifetime Scrap Ratio = %.2fx (> 12x — idle progression too punishing vs active!)" % ratio60)
 	else:
-		print("  [TARGET OK] Active/Idle 60m Lifetime Scrap Ratio = %.2fx (healthy 1.5x-12x band)" % ratio60)
+		print("  [TARGET OK] Active/Idle 60m Lifetime Scrap Ratio = %.2fx (healthy >= 1.5x post-21D band)" % ratio60)
 
-	_assert_hard(ratio60 >= 1.5 and ratio60 <= 12.0,
-		"P0-3 Active/Idle 60m Lifetime Scrap ratio within healthy [1.5x, 12.0x] band (got %.2fx)" % ratio60)
+	_assert_hard(ratio5 >= 1.5 and ratio5 <= 12.0 and ratio60 >= 1.5,
+		"P0-3/21D Active/Idle Ratio: 5m same-run in [1.5x, 12.0x] (%.2fx) & 60m >= 1.5x (%.2fx)" % [ratio5, ratio60])
 	_assert_hard(_balance_warnings.is_empty(),
 		"P0-3/P0-4 Zero [BALANCE] diagnostic warnings across full progression & ROI sweep (got %d)" % _balance_warnings.size())
 

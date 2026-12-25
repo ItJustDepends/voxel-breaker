@@ -4799,19 +4799,25 @@ func _test_milestone18_adaptive_assist_grace_and_loaner() -> void:
 		% [str(grace_started_ok), str(reignite_ok), str(rf_grace_ok), econ_rf.rally_fever]
 	)
 
-	# 2) 3-Stage Adaptive Demolition Assistance (15s Highlight -> 25s Homing -> 35s Auto-Arm + Boss Guard)
+	# 2) 3-Stage Adaptive Demolition Assistance (M21D <20s cleanup: 8s Highlight -> 14s Homing -> 19s Auto-Arm + Boss Guard)
 	var sim_aa := GameSim.new()
 	sim_aa.load_incremental_stage(0, 0, 1, false)
 	sim_aa.phase = VoxelTypes.GamePhase.PLAYING
+	var assist_consts_ok: bool = (
+		is_equal_approx(sim_aa.finisher.ASSIST_HIGHLIGHT_SEC, 8.0)
+		and is_equal_approx(sim_aa.finisher.ASSIST_HOMING_SEC, 14.0)
+		and is_equal_approx(sim_aa.finisher.ASSIST_AUTO_ARM_SEC, 19.0)
+		and sim_aa.finisher.ASSIST_AUTO_ARM_SEC < 20.0
+	)
 	# Shatter all cores except 1 while keeping destruction < 60%
 	var core_wps: Array[Vector3] = sim_aa.grid.get_core_world_positions()
 	for ci: int in range(maxi(0, core_wps.size() - 1)):
 		sim_aa.grid.damage_cell(sim_aa.grid.world_to_cell(core_wps[ci]), 999, true)
 	var aa_evs: Array[Dictionary] = []
-	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 15.1, aa_evs, null)
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 8.1, aa_evs, null)
 	var stg1_ok: bool = (sim_aa.finisher.assist_stage == 1 and not aa_evs.is_empty() and str(aa_evs[aa_evs.size() - 1].get("type", "")) == "last_core_highlighted")
 	aa_evs.clear()
-	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 10.0, aa_evs, null)
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 6.0, aa_evs, null)
 	var stg2_ok: bool = (sim_aa.finisher.assist_stage == 2 and not aa_evs.is_empty() and str(aa_evs[aa_evs.size() - 1].get("type", "")) == "last_core_homing_active")
 
 	# Verify apply_adaptive_homing bends outbound ball toward last_core_pos while preserving exact speed
@@ -4826,9 +4832,9 @@ func _test_milestone18_adaptive_assist_grace_and_loaner() -> void:
 	var dot_after: float = b0.vel.normalized().dot(to_core0)
 	var homing_ok: bool = (curved_cnt >= 1 and dot_after > dot_before and absf(b0.vel.length() - 30.0) < 0.01)
 
-	# 35s -> auto-arms Finisher with adaptive_fallback == true -> next hit finishes stage
+	# 19s (<20s) -> auto-arms Finisher with adaptive_fallback == true -> next hit finishes stage
 	aa_evs.clear()
-	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 10.0, aa_evs, null)
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 5.0, aa_evs, null)
 	var stg3_ok: bool = (
 		sim_aa.finisher.assist_stage == 3
 		and sim_aa.finisher.armed
@@ -4846,11 +4852,11 @@ func _test_milestone18_adaptive_assist_grace_and_loaner() -> void:
 	for bi: int in range(maxi(0, b_wps.size() - 1)):
 		sim_ab.grid.damage_cell(sim_ab.grid.world_to_cell(b_wps[bi]), 999, true)
 	var ab_evs: Array[Dictionary] = []
-	sim_ab.finisher.step_adaptive_assist(sim_ab.grid, VoxelTypes.GamePhase.PLAYING, 40.0, ab_evs, sim_ab.boss)
+	sim_ab.finisher.step_adaptive_assist(sim_ab.grid, VoxelTypes.GamePhase.PLAYING, 25.0, ab_evs, sim_ab.boss)
 	var boss_guard_ok: bool = (sim_ab.finisher.assist_stage == 0 and not sim_ab.finisher.armed)
 	_assert(
-		stg1_ok and stg2_ok and homing_ok and stg3_ok and exec_ok and boss_guard_ok,
-		"M18 Adaptive Demolition Assist: 15s=%s 25s=%s homing=%s(%.3f->%.3f) 35sArm=%s exec=%s bossGuard=%s"
+		assist_consts_ok and stg1_ok and stg2_ok and homing_ok and stg3_ok and exec_ok and boss_guard_ok,
+		"M18+M21D Adaptive Demolition Assist (<20s): 8s=%s 14s=%s homing=%s(%.3f->%.3f) 19sArm=%s exec=%s bossGuard=%s"
 		% [str(stg1_ok), str(stg2_ok), str(homing_ok), dot_before, dot_after, str(stg3_ok), str(exec_ok), str(boss_guard_ok)]
 	)
 

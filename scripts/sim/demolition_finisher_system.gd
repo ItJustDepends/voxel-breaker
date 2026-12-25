@@ -18,9 +18,9 @@ const FINISHER_BONUS_SCRAP_RATIO: float = 0.35
 const MAX_COLLAPSE_CHUNKS: int = 4
 const COLLAPSE_VOXEL_BONUS: int = 15
 const MAX_RUBBLE_SAMPLES: int = 360
-const ASSIST_HIGHLIGHT_SEC: float = 15.0
-const ASSIST_HOMING_SEC: float = 25.0
-const ASSIST_AUTO_ARM_SEC: float = 35.0
+const ASSIST_HIGHLIGHT_SEC: float = 8.0
+const ASSIST_HOMING_SEC: float = 14.0
+const ASSIST_AUTO_ARM_SEC: float = 19.0
 const HOMING_TURN_RATE: float = 1.65
 
 var armed: bool = false

@@ -91,8 +91,8 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"player_max_z": 7.0,
 		"forecourt_z": -12.5,
 		"foul_z_cell": 76,
-		"scrap_mult": 2.5,
-		"unlock_cost": {"shards": 15.0, "scrap": 50_000.0},
+		"scrap_mult": 1.25,
+		"unlock_cost": {"shards": 15.0, "scrap": 18_000_000.0},
 	},
 	{
 		"tier": 2,
@@ -112,8 +112,8 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"player_max_z": 7.5,
 		"forecourt_z": -13.0,
 		"foul_z_cell": 91,
-		"scrap_mult": 6.0,
-		"unlock_cost": {"shards": 60.0, "scrap": 1_500_000.0},
+		"scrap_mult": 1.65,
+		"unlock_cost": {"shards": 60.0, "scrap": 75_000_000.0},
 	},
 	{
 		"tier": 3,
@@ -133,8 +133,8 @@ const PLOT_TIERS: Array[Dictionary] = [
 		"player_max_z": 8.0,
 		"forecourt_z": -13.5,
 		"foul_z_cell": 106,
-		"scrap_mult": 18.0,
-		"unlock_cost": {"shards": 250.0, "scrap": 45_000_000.0},
+		"scrap_mult": 4.0,
+		"unlock_cost": {"shards": 250.0, "scrap": 350_000_000.0},
 	},
 ]
 
@@ -176,23 +176,23 @@ const TERRAIN_HP_CAP: int = 12
 # =============================================================================
 # 5. BASE MATERIAL SCRAP TABLE
 # =============================================================================
-const BASE_SCRAP_SOFT_STANDARD: float = 0.08 # Wood / Dirt standard voxels
-const BASE_SCRAP_DEFAULT: float = 0.08
+const BASE_SCRAP_SOFT_STANDARD: float = 0.055 # Wood / Dirt standard voxels
+const BASE_SCRAP_DEFAULT: float = 0.055
 
 const BASE_SCRAP_BY_KIND: Dictionary = {
-	VoxelTypes.BrickKind.STANDARD: 0.14,
-	VoxelTypes.BrickKind.ARMORED: 0.55,
-	VoxelTypes.BrickKind.REINFORCED: 4.0,
-	VoxelTypes.BrickKind.REGEN: 4.0,
-	VoxelTypes.BrickKind.VAULT_GATE: 4.0,
-	VoxelTypes.BrickKind.INFUSER: 5.0,
-	VoxelTypes.BrickKind.PRISM: 5.0,
-	VoxelTypes.BrickKind.EXPLOSIVE: 8.0,
-	VoxelTypes.BrickKind.TURRET: 8.0,
-	VoxelTypes.BrickKind.MAGMA_SLAG: 8.0,
-	VoxelTypes.BrickKind.SHIELD_GEN: 8.0,
-	VoxelTypes.BrickKind.LOCK_NODE: 8.0,
-	VoxelTypes.BrickKind.CORE: 45.0,
+	VoxelTypes.BrickKind.STANDARD: 0.095,
+	VoxelTypes.BrickKind.ARMORED: 0.12,
+	VoxelTypes.BrickKind.REINFORCED: 0.45,
+	VoxelTypes.BrickKind.REGEN: 0.45,
+	VoxelTypes.BrickKind.VAULT_GATE: 0.45,
+	VoxelTypes.BrickKind.INFUSER: 0.55,
+	VoxelTypes.BrickKind.PRISM: 0.55,
+	VoxelTypes.BrickKind.EXPLOSIVE: 0.85,
+	VoxelTypes.BrickKind.TURRET: 0.85,
+	VoxelTypes.BrickKind.MAGMA_SLAG: 0.85,
+	VoxelTypes.BrickKind.SHIELD_GEN: 0.85,
+	VoxelTypes.BrickKind.LOCK_NODE: 0.85,
+	VoxelTypes.BrickKind.CORE: 8.0,
 }
 
 # =============================================================================
@@ -205,16 +205,16 @@ const COLLAPSE_SCRAP_MULT_PER_AVALANCHE_LV: float = 1.25
 # global Scrap multiplier, stage material tier, twin cannons & recycle speed).
 # Single source of truth shared by EconomyState, WorkerSim, UpgradePreview, and progression sim.
 const CREW_BASE_SPS: PackedFloat32Array = [
-	2.5,       # 0 ROOKIE_BATTER
-	8.0,       # 1 PITCHING_CANNON
-	6.0,       # 2 MAGNET_DRONE
-	28.0,      # 3 PRO_SLUGGER
-	180.0,     # 4 PYRO_PITCHER
-	950.0,     # 5 CRYO_GUNNER
-	5200.0,    # 6 TESLA_COIL
-	28000.0,   # 7 DEMO_SAPPER
-	160000.0,  # 8 SPLIT_PROJECTOR
-	1100000.0, # 9 ORBITAL_BEAM
+	3.0,      # 0 ROOKIE_BATTER
+	8.8,      # 1 PITCHING_CANNON
+	8.2,      # 2 MAGNET_DRONE
+	7.5,      # 3 PRO_SLUGGER
+	7.5,      # 4 PYRO_PITCHER
+	20.0,     # 5 CRYO_GUNNER
+	60.0,     # 6 TESLA_COIL
+	220.0,    # 7 DEMO_SAPPER
+	850.0,    # 8 SPLIT_PROJECTOR
+	4500.0,   # 9 ORBITAL_BEAM
 ]
 
 const REACTION_SCRAP_MULT_BASE: float = 2.5
