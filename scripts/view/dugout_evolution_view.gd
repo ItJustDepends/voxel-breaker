@@ -8,6 +8,7 @@ extends Node3D
 const ArenaCamScript := preload("res://scripts/view/arena_camera.gd")
 const RubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
+const BalCfgScript := preload("res://scripts/config/balance_config.gd")
 
 var _built: bool = false
 var _tier: int = 0
@@ -444,6 +445,22 @@ static func spawn_stage_clear_crumble(cv: Variant, vfx: DebrisVfx) -> void:
 			vfx.spawn_brick_break(d.get("pos", Vector3.ZERO), d.get("color", Color(0.65, 0.62, 0.56)), VoxelTypes.BrickKind.STANDARD)
 		idx += st
 		sp += 1
+
+
+static func apply_void_wells(sim: GameSim, dt: float, accum: float, rubble: RubbleSimScript, vfx: DebrisVfx) -> float:
+	if sim.void_wells == null or sim.void_wells.get_active_count() == 0:
+		return 0.0
+	var next_acc: float = accum + dt
+	var emit_swirl: bool = next_acc >= 0.06
+	if emit_swirl:
+		next_acc = 0.0
+	for w: RefCounted in sim.void_wells.get_wells():
+		if not w.active:
+			continue
+		rubble.apply_attractor(w.pos, w.radius * 1.35, 22.0 * (w.pull / BalCfgScript.VOID_PULL_STRENGTH), dt)
+		if emit_swirl:
+			vfx.tick_void_well(w.pos, w.radius, clampf(w.ttl / maxf(0.01, w.max_ttl), 0.0, 1.0))
+	return next_acc
 
 
 static func _box(parent: Node3D, pos: Vector3, sz: Vector3, mat: Material) -> MeshInstance3D:

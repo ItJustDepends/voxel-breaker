@@ -14,6 +14,7 @@ const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
 const BattingCagePanelScript := preload("res://scripts/ui/batting_cage_panel.gd")
 const AscensionCeremonyScript := preload("res://scripts/ui/ascension_ceremony_overlay.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const ManagerModeScript := preload("res://scripts/sim/manager_mode_controller.gd")
 const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
 const StageEditorUiScript := preload("res://scripts/ui/stage_editor_ui.gd")
 const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
@@ -44,6 +45,7 @@ var stage_editor_session: StageEditorSessionScript
 var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 var input_device: int = InputGlyphsScript.Device.KBM
+var manager_mode: ManagerModeScript = ManagerModeScript.new()
 var stage_editor_open: bool = false
 var trailer_mode: bool = false
 var _ed_orbit_held: bool = false
@@ -285,6 +287,7 @@ func _connect_m21b_signals(main_node: Node, hud: HudController, sim: GameSim) ->
 	hud.speed_cycle_requested.connect(func() -> void:
 		if sim != null and sim.speed_ctrl != null: sim.speed_ctrl.cycle_speed(sim.economy)
 	)
+	hud.play_mode_toggle_requested.connect(Callable(main_node, "_toggle_play_mode"))
 	var notifs := hud.get_notifications()
 	if notifs != null:
 		notifs.workshop_from_summary_requested.connect(Callable(main_node, "_toggle_shop"))
@@ -301,6 +304,52 @@ func _connect_m21b_signals(main_node: Node, hud: HudController, sim: GameSim) ->
 			if main_node.arena != null: main_node.arena.set_ceremony_dim(dim_t)
 		)
 		ascension_ceremony.ceremony_confirmed.connect(Callable(main_node, "_on_ascend_confirmed"))
+
+
+func is_manager_mode() -> bool:
+	return manager_mode != null and manager_mode.is_manager_mode()
+
+
+static func is_text_input_focused(vp: Viewport) -> bool:
+	var fo: Control = vp.gui_get_focus_owner() if vp != null else null
+	return fo is LineEdit or fo is TextEdit
+
+
+func toggle_play_mode(sim: GameSim, arena: ArenaController, hud: HudController) -> bool:
+	if sim == null or sim.phase == VoxelTypes.GamePhase.TITLE or manager_mode == null:
+		return false
+	manager_mode.toggle_mode()
+	var is_mgr: bool = manager_mode.is_manager_mode()
+	if arena != null:
+		arena.set_manager_mode(is_mgr)
+	if hud != null:
+		hud.set_manager_mode_ui(is_mgr)
+		hud.trigger_callout(
+			"MANAGER MODE — WATCH & MANAGE [M]" if is_mgr else "SLUGGER MODE — MANUAL BATTING [M]",
+			Color(1.0, 0.82, 0.24) if is_mgr else Color(0.22, 0.92, 1.0),
+			5,
+			1.5
+		)
+	return is_mgr
+
+
+func apply_custom_vox_result(res: Dictionary, sim: GameSim, hud: HudController, paused: bool) -> bool:
+	if not bool(res.get("ok", false)):
+		if museum_panel != null: museum_panel.set_workshop_status(false, "Load failed: %s" % str(res.get("error", "invalid .vox")))
+		return false
+	close_all_panels_silent(sim, paused)
+	if hud != null: hud.trigger_callout("CUSTOM .VOX STAGE LOADED!", Color(1.0, 0.82, 0.24), 6, 2.0)
+	return true
+
+
+func start_mastery_trial(sim: GameSim, mode_ctrl: GameModeControllerScript, hud: HudController, trial_id: String, paused: bool) -> bool:
+	close_all_panels_silent(sim, paused)
+	var res: Dictionary = mode_ctrl.enter_mastery_trial(sim, trial_id)
+	if not bool(res.get("ok", false)):
+		if hud != null: hud.trigger_callout("ASCEND 1x TO UNLOCK TRIALS!", Color(1.0, 0.45, 0.25), 5, 1.5)
+		return false
+	if hud != null: hud.trigger_callout("TRIAL: %s!" % str(res.get("name", trial_id)).to_upper(), Color(1.0, 0.82, 0.24), 6, 2.0)
+	return true
 
 
 func request_ascend(sim: GameSim, arena: ArenaController, persistence: PersistenceCoordinatorScript, settings_mgr: SettingsManagerScript, steam: SteamBridgeScript, is_headless: bool) -> void:

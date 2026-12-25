@@ -417,6 +417,16 @@ static func sync_speed_btn(btn: Button, speed_ctrl: Variant, econ: Variant, cach
 		btn.add_theme_color_override("font_color", COL_GOLD if bool(sp["highlight"]) else COL_CYAN)
 
 
+static func sync_play_mode_btn(btn: Button, is_mgr: bool, cache: Dictionary) -> void:
+	var mk: int = 1 if is_mgr else 0
+	if mk == int(cache.get("pm_m", -1)):
+		return
+	cache["pm_m"] = mk
+	btn.text = "MANAGER [M]" if is_mgr else "SLUGGER [M]"
+	btn.add_theme_color_override("font_color", COL_GOLD if is_mgr else COL_CYAN)
+	btn.tooltip_text = "Switch between Slugger Mode (manual batting) and Manager Mode (diorama + free cursor + relaxed auto-batting) [M]"
+
+
 static func sync_demo_phase_pill(panel: PanelContainer, lbl: Label, sim: GameSim, cache: Dictionary) -> void:
 	if sim == null or sim._ingestor == null or sim._ingestor.demo_phases == null:
 		if panel.visible:

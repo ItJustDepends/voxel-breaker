@@ -20,6 +20,8 @@ const CAM_MAX_EXTRA_FOV: float = 2.0
 
 const TITLE_CAM_POS: Vector3 = Vector3(0.0, 14.5, 19.5)
 const TITLE_CAM_TARGET: Vector3 = Vector3(0.0, 7.0, -24.0)
+const MANAGER_BLEND_DUR: float = 0.45
+const MANAGER_CAM_FOV: float = 56.0
 
 var _camera: Camera3D = null
 var _trauma: float = 0.0
@@ -53,6 +55,9 @@ var _intro_p0: Vector3 = Vector3(-11.0, 11.0, 2.0)
 var _intro_p1: Vector3 = Vector3(0.0, 12.6, -1.0)
 var _intro_p2: Vector3 = Vector3(9.0, 9.2, 1.0)
 var _intro_look: Vector3 = Vector3(0.0, 6.0, -16.0)
+var _manager_mode: bool = false
+var _manager_blend: float = 0.0
+var _reduced_motion: bool = false
 var _rng := RandomNumberGenerator.new()
 
 
@@ -90,6 +95,24 @@ func set_shop_open(open: bool) -> void:
 
 func set_camera_shake_scale(scale_val: float) -> void:
 	_shake_scale = clampf(scale_val, 0.0, 1.0)
+
+
+func set_reduced_motion(enabled: bool) -> void:
+	_reduced_motion = enabled
+
+
+func set_manager_mode(enabled: bool, instant: bool = false) -> void:
+	_manager_mode = enabled
+	if instant or _reduced_motion:
+		_manager_blend = 1.0 if enabled else 0.0
+
+
+func is_manager_mode() -> bool:
+	return _manager_mode
+
+
+func get_manager_blend() -> float:
+	return _manager_blend
 
 
 func set_photo_mode(enabled: bool, grid: VoxelGrid = null) -> void:
@@ -369,9 +392,12 @@ func update(
 	)
 
 	var safe_cam: Vector3 = _sweep_spring_arm_smooth(sim.grid, shoulder_pivot, ideal_offset, dt)
-	if _intro_active:
-		_apply_intro_sweep_frame(safe_cam, cam_basis, player_rig, dt)
-		return
+	var target_mgr: float = 1.0 if _manager_mode else 0.0
+	if _reduced_motion:
+		_manager_blend = target_mgr
+	elif not is_equal_approx(_manager_blend, target_mgr):
+		var step_b: float = clampf(dt / MANAGER_BLEND_DUR, 0.0, 1.0)
+		_manager_blend = move_toward(_manager_blend, target_mgr, step_b)
 
 	# Harmonic lateral/rotational micro-trauma only (scaled by camera_shake_scale).
 	var shake: float = _trauma * _trauma * _shake_scale
@@ -387,19 +413,39 @@ func update(
 	var kick_lateral: Vector3 = (_cam_kick - cam_basis.z * _cam_kick.dot(cam_basis.z)) * _shake_scale
 	var imp_raw: Vector3 = get_impact_response_offset()
 	var imp_lateral: Vector3 = imp_raw - cam_basis.z * imp_raw.dot(cam_basis.z)
-	_camera.global_position = safe_cam + shake_off + kick_lateral + imp_lateral
-	_camera.global_basis = cam_basis * Basis(Vector3.BACK, roll_shake)
-
-	# Proximity Bayer dither fade if camera compresses close to character
-	if player_rig != null:
-		var torso_dist: float = _camera.global_position.distance_to(vis_player + Vector3(0.0, 1.15, 0.0))
-		var fade_alpha: float = clampf((torso_dist - 1.1) / 1.1, 0.18, 1.0)
-		player_rig.set_camera_distance_fade(fade_alpha)
+	var slugger_pos: Vector3 = safe_cam + shake_off + kick_lateral + imp_lateral
+	var slugger_basis: Basis = cam_basis * Basis(Vector3.BACK, roll_shake)
 
 	var dash_fov: float = 0.75 if p.dashing else 0.0
 	var meteor_fov: float = 0.65 if (sim.ball != null and sim.ball.meteor) else 0.0
 	var extra_fov: float = minf(_fov_punch + dash_fov + meteor_fov, CAM_MAX_EXTRA_FOV)
 	var target_fov: float = CAM_BASE_FOV + extra_fov
+
+	var final_pos: Vector3 = slugger_pos
+	var final_basis: Basis = slugger_basis
+	if _manager_blend > 0.0001:
+		var mgr_pose: Dictionary = _compute_manager_pose(sim)
+		var ease_m: float = (1.0 - pow(1.0 - _manager_blend, 3.0)) if _manager_mode else (_manager_blend * _manager_blend * _manager_blend)
+		final_pos = slugger_pos.lerp(mgr_pose["pos"], ease_m)
+		final_basis = slugger_basis.slerp(mgr_pose["basis"], ease_m)
+		target_fov = lerpf(target_fov, float(mgr_pose["fov"]), ease_m)
+
+	if _intro_active:
+		_apply_intro_sweep_frame(final_pos, final_basis, player_rig, dt)
+		return
+
+	_camera.global_position = final_pos
+	_camera.global_basis = final_basis
+
+	# Proximity Bayer dither fade if camera compresses close to character
+	if player_rig != null:
+		if _manager_blend >= 0.45:
+			player_rig.set_camera_distance_fade(1.0)
+		else:
+			var torso_dist: float = _camera.global_position.distance_to(vis_player + Vector3(0.0, 1.15, 0.0))
+			var fade_alpha: float = clampf((torso_dist - 1.1) / 1.1, 0.18, 1.0)
+			player_rig.set_camera_distance_fade(fade_alpha)
+
 	if absf(_camera.fov - target_fov) > 0.01:
 		_camera.fov = lerpf(_camera.fov, target_fov, clampf(dt * 8.5, 0.0, 1.0))
 	else:
@@ -497,6 +543,33 @@ static func _sample_ground_y_safe(grid: VoxelGrid, wx: float, wz: float, max_y: 
 	if grid != null:
 		return grid.sample_ground_y(wx, wz, max_y)
 	return VoxelTypes.APRON_GROUND_Y if wz >= VoxelTypes.FORECOURT_Z else 0.0
+
+
+func _compute_manager_pose(sim: GameSim) -> Dictionary:
+	var plot_tier: int = 2
+	var cx: float = 0.0
+	var cz: float = -12.0
+	if sim != null and sim.grid != null:
+		plot_tier = sim.grid.plot_tier
+		cx = (sim.grid.court_min.x + sim.grid.court_max.x) * 0.5
+		cz = lerpf(sim.grid.court_min.z, sim.grid.court_max.z, 0.44)
+	var tf: float = clampf(float(plot_tier) / 3.0, 0.0, 1.0)
+	var cam_pos := Vector3(
+		cx - lerpf(9.5, 13.0, tf),
+		lerpf(16.5, 23.5, tf),
+		lerpf(15.5, 22.0, tf)
+	)
+	var look_target := Vector3(
+		cx + lerpf(5.4, 7.4, tf),
+		lerpf(4.8, 6.8, tf),
+		cz
+	)
+	var look_dir: Vector3 = (look_target - cam_pos).normalized()
+	return {
+		"pos": cam_pos,
+		"basis": Basis.looking_at(look_dir, Vector3.UP),
+		"fov": MANAGER_CAM_FOV,
+	}
 
 
 func _apply_intro_sweep_frame(safe_cam: Vector3, cam_basis: Basis, player_rig: PlayerRig, dt: float) -> void:

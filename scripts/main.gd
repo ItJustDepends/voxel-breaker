@@ -186,7 +186,7 @@ func _input(event: InputEvent) -> void:
 		_toggle_shop()
 		get_viewport().set_input_as_handled()
 		return
-	if event is InputEventMouseMotion and not panel_deck.is_any_panel_open() and _is_live_play_phase(sim.phase):
+	if event is InputEventMouseMotion and not panel_deck.is_any_panel_open() and not panel_deck.is_manager_mode() and _is_live_play_phase(sim.phase):
 		var mm := event as InputEventMouseMotion
 		_aim_yaw = clampf(_aim_yaw - mm.relative.x * _look_sensitivity, -AIM_YAW_MAX_RAD, AIM_YAW_MAX_RAD)
 		_aim_pitch = clampf(_aim_pitch + mm.relative.y * _look_sensitivity * (1.0 if _invert_y else -1.0), AIM_PITCH_MIN_RAD, AIM_PITCH_MAX_RAD)
@@ -219,7 +219,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if jb.pressed and _is_live_play_phase(sim.phase) and not panel_deck.is_any_panel_open():
 			if _apply_contract_input(true, jb.button_index): get_viewport().set_input_as_handled(); return
 			if jb.button_index == JOY_BUTTON_LEFT_SHOULDER: sim.request_echo_clone(); get_viewport().set_input_as_handled(); return
-	if panel_deck.is_any_panel_open(): return
+	if panel_deck.is_any_panel_open() or panel_deck.is_manager_mode(): return
 	if _is_live_play_phase(sim.phase) and _is_action_just_pressed_event(event, "deploy_echo_clone"):
 		sim.request_echo_clone(); get_viewport().set_input_as_handled(); return
 	if _charge_held and InputMap.has_action("swing") and event.is_action_released("swing"):
@@ -258,6 +258,8 @@ func _handle_hotkeys(ke: InputEventKey) -> bool:
 		KEY_F9: _toggle_museum_panel(); return true
 		KEY_F10: _toggle_trials_panel(); return true
 		KEY_F11: panel_deck.toggle_trailer_mode(arena, hud, sim, _paused); _update_mouse_capture(); return true
+		KEY_M:
+			if not PanelDeckCoordinatorScript.is_text_input_focused(get_viewport()): _toggle_play_mode(); return true
 	if not _is_live_play_phase(sim.phase) or panel_deck.is_any_panel_open(): return false
 	if ke.keycode == KEY_P: _set_photo_mode(not _photo_mode); return true
 	if _apply_contract_input(false, ke.keycode): return true
@@ -278,7 +280,9 @@ func _apply_contract_input(is_joypad: bool, code: int) -> bool:
 func _physics_process(delta: float) -> void:
 	if _input_lock_timer > 0.0: _input_lock_timer = maxf(0.0, _input_lock_timer - delta)
 	if _paused or _photo_mode or _clubhouse_3d_mode or panel_deck.stage_editor_open or sim == null: return
-	if not sim.is_replay_playing(): _poll_movement_look_and_bunt(delta)
+	if not sim.is_replay_playing():
+		if panel_deck.is_manager_mode(): panel_deck.manager_mode.step_manager_auto_play(sim, minf(delta, 1.0 / 30.0))
+		else: _poll_movement_look_and_bunt(delta)
 	var events: Array[Dictionary] = step_simulation(minf(delta, 1.0 / 30.0))
 	if not events.is_empty(): _pending_events.append_array(events)
 	if sim.grid_rebuilt and arena != null:
@@ -448,7 +452,7 @@ func _push_aim_to_sim() -> void:
 
 func _update_mouse_capture() -> void:
 	if _is_headless or sim == null: return
-	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and not panel_deck.stage_editor_open and not panel_deck.trailer_mode and (_photo_mode or _clubhouse_3d_mode or _is_live_play_phase(sim.phase)))
+	var should_capture: bool = (not _paused and not panel_deck.is_any_panel_open() and not panel_deck.stage_editor_open and not panel_deck.trailer_mode and not panel_deck.is_manager_mode() and (_photo_mode or _clubhouse_3d_mode or _is_live_play_phase(sim.phase)))
 	if should_capture != _mouse_captured:
 		_mouse_captured = should_capture
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED if should_capture else Input.MOUSE_MODE_VISIBLE)
@@ -586,41 +590,25 @@ func _on_play_custom_vox_path_requested(path: String) -> void:
 
 
 func _apply_custom_vox_load_result(res: Dictionary) -> void:
-	if not bool(res.get("ok", false)):
-		if museum_panel != null: museum_panel.set_workshop_status(false, "Load failed: %s" % str(res.get("error", "invalid .vox")))
-		return
-	panel_deck.close_all_panels_silent(sim, _paused)
-	_reset_view_from_sim(false)
-	if hud != null: hud.trigger_callout("CUSTOM .VOX STAGE LOADED!", Color(1.0, 0.82, 0.24), 6, 2.0)
-
+	if panel_deck.apply_custom_vox_result(res, sim, hud, _paused): _reset_view_from_sim(false)
 
 func _start_daily_challenge() -> void:
 	if sim == null: return
-	_set_paused(false)
-	panel_deck.close_all_panels_silent(sim, _paused)
+	_set_paused(false); panel_deck.close_all_panels_silent(sim, _paused)
 	var info: Dictionary = mode_ctrl.enter_daily(sim)
 	if hud != null: hud.set_daily_status(true, str(info.get("date_utc", "")))
 	_reset_view_from_sim(false)
 
-
 func _exit_daily_challenge() -> void: exit_temporary_mode()
-
 
 func _on_trial_start_requested(trial_id: String) -> void:
 	if sim == null: return
-	_set_paused(false); panel_deck.close_all_panels_silent(sim, _paused)
-	var res: Dictionary = mode_ctrl.enter_mastery_trial(sim, trial_id)
-	if not bool(res.get("ok", false)):
-		if hud != null: hud.trigger_callout("ASCEND 1x TO UNLOCK TRIALS!", Color(1.0, 0.45, 0.25), 5, 1.5)
-		return
-	_reset_view_from_sim(false)
-	if hud != null: hud.trigger_callout("TRIAL: %s!" % str(res.get("name", trial_id)).to_upper(), Color(1.0, 0.82, 0.24), 6, 2.0)
-
+	_set_paused(false)
+	if panel_deck.start_mastery_trial(sim, mode_ctrl, hud, trial_id, _paused): _reset_view_from_sim(false)
 
 func _on_trial_exit_requested() -> void:
 	panel_deck.close_all_panels_silent(sim, _paused)
-	if exit_temporary_mode() and hud != null:
-		hud.trigger_callout("TRIAL ABANDONED — CAREER RESTORED", Color(0.7, 0.85, 1.0), 5, 1.5)
+	if exit_temporary_mode() and hud != null: hud.trigger_callout("TRIAL ABANDONED — CAREER RESTORED", Color(0.7, 0.85, 1.0), 5, 1.5)
 
 
 func _on_clubhouse_3d_requested() -> void: _set_clubhouse_3d_mode(true)
@@ -653,6 +641,7 @@ func _set_clubhouse_3d_mode(enabled: bool) -> void:
 	_update_mouse_capture()
 
 
+func _toggle_play_mode() -> void: _cancel_charge_input(); panel_deck.toggle_play_mode(sim, arena, hud); _update_mouse_capture()
 func _toggle_xray_mode() -> void: panel_deck.do_toggle_xray(arena, hud)
 func _toggle_collapse_replay() -> void:
 	if panel_deck.do_toggle_replay(sim, replay_session, arena, hud): _update_mouse_capture()

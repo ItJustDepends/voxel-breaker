@@ -27,6 +27,7 @@ signal foreman_report_requested
 signal contract_accept_requested(contract_id: String)
 signal contract_skip_requested
 signal speed_cycle_requested
+signal play_mode_toggle_requested
 
 const MAX_CORE_PIPS := 12; const MAX_ELEM_PIPS := 6; const EXTRA_CUR_IDS: PackedStringArray = ["shards", "essence", "permits", "relics"]
 
@@ -46,14 +47,14 @@ var _frenzy_panel: PanelContainer; var _frenzy_label: Label; var _frenzy_fill: C
 var _weapon_icon: TextureRect; var _weapon_label: Label; var _meteor_pips: Array[Panel] = []; var _weapon_panel: PanelContainer
 var _elem_panel: PanelContainer; var _elem_icon: TextureRect; var _elem_label: Label; var _elem_pips: Array[Panel] = []
 var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label; var _loaner_panel: PanelContainer; var _loaner_label: Label; var _phase_panel: PanelContainer; var _phase_label: Label
-var _tempo_panel: PanelContainer; var _tempo_label: Label; var _spd_btn: Button; var _xh_root: Control
+var _tempo_panel: PanelContainer; var _tempo_label: Label; var _spd_btn: Button; var _mode_btn: Button; var _xh_root: Control
 var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: ColorRect; var _xh_dot: ColorRect
 var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
 var _xh_cbg: Panel; var _xh_cfill: ColorRect; var _xh_clbl: Label
 var _xh_ht := 0.0; var _xh_ha := false; var _xh_blm := 0.0; var _tex := {}; var _sb := {}; var _c := {}
 var _cached_stage_upper := "ARENA"; var _tooltip_accum := 0.0; var _pulse_time := 0.0; var _upgrade_ready := false
 var _shop_open_state := false; var _cores_flash_timer := 0.0; var _cores_flashing := false
-var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false; var _temp_mode := false; var _pin_refs := {}
+var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false; var _temp_mode := false; var _mgr_mode := false; var _pin_refs := {}
 
 
 func _ready() -> void:
@@ -107,6 +108,9 @@ func set_colorblind_mode(on: bool) -> void:
 func set_daily_status(on: bool, d: String = "") -> void:
 	if _overlays != null: _overlays.set_daily_status(on, d)
 func set_temporary_mode(is_temp: bool) -> void: _temp_mode = is_temp
+func set_manager_mode_ui(is_mgr: bool) -> void:
+	_mgr_mode = is_mgr; _c["xh_vis"] = -1
+	if _mode_btn != null: HN.sync_play_mode_btn(_mode_btn, is_mgr, _c)
 func set_photo_mode(on: bool, st: String = "") -> void:
 	_photo_mode = on; _c["hud_vis"] = -1; _c["xh_vis"] = -1
 	if _top_bar != null: _top_bar.visible = not on
@@ -147,7 +151,7 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 	var show_hud_i: int = 1 if (not _photo_mode and phase != VoxelTypes.GamePhase.TITLE) else 0
 	if show_hud_i != int(_c.get("hud_vis", -1)): _c["hud_vis"] = show_hud_i; _top_bar.visible = (show_hud_i == 1)
 	var is_live: bool = (phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING)
-	var show_xh: int = 1 if (not _photo_mode and not _focus_blocked and not _shop_open_state and is_live) else 0
+	var show_xh: int = 1 if (not _photo_mode and not _focus_blocked and not _shop_open_state and not _mgr_mode and is_live) else 0
 	if show_xh != int(_c.get("xh_vis", -1)): _c["xh_vis"] = show_xh; _xh_root.visible = (show_xh == 1)
 	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xh_blm < 0.75: _xh_blm = 0.75; _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	_sync_charge_meter(sim)
@@ -307,12 +311,12 @@ func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, ac
 	if _spd_btn != null and sim.speed_ctrl != null: HN.sync_speed_btn(_spd_btn, sim.speed_ctrl, econ, _c)
 
 func _update_element_ui(elem: int, charges: int) -> void:
-	var pip_k: String = "pip_0"; var pan_k: String = "el_0"; var txt: String = "NEUTRAL"; var col: Color = COL_MUTED; var tex: ImageTexture = _tex["ball_standard"]
-	if elem == VoxelTypes.Element.FIRE: tex = _tex["ball_fire"]; txt = "FIRE"; col = COL_FIRE; pan_k = "el_f"; pip_k = "ep_f"
-	elif elem == VoxelTypes.Element.FROST: tex = _tex["ball_frost"]; txt = "FROST"; col = COL_FROST; pan_k = "el_i"; pip_k = "ep_i"
-	elif elem == VoxelTypes.Element.LIGHTNING: tex = _tex["ball_lightning"]; txt = "SHOCK"; col = COL_LIGHTNING; pan_k = "el_l"; pip_k = "ep_l"
-	elif elem == 4: tex = _tex["poison"]; txt = "POISON"; col = COL_POISON; pan_k = "el_p"; pip_k = "ep_p"
-	elif elem == 5: tex = _tex["void"]; txt = "VOID"; col = COL_VOID; pan_k = "el_v"; pip_k = "ep_v"
+	var idx: int = elem if elem >= 0 and elem <= 5 else 0
+	var tex: ImageTexture = _tex[["ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "void"][idx]]
+	var txt: String = ["NEUTRAL", "FIRE", "FROST", "SHOCK", "POISON", "VOID"][idx]
+	var col: Color = _element_color(idx) if idx > 0 else COL_MUTED
+	var pan_k: String = ["el_0", "el_f", "el_i", "el_l", "el_p", "el_v"][idx]
+	var pip_k: String = ["pip_0", "ep_f", "ep_i", "ep_l", "ep_p", "ep_v"][idx]
 	if _cb_mode and elem > 0: txt = "%s %s" % [str(BC.get_colorblind_glyph(elem).get("glyph", "")), txt]
 	_elem_icon.texture = tex; _elem_label.text = txt; _fc(_elem_label, col); _psb(_elem_panel, pan_k)
 	var cc: int = clampi(charges, 0, MAX_ELEM_PIPS); var ec: Color = _element_color(elem)
@@ -422,6 +426,7 @@ func _build_top_bar() -> void:
 	var drow := _make_hbox(right_v, 6); drow.alignment = BoxContainer.ALIGNMENT_END
 	var rbtn := HO.make_button("STATS [F4]", COL_GOLD, Vector2(88, 24), 10); rbtn.focus_mode = Control.FOCUS_NONE; rbtn.pressed.connect(foreman_report_requested.emit); drow.add_child(rbtn)
 	_spd_btn = HO.make_button("SPD 1.0x", COL_CYAN, Vector2(86, 24), 10); _spd_btn.focus_mode = Control.FOCUS_NONE; _spd_btn.pressed.connect(speed_cycle_requested.emit); drow.add_child(_spd_btn)
+	_mode_btn = HO.make_button("SLUGGER [M]", COL_CYAN, Vector2(96, 24), 10); _mode_btn.focus_mode = Control.FOCUS_NONE; _mode_btn.pressed.connect(play_mode_toggle_requested.emit); drow.add_child(_mode_btn)
 	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]
 	var dp: Array = _make_pill(drow, "dsh_1", "dash", "DASH READY", COL_CYAN); _dash_panel = dp[0]; _dash_label = dp[1]
 	var cp: Array = _make_pill(drow, "dsh_1", "echo_clone", "CLONE [Q]", COL_CYAN); _clone_panel = cp[0]; _clone_label = cp[1]; _clone_panel.visible = false

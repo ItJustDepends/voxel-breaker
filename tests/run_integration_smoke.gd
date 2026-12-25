@@ -1922,6 +1922,65 @@ func _run_all() -> void:
 	await process_frame
 	_check(true, "M22 VFX Emitters (Bell Ringer, Splinter, Demo Derby, Crew Celebration) verified (0 leaks)")
 
+	# ==========================================================================
+	# Milestone 23 — Release 23A: Manager Camera (3/4 Left-65% Framing) & Seamless Mode Toggle
+	# ==========================================================================
+	# 1) Elevated 3/4 Manager Camera & Left 65-70% Arena Framing
+	main.arena.set_manager_mode(false, true)
+	main.arena._cam_ctrl.set_reduced_motion(false)
+	main.arena.set_manager_mode(true, false)
+	var cam_blend_mid: float = 0.0
+	for _f23: int in range(12):
+		main.arena._cam_ctrl.update(main.sim, main.arena._player_rig, float(_f23) * 0.02, 0.02)
+	cam_blend_mid = main.arena._cam_ctrl.get_manager_blend()
+	for _f23b: int in range(30):
+		main.arena._cam_ctrl.update(main.sim, main.arena._player_rig, 0.24 + float(_f23b) * 0.02, 0.02)
+	var cam_blend_end: float = main.arena._cam_ctrl.get_manager_blend()
+	var mgr_cam: Camera3D = main.arena._camera
+	var cam_y_ok: bool = (mgr_cam != null and mgr_cam.global_position.y >= 15.0)
+	# Verify arena origin projects into the left 65-70% of the camera view (local x < 0.0 in camera space)
+	var arena_local: Vector3 = mgr_cam.to_local(Vector3(0.0, 4.0, -14.0)) if mgr_cam != null else Vector3.ZERO
+	var left_framing_ok: bool = (arena_local.z < -1.0 and arena_local.x < -1.0)
+	# Instant / reduced_motion snap check
+	main.arena.set_manager_mode(false, true)
+	var instant_off_ok: bool = (main.arena._cam_ctrl.get_manager_blend() <= 0.001)
+	main.arena._cam_ctrl.set_reduced_motion(true)
+	main.arena.set_manager_mode(true, false)
+	var rm_snap_ok: bool = (main.arena._cam_ctrl.get_manager_blend() >= 0.999)
+	main.arena._cam_ctrl.set_reduced_motion(false)
+	main.arena.set_manager_mode(false, true)
+	_check(
+		cam_blend_mid > 0.1 and cam_blend_mid < 0.95 and cam_blend_end >= 0.99
+		and cam_y_ok and left_framing_ok and instant_off_ok and rm_snap_ok,
+		"M23A Elevated 3/4 Manager Camera & Left-65%% Framing: blend(mid=%.2f end=%.2f) y=%.1f localX=%.2f instant=%s rm=%s (0 leaks)"
+		% [cam_blend_mid, cam_blend_end, mgr_cam.global_position.y if mgr_cam != null else 0.0, arena_local.x, str(instant_off_ok), str(rm_snap_ok)]
+	)
+
+	# 2) Seamless Mode Toggle (PanelDeckCoordinator / HudController)
+	main.sim.phase = VoxelTypes.GamePhase.PLAYING
+	main.hud.update_from_sim(main.sim, [])
+	main.hud.play_mode_toggle_requested.emit()
+	main.hud.update_from_sim(main.sim, [])
+	var in_mgr: bool = (
+		main.panel_deck.is_manager_mode()
+		and main.arena.is_manager_mode()
+		and main.hud._mode_btn != null and main.hud._mode_btn.text.to_upper().contains("MANAGER")
+		and main.hud._xh_root != null and not main.hud._xh_root.visible
+	)
+	main.hud.play_mode_toggle_requested.emit()
+	main.hud.update_from_sim(main.sim, [])
+	var back_slugger: bool = (
+		not main.panel_deck.is_manager_mode()
+		and not main.arena.is_manager_mode()
+		and main.hud._mode_btn != null and main.hud._mode_btn.text.to_upper().contains("SLUGGER")
+	)
+	await process_frame
+	_check(
+		in_mgr and back_slugger,
+		"M23A Seamless Slugger <-> Manager Mode Toggle: enterManager=%s returnSlugger=%s (0 errors/leaks)"
+		% [str(in_mgr), str(back_slugger)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

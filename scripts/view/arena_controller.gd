@@ -156,6 +156,8 @@ func step_photo_camera(dt: float, mv: Vector3, ld: Vector2, fast: bool) -> void:
 	if _cam_ctrl != null: _cam_ctrl.step_photo_camera(dt, mv, ld, fast)
 func set_trailer_mode(en: bool) -> void: _ensure_built(); _cam_ctrl.set_trailer_mode(en)
 func is_trailer_mode() -> bool: return _cam_ctrl != null and _cam_ctrl.is_trailer_mode()
+func set_manager_mode(en: bool, instant: bool = false) -> void: _ensure_built(); _cam_ctrl.set_manager_mode(en, instant)
+func is_manager_mode() -> bool: return _cam_ctrl != null and _cam_ctrl.is_manager_mode()
 func step_trailer_camera(dt: float, sim: GameSim = null) -> void:
 	if _cam_ctrl != null: _cam_ctrl.step_trailer_camera(dt, sim)
 func set_xray_mode(en: bool) -> void: _ensure_built(); _xray_view.set_enabled(en, _last_grid)
@@ -286,7 +288,7 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 	var dd: float = clampf(float(cfg.get("debris_density", _debris_vfx.get_debris_density())), 0.25, 1.0)
 	var fi: float = clampf(float(cfg.get("flash_intensity", _flash_intensity)), 0.0, 1.0)
 	_flash_intensity = fi; _debris_vfx.set_vfx_scales(dd, fi)
-	if cfg.has("reduced_motion"): _reduced_motion = bool(cfg["reduced_motion"]); _debris_vfx.set_reduced_motion(_reduced_motion)
+	if cfg.has("reduced_motion"): _reduced_motion = bool(cfg["reduced_motion"]); _debris_vfx.set_reduced_motion(_reduced_motion); _cam_ctrl.set_reduced_motion(_reduced_motion)
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
 	if cfg.has("cosmetic_trail_id"): set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))
@@ -471,13 +473,7 @@ func _sync_finisher_vfx(sim: GameSim, dt: float) -> void:
 	if bool(snap.get("armed", false)): _cam_ctrl.add_trauma(dt * 0.14)
 
 func _apply_void_wells_to_view(sim: GameSim, dt: float) -> void:
-	if sim.void_wells == null or sim.void_wells.get_active_count() == 0: _void_vfx_accum = 0.0; return
-	_void_vfx_accum += dt; var emit_swirl: bool = _void_vfx_accum >= VOID_SWIRL_INTERVAL
-	if emit_swirl: _void_vfx_accum = 0.0
-	for w: VoidWells.Well in sim.void_wells.get_wells():
-		if not w.active: continue
-		_rubble_sim.apply_attractor(w.pos, w.radius * VOID_RUBBLE_RADIUS_MULT, VOID_RUBBLE_PULL * (w.pull / BalCfg.VOID_PULL_STRENGTH), dt)
-		if emit_swirl: _debris_vfx.tick_void_well(w.pos, w.radius, clampf(w.ttl / maxf(0.01, w.max_ttl), 0.0, 1.0))
+	_void_vfx_accum = DugoutHQ.apply_void_wells(sim, dt, _void_vfx_accum, _rubble_sim, _debris_vfx)
 
 func _forward_rubble_list(ev: Dictionary, origin: Vector3, power: float) -> void:
 	if not ev.has("rubble_positions"): return

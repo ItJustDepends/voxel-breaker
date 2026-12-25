@@ -75,6 +75,7 @@ const DistrictCatalogScript := preload("res://scripts/levels/district_catalog.gd
 const CrewRosterSystemScript := preload("res://scripts/incremental/crew_roster_system.gd")
 const DailySluggerGeneratorScript := preload("res://scripts/incremental/daily_slugger_generator.gd")
 const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect_system.gd")
+const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_controller.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -126,6 +127,7 @@ func _init() -> void:
 	_test_milestone21b_progression_milestones_speed_and_crew()
 	_test_milestone21c_architecture_materials_phases_and_districts()
 	_test_milestone22_heart_and_soul_roster_newspaper_and_legendaries()
+	_test_milestone23a_manager_mode_controller()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5771,6 +5773,52 @@ func _test_milestone22_heart_and_soul_roster_newspaper_and_legendaries() -> void
 		and all_7_owned and not newly_unlocked.is_empty() and hist_ok,
 		"M22 7 Handcrafted Legendaries & Ascension History: splinter=%d, bell=%d, acc=%.2fx, show=%.2fx, ud=%.2fx/%.2fx, all7=%s, bldgDelta=%d"
 		% [sp_cnt, br_cnt, acc_mult, show_mult, float(ud_one.get("dmg_mult", 1.0)), float(ud_one.get("scrap_mult", 1.0)), str(all_7_owned), bldg_delta]
+	)
+
+
+# ==============================================================================
+# 26n. Milestone 23 — Release 23A: ManagerModeController (Relaxed Auto-Play & Speed Preservation)
+# ==============================================================================
+func _test_milestone23a_manager_mode_controller() -> void:
+	print("--- Milestone 23A: ManagerModeController (Slugger <-> Manager & 2.0x Speed Preservation) ---")
+	var mgr := ManagerModeControllerScript.new()
+	var init_ok: bool = (not mgr.is_manager_mode() and mgr.get_mode_name() == "SLUGGER")
+	mgr.toggle_mode()
+	var entered_ok: bool = (mgr.is_manager_mode() and mgr.get_mode_name() == "MANAGER")
+
+	var sim_m := GameSim.new()
+	sim_m.load_incremental_stage(0, 0, 1, false)
+	sim_m.economy.total_ascensions = 3
+	sim_m.economy.recompute_stats()
+	sim_m.speed_ctrl.set_speed(sim_m.economy, 2.0)
+
+	var min_eff_scale: float = 99.0
+	for _tick: int in range(720):
+		var mres: Dictionary = mgr.step_manager_auto_play(sim_m, DT)
+		var eff_s: float = sim_m.speed_ctrl.get_effective_scale(sim_m, DT)
+		if eff_s < min_eff_scale:
+			min_eff_scale = eff_s
+		sim_m.step(DT)
+		if bool(mres.get("swung", false)) and sim_m.stage_voxels_destroyed > 0:
+			break
+
+	var snap: Dictionary = mgr.get_snapshot()
+	mgr.reset()
+	var reset_ok: bool = (
+		not mgr.is_manager_mode()
+		and mgr.get_mode_name() == "SLUGGER"
+		and mgr.auto_serves == 0
+		and mgr.auto_swings == 0
+	)
+	_assert(
+		init_ok and entered_ok
+		and int(snap.get("auto_serves", 0)) >= 1
+		and sim_m.stage_voxels_destroyed > 0
+		and is_equal_approx(min_eff_scale, 2.0)
+		and reset_ok
+		and CurrencyLedgerScript.IDS.size() == 5,
+		"M23A ManagerModeController: serves=%d swings=%d voxels=%d minSpeed=%.2fx reset=%s currencies=%d"
+		% [int(snap.get("auto_serves", 0)), int(snap.get("auto_swings", 0)), sim_m.stage_voxels_destroyed, min_eff_scale, str(reset_ok), CurrencyLedgerScript.IDS.size()]
 	)
 
 
