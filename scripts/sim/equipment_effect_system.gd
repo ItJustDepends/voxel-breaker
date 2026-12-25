@@ -9,9 +9,12 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
+const MaterialResistanceSystemScript := preload("res://scripts/sim/material_resistance_system.gd")
 
 const POCKET_REACTOR_INTERVAL: float = 8.0
 const AFTERSHOCK_RADIUS: float = 6.5
+const BELL_RINGER_RADIUS: float = 4.5
+const SPLINTER_MAX_CELLS: int = 12
 const RARE_MILESTONE_DROPS: Dictionary = {
 	1: "eq_bat_rebar_club",
 	2: "eq_gloves_chalk_grip",
@@ -58,6 +61,13 @@ func step_legendary_equipment(sim: Variant, dt: float, out_events: Array[Diction
 	if sim.economy == null or sim.player == null:
 		return
 	sim.player.set_move_speed_mult(sim.economy.cached_move_speed_mult)
+	if sim.weapon_solver != null:
+		sim.weapon_solver.set_legendary_context(sim.economy, sim.combo, sim.active_ball_count)
+	if sim.economy.meta != null and sim.economy.meta.crew_roster != null:
+		for uid: int in range(mini(6, sim.economy.unit_counts.size())):
+			var cnt: int = sim.economy.unit_counts[uid]
+			if cnt > 0:
+				sim.economy.meta.crew_roster.ensure_recruited(uid, cnt)
 	if sim.is_daily_challenge_active():
 		return
 	if sim.economy.has_legendary_effect("regen_elem_charges"):
@@ -229,11 +239,136 @@ func grant_rare_milestone_gear(sim: Variant, out_events: Array[Dictionary]) -> v
 			"type": "equipment_dropped",
 			"item_id": rare_id,
 			"name": str(r_item.get("name", rare_id)),
-			"slot": str(r_item.get("slot", "bat")),
+			"slot": str(r_item.get("slot", "rare")),
 			"rarity": str(r_item.get("rarity", "rare")),
 			"source_stage": sim.stage_number,
 			"pos": sim.player.state.pos + Vector3(0.0, 2.2, -3.0),
 		})
+	if not sim.is_temporary_mode_active():
+		check_milestone_legendary_unlocks(sim.economy, out_events)
+
+
+static func compute_accountant_dmg_mult(econ: Variant) -> float:
+	if econ == null or not econ.has_legendary_effect("unspent_scrap_dmg"):
+		return 1.0
+	var s: float = maxf(1.0, float(econ.scrap))
+	var orders: float = log(s) / log(10.0)
+	return 1.0 + clampf(0.12 * orders, 0.0, 1.20)
+
+
+static func compute_showman_dmg_mult(econ: Variant, combo: int = 0) -> float:
+	if econ == null or not econ.has_legendary_effect("crowd_power_scale"):
+		return 1.0
+	var fever: float = maxf(0.0, float(econ.rally_fever) - 1.0)
+	var frenzies: int = econ.active_frenzies.size() if econ.active_frenzies is Array else 0
+	var bonus: float = float(maxi(0, combo)) * 0.008 + fever * 0.04 + float(frenzies) * 0.12
+	return 1.0 + clampf(bonus, 0.0, 0.45)
+
+
+static func compute_underdog_bonuses(econ: Variant, active_ball_count: int) -> Dictionary:
+	if econ != null and econ.has_legendary_effect("lone_ball_bonus") and active_ball_count == 1:
+		return {"dmg_mult": 1.65, "scrap_mult": 1.40}
+	return {"dmg_mult": 1.0, "scrap_mult": 1.0}
+
+
+static func trigger_splinter_cascade(
+	grid: VoxelGrid,
+	start_cell: Vector3i,
+	hit_pos: Vector3,
+	out_events: Array[Dictionary]
+) -> int:
+	if grid == null:
+		return 0
+	var queue: Array[Vector3i] = [start_cell]
+	var visited: Dictionary = {start_cell: true}
+	var destroyed: int = 0
+	var offsets: Array[Vector3i] = [
+		Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
+		Vector3i(0, 1, 0), Vector3i(0, -1, 0),
+		Vector3i(0, 0, 1), Vector3i(0, 0, -1),
+	]
+	var head: int = 0
+	while head < queue.size() and destroyed < SPLINTER_MAX_CELLS:
+		var cur: Vector3i = queue[head]
+		head += 1
+		for off: Vector3i in offsets:
+			if destroyed >= SPLINTER_MAX_CELLS:
+				break
+			var nb: Vector3i = cur + off
+			if visited.has(nb) or not grid.in_bounds(nb.x, nb.y, nb.z):
+				continue
+			visited[nb] = true
+			var nm: int = grid.get_mat(nb.x, nb.y, nb.z)
+			if nm == 0 or MaterialResistanceSystemScript.classify_material(nm) != MaterialResistanceSystemScript.Grade.WOOD:
+				continue
+			if (grid.get_flags(nb.x, nb.y, nb.z) & VoxelGrid.FLAG_SHIELDED) != 0:
+				continue
+			grid.damage_cell(nb, 99, true)
+			destroyed += 1
+			queue.append(nb)
+	if destroyed > 0:
+		out_events.append({
+			"type": "legendary_splinter",
+			"pos": hit_pos,
+			"cell": start_cell,
+			"destroyed_count": destroyed,
+		})
+	return destroyed
+
+
+func trigger_bell_ringer(sim: Variant, pos: Vector3, out_events: Array[Dictionary]) -> int:
+	if sim == null or sim.grid == null:
+		return 0
+	var seed_v: int = int((int(abs(pos.x * 100.0)) * 73856093) ^ (int(abs(pos.z * 100.0)) * 83492791)) & 0x7FFFFFFF
+	if seed_v == 0:
+		seed_v = 1
+	var cres: Dictionary = sim.grid.carve_crater(pos, BELL_RINGER_RADIUS, 32.0, VoxelTypes.Element.NONE, seed_v)
+	var cnt: int = maxi(0, int(cres.get("destroyed_count", 0)))
+	if cnt > 0:
+		sim.stage_voxels_destroyed += cnt
+		record_voxels(sim, cnt)
+		sim._award_voxel_scrap(float(cnt) * 0.55, 1.25, "manual")
+	out_events.append({
+		"type": "legendary_bell_ringer",
+		"pos": pos,
+		"radius": BELL_RINGER_RADIUS,
+		"destroyed_count": cnt,
+	})
+	return cnt
+
+
+static func check_milestone_legendary_unlocks(econ: Variant, out_events: Array[Dictionary] = []) -> Array[String]:
+	var unlocked: Array[String] = []
+	if econ == null:
+		return unlocked
+	var col: Variant = econ.collection
+	var best_combo: int = int(col.highest_combo) if col != null else 0
+	var max_coll: int = int(col.largest_collapse_voxels) if col != null else 0
+	var syn_cnt: int = col.synergies_discovered.size() if (col != null and col.synergies_discovered is Array) else 0
+	var tot_vox: int = int(col.lifetime_voxels_destroyed) if col != null else 0
+	var checks: Array[Array] = [
+		["eq_bat_splinter", int(econ.highest_stage_cleared) >= 3],
+		["eq_bat_bell_ringer", best_combo >= 25 or int(econ.highest_stage_cleared) >= 5],
+		["eq_gloves_demo_derby", max_coll >= 120 or int(econ.highest_stage_cleared) >= 7],
+		["eq_helmet_accountant", float(econ.lifetime_scrap) >= 1000000.0],
+		["eq_boots_wrecking_ball", int(econ.total_ascensions) >= 1],
+		["eq_pack_showman", syn_cnt >= 2 or int(econ.highest_stage_cleared) >= 9],
+		["eq_pack_underdog", (int(econ.total_ascensions) >= 1 and int(econ.highest_post_asc_stage) >= 3) or tot_vox >= 25000],
+	]
+	for pair: Array in checks:
+		var iid: String = str(pair[0])
+		if bool(pair[1]) and econ.grant_equipment(iid):
+			unlocked.append(iid)
+			var item: Dictionary = EquipmentSystemScript.get_item(iid)
+			out_events.append({
+				"type": "equipment_dropped",
+				"item_id": iid,
+				"name": str(item.get("name", iid)),
+				"slot": str(item.get("slot", "bat")),
+				"rarity": "legendary",
+				"pos": Vector3.ZERO,
+			})
+	return unlocked
 
 
 func evaluate_cosmetic_trail_unlocks(sim: Variant, out_events: Array[Dictionary]) -> void:

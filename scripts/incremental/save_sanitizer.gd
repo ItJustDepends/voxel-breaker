@@ -94,14 +94,21 @@ const VALID_FOREMAN_CREW: PackedStringArray = [
 const EQUIPMENT_ITEM_SLOTS: Dictionary = {
 	"eq_bat_demo_order": "bat",
 	"eq_bat_rebar_club": "bat",
+	"eq_bat_splinter": "bat",
+	"eq_bat_bell_ringer": "bat",
 	"eq_gloves_thunderclap": "gloves",
 	"eq_gloves_chalk_grip": "gloves",
+	"eq_gloves_demo_derby": "gloves",
 	"eq_helmet_foremans_crown": "helmet",
 	"eq_helmet_hard_hat": "helmet",
+	"eq_helmet_accountant": "helmet",
 	"eq_boots_aftershock": "boots",
 	"eq_boots_steel_toe": "boots",
+	"eq_boots_wrecking_ball": "boots",
 	"eq_pack_pocket_reactor": "backpack",
 	"eq_pack_capacitor_satchel": "backpack",
+	"eq_pack_showman": "backpack",
+	"eq_pack_underdog": "backpack",
 	"void_mantle": "backpack",
 }
 const VALID_EQUIPMENT_SLOTS: PackedStringArray = [
@@ -416,6 +423,8 @@ static func _sanitize_meta_sections(
 		"trials_completed": _sanitize_trials_completed(raw_econ.get("trials_completed", src.get("trials_completed", []))),
 		"pinned_upgrades": _sanitize_pinned_upgrades(raw_econ.get("pinned_upgrades", src.get("pinned_upgrades", []))),
 		"build_presets": _sanitize_build_presets(raw_econ.get("build_presets", src.get("build_presets", []))),
+		"crew_roster": _sanitize_crew_roster(raw_econ.get("crew_roster", src.get("crew_roster", {}))),
+		"ascension_history": _sanitize_ascension_history(raw_econ.get("ascension_history", src.get("ascension_history", []))),
 	}
 
 
@@ -467,6 +476,8 @@ static func _build_clean_econ(
 		"trials_completed": meta["trials_completed"],
 		"pinned_upgrades": meta["pinned_upgrades"],
 		"build_presets": meta["build_presets"],
+		"crew_roster": meta["crew_roster"],
+		"ascension_history": meta["ascension_history"],
 		"levels": meta["levels"],
 	}
 
@@ -1107,6 +1118,62 @@ static func _sanitize_trials_completed(val: Variant) -> Array[String]:
 		var tid: String = str(item).strip_edges().to_lower()
 		if VALID_TRIAL_IDS.has(tid) and not out.has(tid):
 			out.append(tid)
+	return out
+
+
+static func _sanitize_crew_roster(val: Variant) -> Dictionary:
+	if not (val is Dictionary):
+		return {"next_seq": 0, "profiles": []}
+	var src: Dictionary = val as Dictionary
+	var clean_profiles: Array[Dictionary] = []
+	var fav_cnt: int = 0
+	var raw_arr: Variant = src.get("profiles", [])
+	if raw_arr is Array:
+		for item: Variant in (raw_arr as Array):
+			if clean_profiles.size() >= 12 or not (item is Dictionary):
+				continue
+			var p: Dictionary = item as Dictionary
+			var ename: String = str(p.get("name", "Hank")).strip_edges().left(24)
+			if ename.is_empty():
+				continue
+			var is_fav: bool = bool(p.get("favorited", false)) and fav_cnt < 3
+			if is_fav:
+				fav_cnt += 1
+			clean_profiles.append({
+				"id": str(p.get("id", "emp_%s" % ename.to_lower())).strip_edges().left(32),
+				"name": ename,
+				"unit_type": sanitize_int(p.get("unit_type", 0), 0, 12, 0),
+				"color_hex": str(p.get("color_hex", "#F59E0B")).strip_edges().left(16),
+				"trait_id": str(p.get("trait_id", "demolitionist")).strip_edges().to_lower().left(24),
+				"xp": sanitize_int(p.get("xp", 0), 0, 1000000000, 0),
+				"voxels_destroyed": sanitize_int(p.get("voxels_destroyed", 0), 0, 1000000000, 0),
+				"collapses_caused": sanitize_int(p.get("collapses_caused", 0), 0, 1000000000, 0),
+				"best_collapse": sanitize_int(p.get("best_collapse", 0), 0, 1000000000, 0),
+				"ascensions_served": sanitize_int(p.get("ascensions_served", 0), 0, 1000000, 0),
+				"favorited": is_fav,
+			})
+	return {
+		"next_seq": sanitize_int(src.get("next_seq", clean_profiles.size()), 0, 1000000, clean_profiles.size()),
+		"profiles": clean_profiles,
+	}
+
+
+static func _sanitize_ascension_history(val: Variant) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not (val is Array):
+		return out
+	for item: Variant in (val as Array):
+		if out.size() >= 5 or not (item is Dictionary):
+			continue
+		var d: Dictionary = item as Dictionary
+		out.append({
+			"asc_num": sanitize_int(d.get("asc_num", 1), 1, 1000000, 1),
+			"clear_sec": sanitize_non_neg_float(d.get("clear_sec", 0.0), 0.0, 864000.0),
+			"buildings": sanitize_int(d.get("buildings", 0), 0, 1000000, 0),
+			"max_collapse": sanitize_int(d.get("max_collapse", 0), 0, 1000000000, 0),
+			"peak_sps": sanitize_non_neg_float(d.get("peak_sps", 0.0), 0.0),
+			"voxels": sanitize_int(d.get("voxels", 0), 0, 1000000000, 0),
+		})
 	return out
 
 

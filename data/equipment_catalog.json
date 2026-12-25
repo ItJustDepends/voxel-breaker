@@ -111,6 +111,76 @@
 			"effect": "elem_charges_2",
 			"stat_bonus": {"elem_charge_bonus": 2},
 			"desc": "Rare Field Pack: Insulated cells add +2 max Elemental Bat Charges."
+		},
+		{
+			"id": "eq_bat_splinter",
+			"name": "The Splinter",
+			"slot": "bat",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "wood_cascading_fracture",
+			"stat_bonus": {"bat_dmg_mult": 1.22},
+			"desc": "Handcrafted Legendary: Timber impacts trigger cascading multi-hop wood fractures (<=12 adjacent cells)."
+		},
+		{
+			"id": "eq_bat_bell_ringer",
+			"name": "The Bell Ringer",
+			"slot": "bat",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "perfect_circular_shockwave",
+			"stat_bonus": {"sweet_spot_mult": 1.25},
+			"desc": "Handcrafted Legendary: Perfect Sweet-Spot swings unleash a circular r=4.5 structural shockwave."
+		},
+		{
+			"id": "eq_gloves_demo_derby",
+			"name": "The Demolition Derby",
+			"slot": "gloves",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "oversized_every_5th",
+			"stat_bonus": {"sweet_spot_mult": 1.18},
+			"desc": "Handcrafted Legendary: Every 5th return launches an oversized heavy baseball (1.45x radius, +1.8 crater, 1.5x dmg)."
+		},
+		{
+			"id": "eq_helmet_accountant",
+			"name": "The Accountant",
+			"slot": "helmet",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "unspent_scrap_dmg",
+			"stat_bonus": {"crew_scrap_mult": 1.18},
+			"desc": "Handcrafted Legendary: Unspent Scrap boosts impact damage logarithmically (+12% per order of magnitude, up to +120%)."
+		},
+		{
+			"id": "eq_boots_wrecking_ball",
+			"name": "The Wrecking Ball",
+			"slot": "boots",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "heavy_slow_penetration",
+			"stat_bonus": {"move_speed_mult": 1.08},
+			"desc": "Handcrafted Legendary: Heavy -18% ball speed with +2 pierce charges and +1 overpenetration tier."
+		},
+		{
+			"id": "eq_pack_showman",
+			"name": "The Showman",
+			"slot": "backpack",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "crowd_power_scale",
+			"stat_bonus": {"elem_charge_bonus": 2},
+			"desc": "Handcrafted Legendary: Crowd excitement (combo, fever & frenzies) amplifies projectile power up to +45%."
+		},
+		{
+			"id": "eq_pack_underdog",
+			"name": "The Underdog",
+			"slot": "backpack",
+			"rarity": "legendary",
+			"source_boss": "",
+			"effect": "lone_ball_bonus",
+			"stat_bonus": {"bat_dmg_mult": 1.15},
+			"desc": "Handcrafted Legendary: Grants +65% damage and +40% Scrap whenever only 1 ball is active in the arena."
 		}
 	]
 }

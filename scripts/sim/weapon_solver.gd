@@ -52,6 +52,11 @@ var _combo_crater_bonus: float = 0.0
 var _milestone_pierce_bonus: int = 0
 var _milestone_crater_bonus: float = 0.0
 var _milestone_knockback_mult: float = 1.0
+var _leg_demo_derby: bool = false
+var _leg_wrecking_ball: bool = false
+var _leg_bell_ringer: bool = false
+var _leg_dmg_mult: float = 1.0
+var _demo_derby_hits: int = 0
 
 # Hold-to-Charge Swing state (0.0..1.0, tiers 0..3)
 var charge_held: bool = false
@@ -103,6 +108,7 @@ func reset() -> void:
 	_bunt_cooldown = 0.0
 	_combo_speed_mult = 1.0
 	_combo_crater_bonus = 0.0
+	_demo_derby_hits = 0
 	_milestone_pierce_bonus = 0
 	_milestone_crater_bonus = 0.0
 	_milestone_knockback_mult = 1.0
@@ -386,6 +392,10 @@ func _step_active_swing_3d(
 			connected_ball = true
 			_hits_this_swing += 1
 			out_events.append(hit_ev)
+			if bool(hit_ev.get("legendary_demo_derby", false)):
+				out_events.append({"type": "legendary_demo_derby", "pos": hit_ev.get("pos", ball.pos), "ball_id": ball.id})
+			if _leg_bell_ringer and int(hit_ev.get("grade", 0)) == VoxelTypes.HitGrade.SWEET_SPOT:
+				out_events.append({"type": "legendary_bell_ringer", "pos": hit_ev.get("pos", ball.pos), "radius": 4.5, "ball_id": ball.id})
 
 	if connected_ball:
 		if _hits_this_swing >= hit_cap:
@@ -793,7 +803,21 @@ func _try_resolve_swing_hit_3d(
 	ball.pierce_charges += _milestone_pierce_bonus
 	ball.crater_bonus = config.crater_bonus + _combo_crater_bonus + _milestone_crater_bonus
 	ball.armor_pen_mult = config.armor_pen_mult
-	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult))
+	ball.radius = VoxelTypes.BALL_RADIUS
+	var is_demo_derby: bool = false
+	if _leg_demo_derby:
+		_demo_derby_hits += 1
+		if _demo_derby_hits >= 5:
+			_demo_derby_hits = 0
+			is_demo_derby = true
+			ball.radius = VoxelTypes.BALL_RADIUS * 1.45
+			ball.crater_bonus += 1.8
+	if _leg_wrecking_ball:
+		out_speed *= 0.82
+		ball.pierce_charges += 2
+		ball.armor_pen_mult = maxf(ball.armor_pen_mult, 1.35)
+	var derby_dmg_m: float = 1.50 if is_demo_derby else 1.0
+	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult) * _leg_dmg_mult * derby_dmg_m)
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, strike_z - 0.05))
 	ball.speed = minf(out_speed, speed_cap)
@@ -821,7 +845,30 @@ func _try_resolve_swing_hit_3d(
 		"archetype": config.archetype,
 		"spin_y": ball.spin_y,
 		"primer_element": primer_elem,
+		"legendary_demo_derby": is_demo_derby,
 	}
+
+
+func set_legendary_context(econ: Variant, combo_val: int = 0, active_balls: int = 1) -> void:
+	if econ == null:
+		_leg_demo_derby = false
+		_leg_wrecking_ball = false
+		_leg_bell_ringer = false
+		_leg_dmg_mult = 1.0
+		return
+	_leg_demo_derby = econ.has_legendary_effect("oversized_every_5th")
+	_leg_wrecking_ball = econ.has_legendary_effect("heavy_slow_penetration")
+	_leg_bell_ringer = econ.has_legendary_effect("perfect_circular_shockwave")
+	var acc_m: float = 1.0
+	if econ.has_legendary_effect("unspent_scrap_dmg"):
+		acc_m = 1.0 + clampf(0.12 * (log(maxf(1.0, float(econ.scrap))) / log(10.0)), 0.0, 1.20)
+	var show_m: float = 1.0
+	if econ.has_legendary_effect("crowd_power_scale"):
+		var fev: float = maxf(0.0, float(econ.rally_fever) - 1.0)
+		var frz: int = econ.active_frenzies.size() if econ.active_frenzies is Array else 0
+		show_m = 1.0 + clampf(float(maxi(0, combo_val)) * 0.008 + fev * 0.04 + float(frz) * 0.12, 0.0, 0.45)
+	var ud_m: float = 1.65 if (econ.has_legendary_effect("lone_ball_bonus") and active_balls == 1) else 1.0
+	_leg_dmg_mult = acc_m * show_m * ud_m
 
 
 func _apply_archetype_and_element_effects(

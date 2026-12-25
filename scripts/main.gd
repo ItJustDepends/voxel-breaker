@@ -496,6 +496,8 @@ func _open_panel_by_id(panel_id: String) -> void:
 func _on_upgrade_bought(id: String, mode: int) -> void:
 	if _career_ok() and panel_deck.do_upgrade_bought(sim, arena, _get_steam_bridge(), id, mode): _save_incremental_state()
 func _on_ascend_requested() -> void:
+	if _career_ok(): panel_deck.request_ascend(sim, arena, persistence, _settings_mgr, _get_steam_bridge(), _is_headless)
+func _on_ascend_confirmed() -> void:
 	if _career_ok(): panel_deck.do_ascend(sim, arena, persistence, _get_steam_bridge(), _is_headless)
 func _on_farm_tier_toggled(_farm: bool) -> void: _save_incremental_state()
 
@@ -515,9 +517,7 @@ func _on_play_requested() -> void:
 		_boot_continue_pending = false
 		sim.sync_after_load()
 		_reset_view_from_sim(true)
-		var off: Dictionary = persistence.consume_pending_offline_banner()
-		if hud != null and float(off.get("scrap", 0.0)) > 0.0:
-			hud.show_offline_banner(float(off["seconds"]), float(off["scrap"]), off["breakdown"])
+		panel_deck.show_offline_newspaper(hud, sim, persistence.consume_pending_offline_banner())
 		_save_incremental_state()
 	else:
 		start_new_run()

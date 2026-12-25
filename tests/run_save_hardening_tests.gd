@@ -101,6 +101,7 @@ func _run_all() -> void:
 	_test_p_milestone12_void_and_trials_save_hardening()
 	_test_q_milestone19_synergies_save_hardening()
 	_test_r_milestone20_qol_save_hardening()
+	_test_s_milestone22_heart_and_soul_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2537,6 +2538,88 @@ func _test_r_milestone20_qol_save_hardening() -> void:
 		and sim_pre.economy.get_pinned_upgrades().is_empty()
 		and (sim_pre.economy.foreman_config.get("purchase_queue", []) as Array).is_empty(),
 		"(r3) Pre-M20 save missing pinned_upgrades, build_presets & purchase_queue loads with clean empty defaults"
+	)
+
+
+# ==============================================================================
+# (s) Milestone 22 Crew Roster, Ascension History & 18-Gear Save Persistence
+# ==============================================================================
+func _test_s_milestone22_heart_and_soul_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# (s1) Round-trip of crew_roster (Hank favorited), ascension_history & M22 legendary gear
+	var sim_s := MockSim.new()
+	var hank: Dictionary = sim_s.economy.meta.crew_roster.ensure_recruited(0, 1)
+	var s_evs: Array[Dictionary] = []
+	sim_s.economy.meta.crew_roster.record_contribution(0, 3500, 90, s_evs)
+	sim_s.economy.meta.crew_roster.toggle_favorite(str(hank["id"]))
+	sim_s.economy.meta.record_ascension_run({"run_sec": 2100.0, "buildings_destroyed": 11, "largest_collapse": 720, "peak_sps": 32000.0})
+	sim_s.economy.grant_equipment("eq_bat_bell_ringer")
+	sim_s.economy.equip_item("eq_bat_bell_ringer")
+	SaveManagerScript.save_game(sim_s, null)
+
+	var sim_s2 := MockSim.new()
+	var load_s: Dictionary = SaveManagerScript.load_game(sim_s2, null)
+	var favs_s2: Array[Dictionary] = sim_s2.economy.meta.crew_roster.get_favorites()
+	_assert(
+		bool(load_s.get("loaded", false))
+		and favs_s2.size() == 1 and str(favs_s2[0].get("name", "")) == "Hank"
+		and sim_s2.economy.meta.ascension_history.size() == 1
+		and sim_s2.economy.get_equipped_item("bat") == "eq_bat_bell_ringer",
+		"(s1) M22 crew_roster (Hank fav), ascension_history & eq_bat_bell_ringer round-trip cleanly"
+	)
+
+	# (s2) Toxic inputs (>12 crew, >3 favorites, invalid trait/equipment, negative stats, >5 history) sanitized cleanly
+	var tox_e: Dictionary = sim_s.economy.to_dict()
+	var bad_emps: Array = []
+	for i: int in range(18):
+		bad_emps.append({
+			"id": "emp_%d" % i, "name": "Worker%d" % i, "unit_type": 0, "trait_id": "FAKE_TRAIT",
+			"xp": -999, "voxels_destroyed": -50, "collapses_caused": -10, "favorited": true,
+		})
+	tox_e["crew_roster"] = {"employees": bad_emps, "next_id": 25}
+	var bad_hist: Array = []
+	for h_i: int in range(9):
+		bad_hist.append({"run_sec": -100.0, "buildings_destroyed": -5, "largest_collapse": -20, "peak_sps": "NaN"})
+	tox_e["ascension_history"] = bad_hist
+	tox_e["equipment_owned"] = ["eq_bat_bell_ringer", "eq_FAKE_LEGENDARY"]
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_e})
+	)
+	var san_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var san_r: Dictionary = san_e.get("crew_roster", {}) as Dictionary
+	var san_emps: Array = san_r.get("employees", []) as Array
+	var fav_cnt: int = 0
+	for em: Variant in san_emps:
+		if em is Dictionary and bool((em as Dictionary).get("favorited", false)):
+			fav_cnt += 1
+	var san_hist: Array = san_e.get("ascension_history", []) as Array
+	var san_eq: Array = san_e.get("equipment_owned", []) as Array
+	_assert(
+		bool(tox_val.get("valid", false))
+		and san_emps.size() <= 12 and fav_cnt <= 3
+		and san_hist.size() <= 5
+		and san_eq.has("eq_bat_bell_ringer") and not san_eq.has("eq_FAKE_LEGENDARY"),
+		"(s2) M22 Toxic crew_roster(<=12, fav<=3), ascension_history(<=5) & 18-gear allowlist sanitized cleanly"
+	)
+
+	# (s3) Pre-M22 save lacking crew_roster & ascension_history loads with 0 errors & empty defaults
+	var pre_e: Dictionary = sim_s.economy.to_dict()
+	pre_e.erase("crew_roster")
+	pre_e.erase("ascension_history")
+	var pre_payload: Dictionary = {
+		"schema": 2, "saved_unix": float(now_i), "stage_number": 2,
+		"material_tier": 1, "high_score": 500, "economy": pre_e,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_payload, now_i), "", true))
+	var sim_pre := MockSim.new()
+	var res_pre: Dictionary = SaveManagerScript.load_game(sim_pre, null)
+	_assert(
+		bool(res_pre.get("loaded", false))
+		and sim_pre.economy.meta.crew_roster.get_roster().is_empty()
+		and sim_pre.economy.meta.ascension_history.is_empty(),
+		"(s3) Pre-M22 save missing crew_roster & ascension_history loads with clean empty defaults"
 	)
 
 

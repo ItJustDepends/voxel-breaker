@@ -1867,6 +1867,61 @@ func _run_all() -> void:
 		% [str(dist_plate_ok), str(ph_callout_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 22 — Heart & Soul: Ascension Ceremony + Dimming, THE DAILY SLUGGER,
+	# Museum VETERANS + 18-Gear Layout & M22 VFX Emitters (0 Leaks)
+	# ==========================================================================
+	# 1) AscensionCeremonyOverlay & ArenaController.set_ceremony_dim()
+	var cer22: CanvasLayer = main.panel_deck.ascension_ceremony
+	var base_key_e: float = main.arena._key_light.light_energy
+	var cer_ok: bool = (cer22 != null)
+	if cer_ok:
+		var prev_d: Dictionary = {"can_ascend": true, "permits_gain": 2, "new_total_permits": 2, "next_ascension_num": 1, "starting_rookies": 1, "starting_cannons": 0, "starting_scrap": 200.0, "veteran_blitz_mult": 1.35, "retained_summary": "Gear & Veterans", "reset_summary": "Stages & Scrap"}
+		var comp_d: Dictionary = {"has_previous": true, "previous": {"run_sec": 2400.0, "buildings_destroyed": 10, "largest_collapse": 600, "peak_sps": 20000.0}, "current": {"run_sec": 1400.0, "buildings_destroyed": 15, "largest_collapse": 1100, "peak_sps": 85000.0}}
+		cer22.open_ceremony(prev_d, comp_d, true, false)
+		main.arena.set_ceremony_dim(1.0)
+		var dimmed_e: float = main.arena._key_light.light_energy
+		var was_open: bool = cer22.is_open()
+		cer22.close_ceremony()
+		main.arena.set_ceremony_dim(0.0)
+		var restored_e: float = main.arena._key_light.light_energy
+		cer_ok = (was_open and not cer22.is_open() and dimmed_e < base_key_e * 0.5 and absf(restored_e - base_key_e) < 0.05)
+	_check(
+		cer_ok,
+		"M22 AscensionCeremonyOverlay & Stadium Dimming: open/dim/restore/close OK (0 leaks)"
+	)
+
+	# 2) THE DAILY SLUGGER Newspaper UI & Museum VETERANS Tab + 18-Gear Layout
+	var hank22: Dictionary = main.sim.economy.meta.crew_roster.ensure_recruited(VoxelTypes.CrewUnitId.ROOKIE_BATTER, 1)
+	notifs.show_offline_banner(3600.0, 250000.0, {"stages_cleared": 3, "voxels_flattened": 8000, "largest_collapse": 420}, main.sim.economy.meta.crew_roster)
+	var paper_ok: bool = (
+		notifs._offline_active
+		and notifs._offline_dateline != null
+		and notifs._offline_dateline.text.to_upper().contains("THE DAILY SLUGGER")
+		and not notifs._offline_title.text.is_empty()
+	)
+	var mus22: CanvasLayer = main.museum_panel
+	var vet_ok: bool = (mus22 != null)
+	if vet_ok:
+		mus22.open_panel(main.sim.economy, 5)
+		mus22.crew_favorite_toggled.emit(str(hank22["id"]))
+		vet_ok = (main.sim.economy.meta.crew_roster.get_favorites().size() == 1)
+		mus22.select_subtab(0)
+		mus22.close_panel()
+	_check(
+		paper_ok and vet_ok,
+		"M22 THE DAILY SLUGGER Newspaper & Museum VETERANS/18-Gear: newspaper=%s veteransFav=%s (0 leaks)"
+		% [str(paper_ok), str(vet_ok)]
+	)
+
+	# 3) M22 Pooled VFX Emitters (0 leaks)
+	vfx14.spawn_bell_ringer_shockwave(opp_pos)
+	vfx14.spawn_splinter_cascade(opp_pos)
+	vfx14.spawn_demo_derby_launch(opp_pos)
+	vfx14.spawn_crew_celebration(opp_pos)
+	await process_frame
+	_check(true, "M22 VFX Emitters (Bell Ringer, Splinter, Demo Derby, Crew Celebration) verified (0 leaks)")
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

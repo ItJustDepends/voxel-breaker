@@ -12,6 +12,10 @@ const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd"
 var _built: bool = false
 var _tier: int = 0
 var _time: float = 0.0
+var _ceremony_dim: float = 0.0
+var _ceremony_base_valid: bool = false
+var _ceremony_base_key: float = 1.65
+var _ceremony_base_amb: float = 0.42
 var _tier_roots: Array[Node3D] = []
 var _radar_pivots: Array[Node3D] = []
 var _holo_mats: Array[StandardMaterial3D] = []
@@ -293,9 +297,45 @@ func handle_m17_event(
 			else:
 				vfx.spawn_window_shatter(PackedVector3Array([pos]))
 			aud.play_window_shatter(pos, wcnt)
+		"legendary_bell_ringer":
+			vfx.spawn_bell_ringer_shockwave(pos)
+			aud.play_shockwave_ripple(1.15, pos)
+			cam.add_trauma(0.32)
+			cam.trigger_major_impact_response(pos, 0.92, 0.20)
+		"legendary_splinter":
+			vfx.spawn_splinter_cascade(pos)
+			cam.add_trauma(0.14)
+		"legendary_demo_derby":
+			vfx.spawn_demo_derby_launch(pos)
+			cam.add_trauma(0.24)
+			cam.add_fov_punch(1.15)
+		"crew_celebrate":
+			vfx.spawn_crew_celebration(pos)
+			aud.play_crowd_gasp(pos)
+		"crew_promoted":
+			vfx.spawn_crew_celebration(pos)
+			vfx.spawn_tier_evolution_burst(pos, 2)
+			aud.play_tier_evolution(2)
 		_:
 			return false
 	return true
+
+
+func apply_ceremony_dim(dim_t: float, key_light: DirectionalLight3D, env: Environment) -> void:
+	if key_light == null or env == null:
+		return
+	if dim_t < 0.0 or not _ceremony_base_valid:
+		_ceremony_base_key = key_light.light_energy
+		_ceremony_base_amb = env.ambient_light_energy
+		_ceremony_base_valid = true
+	if dim_t >= 0.0:
+		_ceremony_dim = clampf(dim_t, 0.0, 1.0)
+	key_light.light_energy = _ceremony_base_key * lerpf(1.0, 0.24, _ceremony_dim)
+	env.ambient_light_energy = _ceremony_base_amb * lerpf(1.0, 0.30, _ceremony_dim)
+
+
+func get_ceremony_dim() -> float:
+	return _ceremony_dim
 
 
 func handle_m21_falling_event(

@@ -27,6 +27,7 @@ signal preset_save_requested(slot_idx: int)
 signal preset_load_requested(slot_idx: int)
 signal character_unlock_requested(char_id: String)
 signal character_select_requested(char_id: String)
+signal crew_favorite_toggled(emp_id: String)
 signal closed
 
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
@@ -77,6 +78,11 @@ var _roster_relics_lbl: Label
 var _synergy_hdr_lbl: Label
 var _synergy_cards: Dictionary = {} # synergy_id -> {"card", "title", "recipe", "desc", "count", "spec", "sb_found"}
 
+# Sub-tab 5: Veterans Roster refs
+var _vet_hdr_lbl: Label
+var _vet_grid: GridContainer
+var _vet_empty_lbl: Label
+
 var _sb_tab_on: StyleBoxFlat
 var _sb_tab_off: StyleBoxFlat
 var _sb_btn_equip: StyleBoxFlat
@@ -108,7 +114,7 @@ func open_panel(econ: EconomyStateScript = null, tab_idx: int = -1, workshop_ent
 	if econ != null:
 		_last_econ = econ
 	_workshop_entries = workshop_entries
-	if tab_idx >= 0 and tab_idx <= 4:
+	if tab_idx >= 0 and tab_idx <= 5:
 		select_subtab(tab_idx)
 	if _root != null:
 		_root.visible = true
@@ -128,7 +134,7 @@ func close_panel() -> void:
 
 
 func select_subtab(idx: int) -> void:
-	_active_subtab = clampi(idx, 0, 4)
+	_active_subtab = clampi(idx, 0, 5)
 	for i: int in range(_pages.size()):
 		_pages[i].visible = (i == _active_subtab)
 	for i: int in range(_subtab_btns.size()):
@@ -157,6 +163,7 @@ func refresh(econ: EconomyStateScript, workshop_entries: Array[Dictionary] = [])
 	_refresh_workshop_list()
 	_refresh_roster(econ)
 	_refresh_synergies(econ)
+	_refresh_veterans(econ)
 
 
 func _refresh_equipment(econ: EconomyStateScript) -> void:
@@ -226,8 +233,9 @@ func _refresh_museum(econ: EconomyStateScript) -> void:
 	var syn_d: Dictionary = summary.get("synergies", {}) as Dictionary
 	var syn_f: int = int(syn_d.get("found", 0))
 	var syn_t: int = maxi(1, int(syn_d.get("total", 6)))
-	_pct_lbl.text = "ACTIVE: %s  ·  MUSEUM: %.1f%% (%d/%d)  ·  SYNERGIES: %d/%d  ·  GEAR: %d/10" % [
-		active_nm, pct, found_tot, cat_tot, syn_f, syn_t, econ.equipment_owned.size()
+	var gear_tot: int = maxi(1, EquipmentSystemScript.get_all_items().size())
+	_pct_lbl.text = "ACTIVE: %s  ·  MUSEUM: %.1f%% (%d/%d)  ·  SYNERGIES: %d/%d  ·  GEAR: %d/%d" % [
+		active_nm, pct, found_tot, cat_tot, syn_f, syn_t, econ.equipment_owned.size(), gear_tot
 	]
 	_museum_pct_lbl.text = "CLUBHOUSE MUSEUM COMPLETION: %.1f%%  (%d / %d DISCOVERED)" % [pct, found_tot, cat_tot]
 	_museum_bar_fill.size.x = 980.0 * (pct * 0.01)
@@ -315,6 +323,7 @@ func _build_ui() -> void:
 	_pages.append(_build_workshop_page(v))
 	_pages.append(_build_roster_page(v))
 	_pages.append(_build_synergies_page(v))
+	_pages.append(_build_veterans_page(v))
 	select_subtab(0)
 
 
@@ -349,9 +358,9 @@ func _build_header(parent: VBoxContainer) -> void:
 	tab_row.add_theme_constant_override("separation", 8)
 	parent.add_child(tab_row)
 	_subtab_btns.clear()
-	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)", "ROSTER (4)", "SYNERGIES (6)"]
+	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)", "ROSTER (4)", "SYNERGIES (6)", "VETERANS"]
 	for i: int in range(labels.size()):
-		var tb := Club.button(labels[i], Vector2(0, 34), 13)
+		var tb := Club.button(labels[i], Vector2(0, 34), 12)
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tb.focus_mode = Control.FOCUS_NONE
 		tb.pressed.connect(select_subtab.bind(i))
@@ -392,11 +401,21 @@ func _build_equipment_page(parent: VBoxContainer) -> Control:
 		slot_hb.add_child(lbtn)
 		_preset_slots.append({"lbl": plbl, "save_btn": sbtn, "load_btn": lbtn})
 
+	var eq_scroll := ScrollContainer.new()
+	eq_scroll.custom_minimum_size = Vector2(0, 440)
+	eq_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(eq_scroll)
+	var slots_v := VBoxContainer.new()
+	slots_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slots_v.add_theme_constant_override("separation", 5)
+	eq_scroll.add_child(slots_v)
+
 	_slot_rows.clear()
 	for slot: String in EquipmentSystemScript.SLOTS:
 		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 7, 1))
-		box.add_child(card)
+		slots_v.add_child(card)
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 4)
 		card.add_child(v)
@@ -415,8 +434,10 @@ func _build_equipment_page(parent: VBoxContainer) -> Control:
 		top.add_child(uneq)
 		var desc_lbl := Club.label("", 11, Club.MUTED)
 		v.add_child(desc_lbl)
-		var item_row := HBoxContainer.new()
-		item_row.add_theme_constant_override("separation", 8)
+		var item_row := GridContainer.new()
+		item_row.columns = 4
+		item_row.add_theme_constant_override("h_separation", 6)
+		item_row.add_theme_constant_override("v_separation", 4)
 		v.add_child(item_row)
 		var item_btns: Dictionary = {}
 		for it: Dictionary in EquipmentSystemScript.get_slot_items(slot):
@@ -785,3 +806,74 @@ func _refresh_synergies(econ: EconomyStateScript) -> void:
 			desc_lbl.add_theme_color_override("font_color", COL_MUTED)
 			count_lbl.text = "TRIGGERED: 0×"
 			count_lbl.add_theme_color_override("font_color", COL_LOCKED)
+
+
+func _build_veterans_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.visible = false
+	parent.add_child(box)
+
+	var top_p := PanelContainer.new()
+	top_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.GOLD, 12, 8, 1))
+	box.add_child(top_p)
+	_vet_hdr_lbl = Club.label("NAMED CREW VETERANS  ·  FAVORITES KEPT ON ASCENSION: 0 / 3", 13, COL_GOLD)
+	_vet_hdr_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	top_p.add_child(_vet_hdr_lbl)
+
+	_vet_empty_lbl = Club.label("Hire your first Demolition Crew member in the Workshop [TAB] to recruit Hank!", 12, COL_MUTED)
+	_vet_empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_vet_empty_lbl)
+
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, 400)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(sc)
+	_vet_grid = GridContainer.new()
+	_vet_grid.columns = 2
+	_vet_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vet_grid.add_theme_constant_override("h_separation", 10)
+	_vet_grid.add_theme_constant_override("v_separation", 8)
+	sc.add_child(_vet_grid)
+	return box
+
+
+func _refresh_veterans(econ: EconomyStateScript) -> void:
+	if _vet_grid == null or econ == null or econ.meta == null or econ.meta.crew_roster == null:
+		return
+	for ch: Node in _vet_grid.get_children():
+		ch.queue_free()
+	var roster: Array[Dictionary] = econ.meta.crew_roster.get_roster()
+	var favs: int = econ.meta.crew_roster.get_favorites().size()
+	_vet_hdr_lbl.text = "NAMED CREW VETERANS (%d)  ·  FAVORITES KEPT ON ASCENSION: %d / 3" % [roster.size(), favs]
+	_vet_empty_lbl.visible = roster.is_empty()
+	for emp: Dictionary in roster:
+		var eid: String = str(emp.get("id", ""))
+		var fav: bool = bool(emp.get("favorited", false))
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel", Club.box(Club.PANEL, COL_GOLD if fav else Club.LINE, 10, 8, 2 if fav else 1))
+		_vet_grid.add_child(card)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 3)
+		card.add_child(v)
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 8)
+		v.add_child(top)
+		var sw := ColorRect.new()
+		sw.custom_minimum_size = Vector2(18, 18)
+		sw.color = Color.html(str(emp.get("color_hex", "#38E8FF")))
+		top.add_child(sw)
+		var nl := Club.label("%s  ·  Lv%d %s" % [str(emp.get("name", "Hank")).to_upper(), int(emp.get("level", 1)), str(emp.get("rank_title", "Rookie"))], 13, COL_GOLD if fav else Club.PAPER)
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(nl)
+		var fbtn := Club.button("★ KEPT (%d/3)" % favs if fav else "☆ KEEP (%d/3)" % favs, Vector2(114, 24), 10, fav)
+		fbtn.focus_mode = Control.FOCUS_NONE
+		fbtn.pressed.connect(func() -> void: crew_favorite_toggled.emit(eid))
+		top.add_child(fbtn)
+		v.add_child(Club.label("%s — %s" % [str(emp.get("trait_name", "")), str(emp.get("trait_desc", ""))], 11, COL_CYAN))
+		v.add_child(Club.label("VOXELS: %s  ·  COLLAPSES: %d  ·  ASCENSIONS: %d" % [
+			BigNumScript.fmt(float(emp.get("voxels_destroyed", 0))),
+			int(emp.get("collapses_caused", 0)),
+			int(emp.get("ascensions_served", 0)),
+		], 10, COL_MUTED))

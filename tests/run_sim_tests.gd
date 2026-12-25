@@ -72,6 +72,9 @@ const SpeedControlSystemScript := preload("res://scripts/sim/speed_control_syste
 const MaterialResistanceSystemScript := preload("res://scripts/sim/material_resistance_system.gd")
 const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
 const DistrictCatalogScript := preload("res://scripts/levels/district_catalog.gd")
+const CrewRosterSystemScript := preload("res://scripts/incremental/crew_roster_system.gd")
+const DailySluggerGeneratorScript := preload("res://scripts/incremental/daily_slugger_generator.gd")
+const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -122,6 +125,7 @@ func _init() -> void:
 	_test_milestone21a_weight_velocity_windows_and_collapse()
 	_test_milestone21b_progression_milestones_speed_and_crew()
 	_test_milestone21c_architecture_materials_phases_and_districts()
+	_test_milestone22_heart_and_soul_roster_newspaper_and_legendaries()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -3039,11 +3043,12 @@ func _test_milestone7_prestige_tree_and_auto_foreman() -> void:
 func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 	print("--- Milestone 8 + F6: 5-Slot Equipment, Collection Museum & Custom .vox ---")
 
-	# 1) All 11 Equipment items across 5 slots (backpack has 3 incl. void_mantle) + Boss Legendary drop mapping
+	# 1) All 18 Equipment items across 5 slots (bat=4, gloves=3, helmet=3, boots=3, backpack=5) + Boss Legendary drop mapping
 	var all_eq: Array[Dictionary] = EquipmentSystemScript.get_all_items()
+	var expected_slot_counts: Dictionary = {"bat": 4, "gloves": 3, "helmet": 3, "boots": 3, "backpack": 5}
 	var slots_ok: bool = true
 	for sl: String in ["bat", "gloves", "helmet", "boots", "backpack"]:
-		var exp_cnt: int = 3 if sl == "backpack" else 2
+		var exp_cnt: int = int(expected_slot_counts.get(sl, 0))
 		if EquipmentSystemScript.get_slot_items(sl).size() != exp_cnt:
 			slots_ok = false
 	var boss_drops_ok: bool = (
@@ -3063,13 +3068,13 @@ func _test_milestone8_equipment_museum_and_custom_vox() -> void:
 	sim.economy.grant_equipment("eq_boots_steel_toe")
 	var bonuses: Dictionary = sim.economy.get_equipment_bonuses()
 	_assert(
-		all_eq.size() == 11 and slots_ok and boss_drops_ok
+		all_eq.size() == 18 and slots_ok and boss_drops_ok
 		and g_rare and eq_rare == "eq_bat_rebar_club"
 		and g_leg and eq_leg == "eq_bat_demo_order"
 		and sim.economy.has_legendary_effect("crew_scrap_35")
 		and float(bonuses.get("crew_scrap_mult", 1.0)) >= 1.34
 		and sim.economy.cached_move_speed_mult >= 1.09,
-		"M8+M12 Equipment Catalog & Passive Gear: 11 items / 5 slots, Boss drop map, rare->legendary auto-equip, Crown +35%% & Cleats +10%%"
+		"M8+M12+M22 Equipment Catalog & Passive Gear: 18 items / 5 slots, Boss drop map, rare->legendary auto-equip, Crown +35%% & Cleats +10%%"
 	)
 
 	# 2) All 5 Boss Legendary active effects live in GameSim
@@ -5596,6 +5601,176 @@ func _test_milestone21c_architecture_materials_phases_and_districts() -> void:
 		dist_ok,
 		"M21C DistrictCatalog & StageMetadata: 3 districts, %d/15 unique buildings, endlessD%d, stg0='%s — %s'"
 		% [seen_b.size(), int(endless_info.get("district_num", 0)), meta_d.district_name, meta_d.district_building_name]
+	)
+
+
+# ==============================================================================
+# 26m. Milestone 22 — Heart & Soul: Crew Roster, Daily Slugger, 7 Legendaries & Ascension History
+# ==============================================================================
+func _test_milestone22_heart_and_soul_roster_newspaper_and_legendaries() -> void:
+	print("--- Milestone 22: Crew Roster, The Daily Slugger, 7 Handcrafted Legendaries & Ascension History ---")
+
+	# 1) CrewRosterSystem: "Hank" first recruit, promotion + celebration events, 3-favorite cap & Ascension veteran carry-over
+	var roster := CrewRosterSystemScript.new()
+	var hank: Dictionary = roster.ensure_recruited(VoxelTypes.CrewUnitId.ROOKIE_BATTER, 1)
+	var hank_id: String = str(hank.get("id", ""))
+	var hank_name: String = str(hank.get("name", ""))
+	var crew_evs: Array[Dictionary] = []
+	roster.record_contribution(VoxelTypes.CrewUnitId.ROOKIE_BATTER, 4000, 120, crew_evs)
+	var saw_promo: bool = false
+	var saw_celeb: bool = false
+	for ev: Dictionary in crew_evs:
+		var et: String = str(ev.get("type", ""))
+		if et == "crew_promoted":
+			saw_promo = true
+		elif et == "crew_celebrate":
+			saw_celeb = true
+	var e2: Dictionary = roster.ensure_recruited(VoxelTypes.CrewUnitId.PITCHING_CANNON, 1)
+	var e3: Dictionary = roster.ensure_recruited(VoxelTypes.CrewUnitId.MAGNET_DRONE, 1)
+	var e4: Dictionary = roster.ensure_recruited(VoxelTypes.CrewUnitId.PRO_SLUGGER, 1)
+	var f1: bool = roster.toggle_favorite(hank_id)
+	var f2: bool = roster.toggle_favorite(str(e2.get("id", "")))
+	var f3: bool = roster.toggle_favorite(str(e3.get("id", "")))
+	var f4_cap: bool = roster.toggle_favorite(str(e4.get("id", "")))
+	var fav_cnt_before: int = roster.get_favorites().size()
+	var carried: Array[Dictionary] = roster.on_ascension_reset()
+	var hank_after_asc: Dictionary = {}
+	for emp: Dictionary in roster.get_roster():
+		if str(emp.get("id", "")) == hank_id:
+			hank_after_asc = emp
+			break
+	var hank_served: int = int(hank_after_asc.get("ascensions_served", 0))
+	_assert(
+		hank_name == "Hank" and saw_promo and saw_celeb
+		and f1 and f2 and f3 and not f4_cap and fav_cnt_before == 3
+		and carried.size() == 3 and hank_served == 1,
+		"M22 CrewRosterSystem: first='%s', promo=%s, celeb=%s, favCap=%d (4th=%s), ascCarried=%d, HankServed=%d"
+		% [hank_name, str(saw_promo), str(saw_celeb), fav_cnt_before, str(f4_cap), carried.size(), hank_served]
+	)
+
+	# 2) DailySluggerGenerator: masthead, dynamic headline, bullets mentioning Hank promotion & kicker
+	var paper_roster := CrewRosterSystemScript.new()
+	paper_roster.ensure_recruited(VoxelTypes.CrewUnitId.ROOKIE_BATTER, 1)
+	var breakdown: Dictionary = {
+		"stages_cleared": 3,
+		"voxels_destroyed": 4000,
+		"buildings_leveled": 3,
+		"largest_collapse": 180,
+		"crew_scrap": 18000.0,
+		"cannon_scrap": 9000.0,
+		"drone_scrap": 3000.0,
+		"total_scrap": 30000.0,
+		"summary_line": "3 stages cleared · 30.0K Scrap",
+	}
+	var paper: Dictionary = DailySluggerGeneratorScript.generate_edition(7200.0, 30000.0, breakdown, paper_roster)
+	var masthead: String = str(paper.get("masthead", ""))
+	var headline: String = str(paper.get("headline", ""))
+	var kicker: String = str(paper.get("kicker", ""))
+	var bullets_v: Variant = paper.get("bullets", [])
+	var bullets: Array = bullets_v if bullets_v is Array else []
+	var mentions_hank: bool = headline.to_lower().find("hank") >= 0 or kicker.to_lower().find("hank") >= 0
+	for b: Variant in bullets:
+		if str(b).to_lower().find("hank") >= 0:
+			mentions_hank = true
+	_assert(
+		masthead == "THE DAILY SLUGGER" and not headline.is_empty() and bullets.size() >= 2
+		and not kicker.is_empty() and mentions_hank,
+		"M22 DailySluggerGenerator: masthead='%s', bullets=%d, hankMentioned=%s, headline='%s'"
+		% [masthead, bullets.size(), str(mentions_hank), headline]
+	)
+
+	# 3) All 7 Handcrafted Legendaries (pure mechanics + milestone unlocks) + MetaProgressionState ascension history + 5-currency lock
+	var sim_leg := GameSim.new()
+	sim_leg.load_incremental_stage(0, 0, 1, false)
+	var econ := sim_leg.economy
+	# 3a) The Splinter: cascading wood fracture (<=12 adjacent wood cells)
+	var g_sp := VoxelGrid.new()
+	g_sp.set_plot_tier(0)
+	g_sp.clear()
+	g_sp.fill_box(0, 0, 0, g_sp.width - 1, 0, g_sp.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g_sp.fill_box(16, 1, 16, 22, 3, 18, VoxelPalettes.MAT_TIMBER_OAK)
+	var sp_evs: Array[Dictionary] = []
+	var sp_cnt: int = EquipmentEffectSystemScript.trigger_splinter_cascade(
+		g_sp, Vector3i(19, 2, 17), g_sp.cell_to_world_center(Vector3i(19, 2, 17)), sp_evs
+	)
+	var splinter_ok: bool = (sp_cnt > 0 and sp_cnt <= EquipmentEffectSystemScript.SPLINTER_MAX_CELLS and sp_evs.size() == 1 and str(sp_evs[0].get("type", "")) == "legendary_splinter")
+
+	# 3b) The Bell Ringer: r=4.5 circular structural shockwave
+	sim_leg.grid.clear()
+	sim_leg.grid.fill_box(0, 0, 0, sim_leg.grid.width - 1, 0, sim_leg.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_leg.grid.fill_box(18, 1, 20, 28, 8, 28, VoxelPalettes.MAT_BRICK_RED)
+	var br_evs: Array[Dictionary] = []
+	var equip_fx := EquipmentEffectSystemScript.new()
+	var br_cnt: int = equip_fx.trigger_bell_ringer(sim_leg, sim_leg.grid.cell_to_world_center(Vector3i(23, 4, 24)), br_evs)
+	var bell_ok: bool = (br_cnt > 0 and br_evs.size() == 1 and str(br_evs[0].get("type", "")) == "legendary_bell_ringer")
+
+	# 3c) The Accountant (+12% per log10 unspent scrap), The Showman (combo/fever/frenzy scale), The Underdog (1-ball +65% dmg / +40% scrap)
+	econ.grant_equipment("eq_helmet_accountant")
+	econ.equip_item("eq_helmet_accountant")
+	econ.scrap = 1000000.0
+	var acc_mult: float = EquipmentEffectSystemScript.compute_accountant_dmg_mult(econ)
+	econ.grant_equipment("eq_pack_showman")
+	econ.equip_item("eq_pack_showman")
+	econ.rally_fever = 4.0
+	var show_mult: float = EquipmentEffectSystemScript.compute_showman_dmg_mult(econ, 25)
+	econ.grant_equipment("eq_pack_underdog")
+	econ.equip_item("eq_pack_underdog")
+	var ud_one: Dictionary = EquipmentEffectSystemScript.compute_underdog_bonuses(econ, 1)
+	var ud_two: Dictionary = EquipmentEffectSystemScript.compute_underdog_bonuses(econ, 2)
+
+	# 3d) The Demolition Derby (oversized_every_5th) & The Wrecking Ball (heavy_slow_penetration) catalog + milestone unlock sweep
+	var dd_item: Dictionary = EquipmentSystemScript.get_item("eq_gloves_demo_derby")
+	var wb_item: Dictionary = EquipmentSystemScript.get_item("eq_boots_wrecking_ball")
+	econ.highest_stage_cleared = 9
+	econ.lifetime_scrap = 2500000.0
+	econ.total_ascensions = 1
+	econ.highest_post_asc_stage = 4
+	var unlock_evs: Array[Dictionary] = []
+	var newly_unlocked: Array[String] = EquipmentEffectSystemScript.check_milestone_legendary_unlocks(econ, unlock_evs)
+	var all_7_owned: bool = true
+	for lid: String in [
+		"eq_bat_splinter", "eq_bat_bell_ringer", "eq_gloves_demo_derby",
+		"eq_helmet_accountant", "eq_boots_wrecking_ball", "eq_pack_showman", "eq_pack_underdog",
+	]:
+		if not econ.meta.equipment_owned.has(lid):
+			all_7_owned = false
+
+	# 3e) MetaProgressionState ascension history & comparison + 5-currency lock
+	econ.meta.record_ascension_run({
+		"asc_num": 1,
+		"clear_sec": 360.0,
+		"buildings": 4,
+		"max_collapse": 420,
+		"peak_sps": 18000.0,
+		"voxels": 12000,
+	})
+	var comp: Dictionary = econ.meta.get_ascension_comparison({
+		"asc_num": 2,
+		"clear_sec": 310.0,
+		"buildings": 7,
+		"max_collapse": 680,
+		"peak_sps": 45000.0,
+		"voxels": 24000,
+	})
+	var prev_run: Dictionary = comp.get("previous", {})
+	var cur_run: Dictionary = comp.get("current", {})
+	var bldg_delta: int = int(cur_run.get("buildings", 0)) - int(prev_run.get("buildings", 0))
+	var hist_ok: bool = (
+		econ.meta.ascension_history.size() == 1
+		and bool(comp.get("has_previous", false))
+		and bldg_delta == 3
+		and CurrencyLedgerScript.IDS.size() == 5
+	)
+	_assert(
+		splinter_ok and bell_ok
+		and acc_mult >= 1.70 and show_mult >= 1.30
+		and float(ud_one.get("dmg_mult", 1.0)) >= 1.64 and float(ud_one.get("scrap_mult", 1.0)) >= 1.39
+		and float(ud_two.get("dmg_mult", 0.0)) == 1.0
+		and str(dd_item.get("effect", "")) == "oversized_every_5th"
+		and str(wb_item.get("effect", "")) == "heavy_slow_penetration"
+		and all_7_owned and not newly_unlocked.is_empty() and hist_ok,
+		"M22 7 Handcrafted Legendaries & Ascension History: splinter=%d, bell=%d, acc=%.2fx, show=%.2fx, ud=%.2fx/%.2fx, all7=%s, bldgDelta=%d"
+		% [sp_cnt, br_cnt, acc_mult, show_mult, float(ud_one.get("dmg_mult", 1.0)), float(ud_one.get("scrap_mult", 1.0)), str(all_7_owned), bldg_delta]
 	)
 
 

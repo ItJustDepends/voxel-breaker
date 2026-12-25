@@ -2224,8 +2224,8 @@ func _verify_m8_equipment_and_legendaries(sim: GameSim) -> void:
 	var spd_after: float = sim.player.move_speed_mult
 	var rates_eq: Dictionary = _compute_rates(econ, _stage_profiles[2], true, _make_active_policy(false))
 	var eq_ok: bool = (
-		EquipmentSystemScript.get_all_items().size() == 11
-		and EquipmentSystemScript.get_slot_items("backpack").size() == 3
+		EquipmentSystemScript.get_all_items().size() == 18
+		and EquipmentSystemScript.get_slot_items("backpack").size() == 5
 		and ok_cleats and ok_crown and ok_bat and ok_gloves and ok_pack and ok_after
 		and is_equal_approx(base_speed, 1.0)
 		and is_equal_approx(spd_cleats, 1.10)

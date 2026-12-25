@@ -17,9 +17,11 @@ const EquipmentSystemScript := preload("res://scripts/incremental/equipment_syst
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const CrewRosterSystemScript := preload("res://scripts/incremental/crew_roster_system.gd")
 
 const MAX_PINNED_UPGRADES: int = 2
 const MAX_BUILD_PRESETS: int = 3
+const MAX_ASCENSION_HISTORY: int = 5
 
 const VALID_BOSS_IDS: PackedStringArray = [
 	"iron_cathedral",
@@ -71,9 +73,14 @@ var trials_completed: Array[String] = []
 var pinned_upgrades: Array[String] = []
 var build_presets: Array[Dictionary] = []
 
+# M22: Named Crew Roster ("Hank"!) & Ascension Run Comparison History
+var crew_roster: CrewRosterSystemScript
+var ascension_history: Array[Dictionary] = []
+
 
 func _init() -> void:
 	collection = CollectionTrackerScript.new()
+	crew_roster = CrewRosterSystemScript.new()
 
 
 func reset_all() -> void:
@@ -95,8 +102,11 @@ func reset_all() -> void:
 	trials_completed.clear()
 	pinned_upgrades.clear()
 	build_presets.clear()
+	ascension_history.clear()
 	if collection != null:
 		collection.reset()
+	if crew_roster != null:
+		crew_roster.reset()
 
 
 # --- M4: Stage Personal Records & Cosmetic Trails ---
@@ -533,6 +543,8 @@ func write_to_dict(out: Dictionary) -> void:
 	out["trials_completed"] = trials_completed.duplicate()
 	out["pinned_upgrades"] = pinned_upgrades.duplicate()
 	out["build_presets"] = build_presets.duplicate(true)
+	out["crew_roster"] = crew_roster.to_dict() if crew_roster != null else {}
+	out["ascension_history"] = ascension_history.duplicate(true)
 
 
 func load_from_dict(d: Dictionary) -> void:
@@ -542,6 +554,53 @@ func load_from_dict(d: Dictionary) -> void:
 	_load_m10_characters(d)
 	_load_m12_trials(d)
 	_load_m20_qol(d)
+	_load_m22_heart(d)
+
+
+static func _sanitize_asc_run(stats: Dictionary) -> Dictionary:
+	var csec: float = float(stats.get("clear_sec", 0.0))
+	var psps: float = float(stats.get("peak_sps", 0.0))
+	return {
+		"asc_num": maxi(1, int(stats.get("asc_num", 1))),
+		"clear_sec": 0.0 if (is_nan(csec) or is_inf(csec)) else clampf(csec, 0.0, 864000.0),
+		"buildings": maxi(0, int(stats.get("buildings", 0))),
+		"max_collapse": maxi(0, int(stats.get("max_collapse", 0))),
+		"peak_sps": 0.0 if (is_nan(psps) or is_inf(psps)) else maxf(0.0, psps),
+		"voxels": maxi(0, int(stats.get("voxels", 0))),
+	}
+
+
+func record_ascension_run(stats: Dictionary) -> Dictionary:
+	var rec: Dictionary = _sanitize_asc_run(stats)
+	ascension_history.append(rec)
+	while ascension_history.size() > MAX_ASCENSION_HISTORY:
+		ascension_history.pop_front()
+	return rec.duplicate(true)
+
+
+func get_ascension_comparison(current_stats: Dictionary) -> Dictionary:
+	var has_prev: bool = not ascension_history.is_empty()
+	var prev: Dictionary = ascension_history[ascension_history.size() - 1].duplicate(true) if has_prev else {}
+	return {
+		"has_previous": has_prev,
+		"previous": prev,
+		"current": _sanitize_asc_run(current_stats),
+	}
+
+
+func _load_m22_heart(d: Dictionary) -> void:
+	if crew_roster == null:
+		crew_roster = CrewRosterSystemScript.new()
+	var cr_v: Variant = d.get("crew_roster", {})
+	crew_roster.from_dict(cr_v as Dictionary if cr_v is Dictionary else {})
+	ascension_history.clear()
+	var ah_v: Variant = d.get("ascension_history", [])
+	if ah_v is Array:
+		for item: Variant in (ah_v as Array):
+			if ascension_history.size() >= MAX_ASCENSION_HISTORY:
+				break
+			if item is Dictionary:
+				ascension_history.append(_sanitize_asc_run(item as Dictionary))
 
 
 func toggle_pin_upgrade(id: String) -> bool:

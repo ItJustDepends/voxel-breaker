@@ -139,7 +139,7 @@ func set_biome_lighting(biome_id: int, plot_tier: int = -1) -> void:
 	var t: int = plot_tier if plot_tier >= 0 else _current_plot_tier; var ch := (biome_id != _current_biome)
 	if not ch and t == _current_plot_tier: return
 	_current_biome = biome_id; _current_plot_tier = t; _apply_shadow_distance_for_tier()
-	if ch: _biome_atmo.apply_biome(biome_id)
+	if ch: _biome_atmo.apply_biome(biome_id); _dugout_hq.apply_ceremony_dim(-1.0, _key_light, _env)
 	_rebuild_scenic_skirt(biome_id, t); _trophy_shelf.set_plot_tier(t)
 
 
@@ -271,6 +271,7 @@ func set_background_throttled(throttled: bool) -> void: _ensure_built(); _biome_
 func start_stage_intro(meta: Dictionary = {}, skip_auto: bool = false) -> bool: _ensure_built(); return _cam_ctrl.start_stage_intro_sweep(_last_grid, float(meta.get("duration_sec", 2.4)), _reduced_motion) if DugoutHQ.should_play_stage_intro(meta, skip_auto, _reduced_motion) else false
 func skip_stage_intro() -> void: _ensure_built(); _cam_ctrl.cancel_stage_intro_sweep()
 func is_stage_intro_active() -> bool: _ensure_built(); return _cam_ctrl.is_intro_sweep_active()
+func set_ceremony_dim(dim_t: float) -> void: _ensure_built(); _dugout_hq.apply_ceremony_dim(dim_t, _key_light, _env)
 func apply_settings(cfg: Dictionary) -> void: apply_graphics_settings(cfg)
 
 

@@ -994,6 +994,52 @@ func spawn_window_shatter(positions: PackedVector3Array) -> void:
 		spawn_blast_light(centroid, Color(0.72, 0.94, 1.0), 6.5, 4.2, 0.14)
 
 
+func spawn_bell_ringer_shockwave(pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.86, 0.22, 0.96)
+	var cyan := Color(0.28, 0.94, 1.0, 0.92)
+	_spawn_shockwave(pos, Vector3.UP, 6.2, 0.44, gold)
+	_spawn_shockwave(pos, Vector3.BACK, 4.8, 0.36, cyan)
+	_emit_metal_sparks(pos, Vector3.UP, Color(1.0, 0.92, 0.48), _scaled_count(10 if _reduced_motion else 22), 6.5, 16.5)
+	_emit_embers(pos, cyan, _scaled_count(8 if _reduced_motion else 16), 5.0, 14.0)
+	if not _reduced_motion:
+		spawn_blast_light(pos, gold, 14.0, 7.5, 0.24)
+
+
+func spawn_splinter_cascade(pos: Vector3) -> void:
+	_ensure_initialized()
+	var oak := Color(0.68, 0.46, 0.24)
+	var pine := Color(0.80, 0.62, 0.36)
+	_emit_wood_splinters(pos, oak, _scaled_count(8 if _reduced_motion else 18), 5.5, 14.5)
+	_emit_wood_splinters(pos + Vector3(0.0, 0.25, 0.0), pine, _scaled_count(5 if _reduced_motion else 10), 4.0, 11.0)
+	_emit_shards(pos, oak.darkened(0.18), _scaled_count(6 if _reduced_motion else 12), 4.2, 10.5)
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.76, 0.66, 0.50), _scaled_count(3 if _reduced_motion else 6), 1.4, 3.8, 0.78)
+
+
+func spawn_demo_derby_launch(pos: Vector3) -> void:
+	_ensure_initialized()
+	var heavy_gold := Color(1.0, 0.64, 0.14, 0.96)
+	_spawn_shockwave(pos, Vector3.BACK, 4.4, 0.36, heavy_gold)
+	_spawn_flash_core(pos, 1.85, 0.14, Color(2.4, 1.5, 0.45))
+	_emit_embers(pos, heavy_gold, _scaled_count(10 if _reduced_motion else 20), 6.0, 16.0)
+	if not _reduced_motion:
+		spawn_blast_light(pos, heavy_gold, 15.0, 6.8, 0.22)
+
+
+func spawn_crew_celebration(pos: Vector3) -> void:
+	_ensure_initialized()
+	var gold := Color(1.0, 0.88, 0.24)
+	var cyan := Color(0.28, 0.94, 1.0)
+	var n: int = _scaled_count(8 if _reduced_motion else 16)
+	var xform := Transform3D(Basis.IDENTITY, pos + Vector3(0.0, 0.6, 0.0))
+	for i: int in range(n):
+		var dir := Vector3(_rng.randf_range(-0.65, 0.65), _rng.randf_range(0.75, 1.45), _rng.randf_range(-0.65, 0.65)).normalized()
+		_ember_gpu.emit_particle(xform, dir * _rng.randf_range(5.5, 13.5), gold if (i % 2 == 0) else cyan, Color.BLACK, EMIT_FLAGS)
+	if not _reduced_motion:
+		spawn_blast_light(pos + Vector3(0.0, 1.0, 0.0), gold, 9.0, 5.2, 0.26)
+
+
 func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelTypes.Element.NONE) -> void:
 	_ensure_initialized()
 	var is_sweet: bool = (grade == VoxelTypes.HitGrade.SWEET_SPOT)

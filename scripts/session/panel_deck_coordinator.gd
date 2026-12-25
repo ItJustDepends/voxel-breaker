@@ -12,6 +12,8 @@ const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.g
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
 const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
 const BattingCagePanelScript := preload("res://scripts/ui/batting_cage_panel.gd")
+const AscensionCeremonyScript := preload("res://scripts/ui/ascension_ceremony_overlay.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
 const StageEditorUiScript := preload("res://scripts/ui/stage_editor_ui.gd")
 const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
@@ -36,6 +38,7 @@ var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
 var trials_panel: TrialsPanelScript
 var batting_cage_panel: BattingCagePanelScript
+var ascension_ceremony: AscensionCeremonyScript
 var stage_editor_ui: StageEditorUiScript
 var stage_editor_session: StageEditorSessionScript
 var command_deck: CommandDeckBarScript
@@ -57,6 +60,7 @@ func mount_panels(parent: Node) -> void:
 	museum_panel = _mount_script_node(parent, "MuseumPanel", MuseumPanelScript) as MuseumPanelScript
 	trials_panel = _mount_script_node(parent, "TrialsPanel", TrialsPanelScript) as TrialsPanelScript
 	batting_cage_panel = _mount_script_node(parent, "BattingCagePanel", BattingCagePanelScript) as BattingCagePanelScript
+	ascension_ceremony = _mount_script_node(parent, "AscensionCeremonyOverlay", AscensionCeremonyScript) as AscensionCeremonyScript
 	stage_editor_ui = _mount_script_node(parent, "StageEditorUi", StageEditorUiScript) as StageEditorUiScript
 	command_deck = _mount_script_node(parent, "CommandDeckBar", CommandDeckBarScript) as CommandDeckBarScript
 
@@ -285,6 +289,50 @@ func _connect_m21b_signals(main_node: Node, hud: HudController, sim: GameSim) ->
 	if notifs != null:
 		notifs.workshop_from_summary_requested.connect(Callable(main_node, "_toggle_shop"))
 		notifs.next_stage_from_summary_requested.connect(Callable(main_node, "_on_next_stage_requested"))
+	if museum_panel != null:
+		museum_panel.crew_favorite_toggled.connect(func(emp_id: String) -> void:
+			if sim != null and sim.economy != null and sim.economy.meta != null and sim.economy.meta.crew_roster != null:
+				sim.economy.meta.crew_roster.toggle_favorite(emp_id)
+				museum_panel.refresh(sim.economy)
+				main_node.call("_save_incremental_state")
+		)
+	if ascension_ceremony != null:
+		ascension_ceremony.ceremony_dim_changed.connect(func(dim_t: float) -> void:
+			if main_node.arena != null: main_node.arena.set_ceremony_dim(dim_t)
+		)
+		ascension_ceremony.ceremony_confirmed.connect(Callable(main_node, "_on_ascend_confirmed"))
+
+
+func request_ascend(sim: GameSim, arena: ArenaController, persistence: PersistenceCoordinatorScript, settings_mgr: SettingsManagerScript, steam: SteamBridgeScript, is_headless: bool) -> void:
+	if not open_ascension_ceremony(sim, settings_mgr):
+		do_ascend(sim, arena, persistence, steam, is_headless)
+
+
+static func show_offline_newspaper(hud: HudController, sim: GameSim, off: Dictionary) -> void:
+	if hud == null or float(off.get("scrap", 0.0)) <= 0.0:
+		return
+	var n := hud.get_notifications()
+	if n != null:
+		var roster: Variant = sim.economy.meta.crew_roster if sim != null and sim.economy != null and sim.economy.meta != null else null
+		n.show_offline_banner(float(off["seconds"]), float(off["scrap"]), off["breakdown"], roster)
+
+
+func open_ascension_ceremony(sim: GameSim, settings_mgr: SettingsManagerScript) -> bool:
+	if ascension_ceremony == null or sim == null or sim.economy == null or not sim.economy.can_ascend():
+		return false
+	var econ := sim.economy
+	var preview: Dictionary = UpgradePreviewScript.compute_ascension_preview(econ)
+	var cur_stats := {
+		"clear_sec": sim.stage_elapsed_sec,
+		"buildings": maxi(1, econ.highest_stage_cleared),
+		"max_collapse": econ.collection.largest_collapse_voxels if econ.collection != null else 0,
+		"peak_sps": econ.ema_scrap_per_sec,
+		"voxels": econ.collection.lifetime_voxels_destroyed if econ.collection != null else 0,
+	}
+	var comp: Dictionary = econ.meta.get_ascension_comparison(cur_stats) if econ.meta != null else {"has_previous": false, "current": cur_stats}
+	var rm: bool = bool(settings_mgr.get_setting("reduced_motion", false)) if settings_mgr != null else false
+	ascension_ceremony.open_ceremony(preview, comp, econ.total_ascensions > 0, rm)
+	return true
 
 
 func on_stage_loaded_intro(sim: GameSim, arena: ArenaController, hud: HudController, is_career: bool) -> void:
@@ -687,9 +735,22 @@ func do_upgrade_bought(sim: GameSim, arena: ArenaController, steam: SteamBridgeS
 
 
 func do_ascend(sim: GameSim, arena: ArenaController, persistence: PersistenceCoordinatorScript, steam: SteamBridgeScript, is_headless: bool) -> bool:
+	if sim != null and sim.economy != null and sim.economy.meta != null:
+		sim.economy.meta.record_ascension_run({
+			"asc_num": sim.economy.total_ascensions + 1,
+			"clear_sec": sim.stage_elapsed_sec,
+			"buildings": maxi(1, sim.economy.highest_stage_cleared),
+			"max_collapse": sim.economy.collection.largest_collapse_voxels if sim.economy.collection != null else 0,
+			"peak_sps": sim.economy.ema_scrap_per_sec,
+			"voxels": sim.economy.collection.lifetime_voxels_destroyed if sim.economy.collection != null else 0,
+		})
 	var res: Dictionary = persistence.ascend_and_persist(sim, steam, is_headless)
 	if not bool(res.get("ok", false)): return false
-	if arena != null and arena.audio != null: arena.audio.play_organ_riff()
+	if sim != null and sim.economy != null and sim.economy.meta != null and sim.economy.meta.crew_roster != null:
+		sim.economy.meta.crew_roster.on_ascension_reset()
+	if arena != null and arena.audio != null:
+		arena.audio.play_organ_riff()
+		arena.audio.play_stadium_horn()
 	if steam != null: steam.unlock_achievement("ACH_FIRST_ASCENSION"); steam.trigger_blast_rumble(1.0)
 	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	refresh_shop_drawer(sim)

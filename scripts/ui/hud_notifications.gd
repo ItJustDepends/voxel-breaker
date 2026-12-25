@@ -11,6 +11,7 @@ const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const DailySluggerScript := preload("res://scripts/incremental/daily_slugger_generator.gd")
 
 signal inspect_ruins_requested
 signal workshop_from_summary_requested
@@ -55,8 +56,10 @@ var last_banner_stage: int = -1
 
 var _offline_wrap: CenterContainer
 var _offline_panel: PanelContainer
+var _offline_dateline: Label
 var _offline_title: Label
 var _offline_sub: Label
+var _offline_kicker: Label
 var _offline_timer: float = 0.0
 var _offline_active: bool = false
 
@@ -267,42 +270,32 @@ func hide_demo_complete_banner() -> void:
 	_demo_active = false
 
 
-func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}) -> void:
+func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Dictionary = {}, roster: Variant = null) -> void:
 	if _offline_wrap == null or (scrap_earned <= 0.0 and int(breakdown.get("stages_cleared", 0)) <= 0):
 		return
-	var cap_h: float = float(breakdown.get("cap_hours", 0.0))
-	var away_str: String = BigNumScript.fmt_duration(seconds)
-	if cap_h > 0.0:
-		_offline_title.text = "WELCOME BACK, FOREMAN! (AWAY %s · CAP %.0fh)" % [away_str, cap_h]
-	else:
-		_offline_title.text = "WELCOME BACK, FOREMAN!"
-	var stages_c: int = int(breakdown.get("stages_cleared", 0))
-	var vox_f: int = int(breakdown.get("voxels_flattened", 0))
-	if stages_c > 0 or vox_f > 0:
-		_offline_sub.text = "%d STAGES CLEARED · +%s SCRAP · %s VOXELS FLATTENED" % [
-			stages_c,
-			BigNumScript.fmt(scrap_earned),
-			BigNumScript.fmt(float(vox_f)),
-		]
-	elif breakdown.has("crew_scrap") or breakdown.has("cannon_scrap") or breakdown.has("drone_scrap"):
-		var crew_s: float = float(breakdown.get("crew_scrap", 0.0))
-		var can_s: float = float(breakdown.get("cannon_scrap", 0.0))
-		var drn_s: float = float(breakdown.get("drone_scrap", 0.0))
-		_offline_sub.text = "TOTAL +%s SCRAP  ·  CREW +%s · CANNONS +%s · DRONES +%s" % [
-			BigNumScript.fmt(scrap_earned),
-			BigNumScript.fmt(crew_s),
-			BigNumScript.fmt(can_s),
-			BigNumScript.fmt(drn_s),
-		]
-	else:
-		_offline_sub.text = "AWAY %s   ·   YOUR CREW EARNED +%s SCRAP!" % [
-			away_str,
-			BigNumScript.fmt(scrap_earned),
-		]
-	_offline_timer = 7.0
+	var ed: Dictionary = DailySluggerScript.generate_edition(seconds, scrap_earned, breakdown, roster)
+	if _offline_dateline != null:
+		_offline_dateline.text = "%s  ·  %s" % [str(ed.get("masthead", "THE DAILY SLUGGER")), str(ed.get("dateline", "SPECIAL EDITION"))]
+	_offline_title.text = str(ed.get("headline", "WELCOME BACK, FOREMAN!"))
+	var bullets_raw: Variant = ed.get("bullets", [])
+	var lines := PackedStringArray()
+	if bullets_raw is Array:
+		for b: Variant in (bullets_raw as Array):
+			lines.append("• %s" % str(b))
+	_offline_sub.text = "\n".join(lines) if not lines.is_empty() else ("AWAY %s · +%s SCRAP" % [BigNumScript.fmt_duration(seconds), BigNumScript.fmt(scrap_earned)])
+	if _offline_kicker != null:
+		_offline_kicker.text = "\"%s\"" % str(ed.get("kicker", "Management suspects excessive use of explosives."))
+	_offline_timer = 12.0
 	_offline_panel.modulate.a = 1.0
 	_offline_wrap.visible = true
 	_offline_active = true
+
+
+func hide_offline_banner() -> void:
+	_offline_timer = 0.0
+	_offline_active = false
+	if _offline_wrap != null:
+		_offline_wrap.visible = false
 
 
 func show_stage_summary(ev: Dictionary) -> void:
@@ -808,6 +801,17 @@ func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 				var pc: Color = ev.get("color", COL_GOLD) if ev.get("color", COL_GOLD) is Color else COL_GOLD
 				trigger_callout("%s · %s" % [pn, ph] if not ph.is_empty() else pn, pc, 4, 1.25)
 			return Color(0.0, 0.0, 0.0, 0.0)
+		"crew_promoted":
+			var cname: String = str(ev.get("name", "CREW")).to_upper()
+			var crank: String = str(ev.get("rank_title", "SENIOR")).to_upper()
+			trigger_callout("PROMOTION! %s -> %s" % [cname, crank], COL_GOLD, 5, 2.0)
+			return COL_GOLD
+		"crew_celebrate":
+			var c_nm: String = str(ev.get("name", "HANK")).to_upper()
+			var c_ln: String = str(ev.get("line", "BOOM!"))
+			if popups != null and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "%s: %s" % [c_nm, c_ln], COL_GOLD, 20, 1.15, 3)
+			return Color(0.0, 0.0, 0.0, 0.0)
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
@@ -999,25 +1003,37 @@ func _build_banners() -> void:
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	bv.add_child(_banner_sub)
 
-	# Offline Welcome-Back Banner
-	_offline_wrap = _make_center_band(0.12, 0.24)
+	# Offline "THE DAILY SLUGGER" Miniature Front-Page Newspaper
+	_offline_wrap = _make_center_band(0.14, 0.44)
 	_offline_wrap.visible = false
 	_offline_panel = PanelContainer.new()
-	_offline_panel.add_theme_stylebox_override("panel", _make_style(Color(0.07, 0.14, 0.08, 0.96), COL_GOLD, 14, 2, 28, 12, 8))
-	_offline_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_offline_panel.custom_minimum_size = Vector2(620, 0)
+	_offline_panel.add_theme_stylebox_override("panel", _make_style(Color(0.085, 0.078, 0.062, 0.97), COL_GOLD, 12, 2, 22, 12, 10))
 	_offline_wrap.add_child(_offline_panel)
 
-	var oh := HBoxContainer.new()
-	oh.add_theme_constant_override("separation", 12)
-	_offline_panel.add_child(oh)
-	oh.add_child(_make_icon("upg_offline", 32))
 	var ov := VBoxContainer.new()
-	ov.add_theme_constant_override("separation", 3)
-	oh.add_child(ov)
-	_offline_title = _make_label("WELCOME BACK, FOREMAN!", 22, COL_GOLD)
+	ov.add_theme_constant_override("separation", 5)
+	_offline_panel.add_child(ov)
+	var mast_row := HBoxContainer.new()
+	mast_row.add_theme_constant_override("separation", 10)
+	ov.add_child(mast_row)
+	mast_row.add_child(_make_icon("upg_offline", 26))
+	_offline_dateline = _make_label("THE DAILY SLUGGER  ·  SPECIAL EDITION", 12, COL_GOLD)
+	_offline_dateline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mast_row.add_child(_offline_dateline)
+	var dis_btn := _make_summary_btn("DISMISS", COL_GOLD)
+	dis_btn.custom_minimum_size = Vector2(82, 24)
+	dis_btn.pressed.connect(hide_offline_banner)
+	mast_row.add_child(dis_btn)
+	_offline_title = _make_label("CREW KEEPS DEMOLITION ROLLING!", 20, COL_TEXT)
+	_offline_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ov.add_child(_offline_title)
-	_offline_sub = _make_label("AWAY 1h 00m · YOUR CREW EARNED +0 SCRAP!", 15, COL_GREEN)
+	_offline_sub = _make_label("• AWAY 1h 00m · +0 SCRAP", 13, COL_GREEN)
+	_offline_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ov.add_child(_offline_sub)
+	_offline_kicker = _make_label("\"Management suspects excessive use of explosives.\"", 11, COL_GOLD)
+	_offline_kicker.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ov.add_child(_offline_kicker)
 
 	# Currency Discovery Unlock Banner
 	_unlock_wrap = _make_center_band(0.16, 0.28)
