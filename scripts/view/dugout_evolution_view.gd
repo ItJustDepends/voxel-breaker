@@ -88,9 +88,12 @@ func sync_m17_frame(sim: GameSim, dt: float, vfx: DebrisVfx, aud: AudioManager) 
 		vfx.sync_opportunity_beacon(opp_snap, dt)
 	var cm_v: Variant = sim.get("combo_momentum")
 	var frenzy: bool = (sim.economy != null and not sim.economy.active_frenzies.is_empty())
-	if cm_v is Object and float((cm_v as Object).get("multiball_timer")) > 0.0:
-		frenzy = true
-	aud.sync_crowd_state(sim.phase, sim.combo, frenzy, dt)
+	var grace_active: bool = false
+	if cm_v is Object:
+		if float((cm_v as Object).get("multiball_timer")) > 0.0:
+			frenzy = true
+		grace_active = bool((cm_v as Object).get("grace_active"))
+	aud.sync_crowd_state(sim.phase, sim.combo, frenzy, dt, grace_active)
 
 
 func _ensure_built() -> void:
@@ -255,6 +258,16 @@ func handle_m17_event(
 				aud.play_stadium_horn(pos)
 			cam.add_trauma(0.36)
 			cam.add_fov_punch(1.55)
+		"last_core_highlighted":
+			aud.play_core_highlight(pos)
+			vfx.spawn_blast_light(pos, Color(0.24, 0.94, 1.0), 12.0, 5.5, 0.22)
+		"last_core_homing_active":
+			aud.play_core_homing_lock(pos)
+			vfx.spawn_blast_light(pos, Color(1.0, 0.88, 0.16), 14.0, 7.0, 0.26)
+			cam.add_trauma(0.14)
+		"loaner_crew_deployed":
+			aud.play_loaner_deployed()
+			vfx.spawn_team_hype_pulse(pos)
 		_:
 			return false
 	return true

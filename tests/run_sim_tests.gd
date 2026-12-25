@@ -107,6 +107,7 @@ func _init() -> void:
 	_test_milestone15_load_bearing_rotors_and_material_debris()
 	_test_milestone16_finisher_stage0_pacing_and_ascension_power()
 	_test_milestone17_spectacle_momentum_opportunities_and_telemetry()
+	_test_milestone18_adaptive_assist_grace_and_loaner()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -4567,9 +4568,10 @@ func _test_milestone17_spectacle_momentum_opportunities_and_telemetry() -> void:
 	var hit_p := Vector3(0.0, 6.0, -18.0)
 	var cm_evs: Array[Dictionary] = []
 
-	var t1: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 10, hit_p, cm_evs)
+	var t1: int = sim_cm.combo_momentum.evaluate_combo(sim_cm, 5, hit_p, cm_evs)
 	var t1_ok: bool = (
 		t1 == 1
+		and sim_cm.combo_momentum.get_label() == "5x +10% SCR"
 		and is_equal_approx(sim_cm.combo_momentum.get_scrap_mult(), 1.10)
 		and is_equal_approx(sim_cm.combo_momentum.get_ball_speed_mult(), 1.0)
 		and is_equal_approx(sim_cm.combo_momentum.get_explosive_crater_bonus(), 0.0)
@@ -4742,6 +4744,150 @@ func _test_milestone17_spectacle_momentum_opportunities_and_telemetry() -> void:
 		tel_ok,
 		"M17 Stage Report Telemetry: spd=%.1f bestHit=%.0f mvp=%s replayHighlight=%s"
 		% [float(clear_ev.get("max_ball_speed", 0.0)), float(clear_ev.get("best_impact_scrap", 0.0)), str(clear_ev.get("mvp_worker", "")), str(clear_ev.get("has_replay_highlight", false))]
+	)
+
+
+# ==============================================================================
+# Milestone 18: Adaptive Demolition Assistance, 5x Grace & Stage 0 Trial Loaner
+# ==============================================================================
+func _test_milestone18_adaptive_assist_grace_and_loaner() -> void:
+	# 1) Early Tier-1 Grace (4.5s window, 1.10x SCR retained, 3x re-ignite) & Forgiving Rally Fever Decay
+	var sim_g := GameSim.new()
+	sim_g.load_incremental_stage(0, 0, 1, false)
+	sim_g.phase = VoxelTypes.GamePhase.PLAYING
+	var g_evs: Array[Dictionary] = []
+	var gt1: int = sim_g.combo_momentum.evaluate_combo(sim_g, 5, Vector3.ZERO, g_evs)
+	sim_g.combo_momentum.evaluate_combo(sim_g, 0, Vector3.ZERO, g_evs)
+	var grace_snap: Dictionary = sim_g.combo_momentum.get_snapshot()
+	var grace_started_ok: bool = (
+		gt1 == 1
+		and sim_g.combo_momentum.tier == 0
+		and bool(grace_snap.get("grace_active", false))
+		and is_equal_approx(float(grace_snap.get("grace_timer", 0.0)), 4.5)
+		and is_equal_approx(sim_g.combo_momentum.get_scrap_mult(), 1.10)
+	)
+	sim_g.combo_momentum.step(2.0)
+	var reignite_t: int = sim_g.combo_momentum.evaluate_combo(sim_g, 3, Vector3.ZERO, g_evs)
+	var reignite_ok: bool = (reignite_t == 1 and not sim_g.combo_momentum.grace_active)
+
+	# Forgiving Rally Fever decay below 3.0x: 8.0s grace, then 0.12/s
+	var econ_rf := EconomyStateScript.new()
+	econ_rf.rally_fever = 2.0
+	econ_rf._rally_idle_timer = 0.0
+	econ_rf.tick(7.0)
+	var rf_grace_ok: bool = is_equal_approx(econ_rf.rally_fever, 2.0)
+	econ_rf.tick(1.0)
+	econ_rf.tick(1.0) # 1.0s past 8.0s grace -> 2.0 - 0.12 = 1.88
+	var rf_rate_ok: bool = absf(econ_rf.rally_fever - 1.88) < 0.02
+	_assert(
+		grace_started_ok and reignite_ok and rf_grace_ok and rf_rate_ok,
+		"M18 5x Early Grace & Rally Fever Decay: grace=%s reignite3x=%s rfGrace7s=%s rfDecay=%.2f"
+		% [str(grace_started_ok), str(reignite_ok), str(rf_grace_ok), econ_rf.rally_fever]
+	)
+
+	# 2) 3-Stage Adaptive Demolition Assistance (15s Highlight -> 25s Homing -> 35s Auto-Arm + Boss Guard)
+	var sim_aa := GameSim.new()
+	sim_aa.load_incremental_stage(0, 0, 1, false)
+	sim_aa.phase = VoxelTypes.GamePhase.PLAYING
+	# Shatter all cores except 1 while keeping destruction < 60%
+	var core_wps: Array[Vector3] = sim_aa.grid.get_core_world_positions()
+	for ci: int in range(maxi(0, core_wps.size() - 1)):
+		sim_aa.grid.damage_cell(sim_aa.grid.world_to_cell(core_wps[ci]), 999, true)
+	var aa_evs: Array[Dictionary] = []
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 15.1, aa_evs, null)
+	var stg1_ok: bool = (sim_aa.finisher.assist_stage == 1 and not aa_evs.is_empty() and str(aa_evs[aa_evs.size() - 1].get("type", "")) == "last_core_highlighted")
+	aa_evs.clear()
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 10.0, aa_evs, null)
+	var stg2_ok: bool = (sim_aa.finisher.assist_stage == 2 and not aa_evs.is_empty() and str(aa_evs[aa_evs.size() - 1].get("type", "")) == "last_core_homing_active")
+
+	# Verify apply_adaptive_homing bends outbound ball toward last_core_pos while preserving exact speed
+	var b0: VoxelTypes.BallState = sim_aa.balls[0]
+	b0.active = true
+	b0.pos = sim_aa.finisher.last_core_pos + Vector3(3.5, 0.0, 12.0)
+	b0.vel = Vector3(0.0, 0.0, -30.0)
+	b0.speed = 30.0
+	var to_core0: Vector3 = (sim_aa.finisher.last_core_pos - b0.pos).normalized()
+	var dot_before: float = b0.vel.normalized().dot(to_core0)
+	var curved_cnt: int = sim_aa.finisher.apply_adaptive_homing(sim_aa.balls, 0.1)
+	var dot_after: float = b0.vel.normalized().dot(to_core0)
+	var homing_ok: bool = (curved_cnt >= 1 and dot_after > dot_before and absf(b0.vel.length() - 30.0) < 0.01)
+
+	# 35s -> auto-arms Finisher with adaptive_fallback == true -> next hit finishes stage
+	aa_evs.clear()
+	sim_aa.finisher.step_adaptive_assist(sim_aa.grid, VoxelTypes.GamePhase.PLAYING, 10.0, aa_evs, null)
+	var stg3_ok: bool = (
+		sim_aa.finisher.assist_stage == 3
+		and sim_aa.finisher.armed
+		and not aa_evs.is_empty()
+		and str(aa_evs[aa_evs.size() - 1].get("type", "")) == "finisher_armed"
+		and bool(aa_evs[aa_evs.size() - 1].get("adaptive_fallback", false))
+	)
+	var exec_ok: bool = sim_aa.finisher.try_execute_on_hit(sim_aa, sim_aa.finisher.target_pos, aa_evs) and sim_aa.grid.remaining_cores == 0
+
+	# Boss > 1 component guard blocks adaptive assist
+	var sim_ab := GameSim.new()
+	sim_ab.load_incremental_stage(9, 2, 2, false)
+	sim_ab.phase = VoxelTypes.GamePhase.PLAYING
+	var b_wps: Array[Vector3] = sim_ab.grid.get_core_world_positions()
+	for bi: int in range(maxi(0, b_wps.size() - 1)):
+		sim_ab.grid.damage_cell(sim_ab.grid.world_to_cell(b_wps[bi]), 999, true)
+	var ab_evs: Array[Dictionary] = []
+	sim_ab.finisher.step_adaptive_assist(sim_ab.grid, VoxelTypes.GamePhase.PLAYING, 40.0, ab_evs, sim_ab.boss)
+	var boss_guard_ok: bool = (sim_ab.finisher.assist_stage == 0 and not sim_ab.finisher.armed)
+	_assert(
+		stg1_ok and stg2_ok and homing_ok and stg3_ok and exec_ok and boss_guard_ok,
+		"M18 Adaptive Demolition Assist: 15s=%s 25s=%s homing=%s(%.3f->%.3f) 35sArm=%s exec=%s bossGuard=%s"
+		% [str(stg1_ok), str(stg2_ok), str(homing_ok), dot_before, dot_after, str(stg3_ok), str(exec_ok), str(boss_guard_ok)]
+	)
+
+	# 3) Stage 0 Trial Loaner Automation (3-swing deploy, fire w/ 0 econ mutation, crew hire cancel, 18s deploy & 75s expiry)
+	var sim_ln := GameSim.new()
+	sim_ln.load_incremental_stage(0, 0, 1, false)
+	sim_ln.phase = VoxelTypes.GamePhase.PLAYING
+	sim_ln.workers.reset_loaner()
+	for _sw: int in range(3):
+		sim_ln.workers.record_player_swing()
+	var saw_ln_deploy: bool = false
+	for _t: int in range(60): # 0.5s -> deploys + fires >= 1 pitch
+		for ev: Dictionary in sim_ln.step(DT):
+			if str(ev.get("type", "")) == "loaner_crew_deployed":
+				saw_ln_deploy = true
+	var ln_active_ok: bool = (
+		saw_ln_deploy
+		and sim_ln.workers.is_loaner_active()
+		and sim_ln.workers.crew[WorkerSimScript.SLOT_CANNON_START].active
+		and sim_ln.workers.loaner_shots_fired >= 1
+		and sim_ln.economy.get_level("crew_pitching_cannon") == 0
+		and sim_ln.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 0
+	)
+	# Buying permanent crew deactivates loaner immediately
+	sim_ln.economy.scrap = 1e6
+	sim_ln.economy.try_buy("crew_rookie_batter")
+	sim_ln.step(DT)
+	var ln_cancel_ok: bool = not sim_ln.workers.is_loaner_active()
+
+	# Time trigger (18s) + expiry at 75s emitting loaner_crew_expired
+	var sim_ln2 := GameSim.new()
+	sim_ln2.load_incremental_stage(0, 0, 1, false)
+	sim_ln2.phase = VoxelTypes.GamePhase.PLAYING
+	sim_ln2.workers.reset_loaner()
+	sim_ln2.workers.loaner_stage_elapsed = 17.95
+	var ln2_time_deploy: bool = false
+	for _t: int in range(12):
+		for ev: Dictionary in sim_ln2.step(DT):
+			if str(ev.get("type", "")) == "loaner_crew_deployed":
+				ln2_time_deploy = true
+	sim_ln2.workers.loaner_timer = 0.05
+	var ln2_expired_ev: bool = false
+	for _t: int in range(12):
+		for ev: Dictionary in sim_ln2.step(DT):
+			if str(ev.get("type", "")) == "loaner_crew_expired":
+				ln2_expired_ev = true
+	var ln2_exp_ok: bool = ln2_time_deploy and ln2_expired_ev and not sim_ln2.workers.is_loaner_active()
+	_assert(
+		ln_active_ok and ln_cancel_ok and ln2_exp_ok,
+		"M18 Stage 0 Trial Loaner: swingDeploy/fire/0econ=%s(shots=%d) crewCancel=%s time18s/expire75s=%s"
+		% [str(ln_active_ok), sim_ln.workers.loaner_shots_fired, str(ln_cancel_ok), str(ln2_exp_ok)]
 	)
 
 

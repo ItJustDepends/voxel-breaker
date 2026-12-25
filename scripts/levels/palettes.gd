@@ -154,23 +154,23 @@ static func _ensure_init() -> void:
 	var EL := VoxelTypes.Element
 	var AM := VoxelTypes.AudioMaterial
 
-	# === TERRAIN (1..12) ===
+	# === TERRAIN (1..12) === (cooler, slightly darker permanent ground so buildings POP!)
 	_register(_make_mat(MAT_BEDROCK, BK.INDESTRUCTIBLE, 255, 0, 0,
-		Color("#343942"), 0.0, 0.90, 0.12, 255, false, false, true, EL.NONE, AM.STONE, STYLE_BEDROCK))
+		Color("#2A2F38"), 0.0, 0.90, 0.12, 255, false, false, true, EL.NONE, AM.STONE, STYLE_BEDROCK))
 	_register(_make_mat(MAT_GRASS_TURF, BK.STANDARD, 1, 10, 0,
-		Color("#5D9E49"), 0.0, 0.92, 0.0, 2, true, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
+		Color("#489638"), 0.0, 0.92, 0.0, 2, true, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
 	_register(_make_mat(MAT_TOPSOIL, BK.STANDARD, 1, 10, 0,
-		Color("#7D563A"), 0.0, 0.94, 0.0, 2, false, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
+		Color("#724C32"), 0.0, 0.94, 0.0, 2, false, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
 	_register(_make_mat(MAT_GRAVEL, BK.STANDARD, 2, 15, 0,
-		Color("#848078"), 0.0, 0.88, 0.0, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#707276"), 0.0, 0.88, 0.0, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_COBBLE, BK.STANDARD, 2, 15, 0,
-		Color("#979186"), 0.0, 0.84, 0.02, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#80807B"), 0.0, 0.84, 0.02, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_ASPHALT, BK.STANDARD, 2, 15, 0,
-		Color("#464B54"), 0.0, 0.86, 0.02, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#3A3F49"), 0.0, 0.86, 0.02, 4, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_CONCRETE, BK.STANDARD, 2, 20, 0,
-		Color("#A6AAB0"), 0.0, 0.82, 0.04, 5, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#8D939C"), 0.0, 0.82, 0.04, 5, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_CLIFF_ROCK, BK.STANDARD, 2, 15, 0,
-		Color("#927B64"), 0.0, 0.86, 0.0, 5, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#7B6858"), 0.0, 0.86, 0.0, 5, false, false, true, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_SNOWPACK, BK.STANDARD, 1, 10, 0,
 		Color("#EAF2FA"), 0.0, 0.90, 0.0, 2, false, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
 	_register(_make_mat(MAT_PERMAFROST, BK.STANDARD, 2, 15, 0,
@@ -180,11 +180,11 @@ static func _ensure_init() -> void:
 	_register(_make_mat(MAT_CHARRED_SOOT, BK.STANDARD, 1, 10, 0,
 		Color("#252324"), 0.0, 0.96, 0.0, 2, false, false, true, EL.NONE, AM.DIRT, STYLE_TERRAIN_SOFT))
 
-	# === ARCHITECTURE (13..24) ===
+	# === ARCHITECTURE (13..24) === (crisp vibrant target buildings popping off terrain)
 	_register(_make_mat(MAT_BRICK_RED, BK.STANDARD, 1, 40, 0,
-		Color("#BA543F"), 0.0, 0.82, 0.02, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#C94A33"), 0.0, 0.82, 0.02, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_TIMBER_OAK, BK.STANDARD, 1, 35, 0,
-		Color("#A67243"), 0.0, 0.76, 0.0, 2, true, false, false, EL.NONE, AM.WOOD, STYLE_WOOD))
+		Color("#BA783A"), 0.0, 0.76, 0.0, 2, true, false, false, EL.NONE, AM.WOOD, STYLE_WOOD))
 	_register(_make_mat(MAT_TIMBER_DARK, BK.STANDARD, 1, 35, 0,
 		Color("#68462C"), 0.0, 0.78, 0.0, 2, true, false, false, EL.NONE, AM.WOOD, STYLE_WOOD))
 	_register(_make_mat(MAT_STEEL_REBAR, BK.ARMORED, 3, 120, 0,
@@ -192,17 +192,17 @@ static func _ensure_init() -> void:
 	_register(_make_mat(MAT_GLASS, BK.STANDARD, 1, 50, 0,
 		Color("#9EDBF7"), 0.10, 0.10, 0.12, 1, false, false, false, EL.NONE, AM.GLASS, STYLE_GLASS_ICE))
 	_register(_make_mat(MAT_PLASTER, BK.STANDARD, 1, 35, 0,
-		Color("#E5D8C0"), 0.0, 0.84, 0.0, 2, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#EFE0C4"), 0.0, 0.84, 0.0, 2, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_SANDSTONE, BK.STANDARD, 2, 50, 0,
-		Color("#CFA978"), 0.0, 0.84, 0.0, 4, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#DBA968"), 0.0, 0.84, 0.0, 4, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_SLATE_ROOF, BK.STANDARD, 1, 40, 0,
 		Color("#4E5D73"), 0.0, 0.80, 0.04, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_TERRACOTTA_ROOF, BK.STANDARD, 1, 40, 0,
-		Color("#C95E3B"), 0.0, 0.80, 0.02, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
+		Color("#DA5830"), 0.0, 0.80, 0.02, 3, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_STONE_MASONRY, BK.STANDARD, 2, 60, 0,
 		Color("#989CA0"), 0.0, 0.82, 0.02, 5, false, false, false, EL.NONE, AM.STONE, STYLE_STONE))
 	_register(_make_mat(MAT_FOLIAGE_PINE, BK.STANDARD, 1, 15, 0,
-		Color("#3A733E"), 0.0, 0.92, 0.0, 1, true, false, true, EL.NONE, AM.WOOD, STYLE_TERRAIN_SOFT))
+		Color("#236B30"), 0.0, 0.92, 0.0, 1, true, false, true, EL.NONE, AM.WOOD, STYLE_TERRAIN_SOFT))
 	_register(_make_mat(MAT_INDUSTRIAL_PIPE, BK.STANDARD, 2, 75, 0,
 		Color("#D69B2E"), 0.0, 0.34, 0.78, 5, false, true, false, EL.NONE, AM.METAL, STYLE_METAL))
 	_register_tactical_materials()

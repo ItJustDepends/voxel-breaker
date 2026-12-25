@@ -18,12 +18,19 @@ const FINISHER_BONUS_SCRAP_RATIO: float = 0.35
 const MAX_COLLAPSE_CHUNKS: int = 4
 const COLLAPSE_VOXEL_BONUS: int = 15
 const MAX_RUBBLE_SAMPLES: int = 360
+const ASSIST_HIGHLIGHT_SEC: float = 15.0
+const ASSIST_HOMING_SEC: float = 25.0
+const ASSIST_AUTO_ARM_SEC: float = 35.0
+const HOMING_TURN_RATE: float = 1.65
 
 var armed: bool = false
 var triggered: bool = false
 var target_pos: Vector3 = Vector3.ZERO
 var instability_age: float = 0.0
 var destroyed_pct: float = 0.0
+var last_core_elapsed: float = 0.0
+var assist_stage: int = 0
+var last_core_pos: Vector3 = Vector3.ZERO
 
 
 func reset() -> void:
@@ -32,6 +39,9 @@ func reset() -> void:
 	target_pos = Vector3.ZERO
 	instability_age = 0.0
 	destroyed_pct = 0.0
+	last_core_elapsed = 0.0
+	assist_stage = 0
+	last_core_pos = Vector3.ZERO
 
 
 func step(dt: float) -> void:
@@ -46,7 +56,99 @@ func get_snapshot() -> Dictionary:
 		"target_pos": target_pos,
 		"instability_age": instability_age,
 		"destroyed_pct": destroyed_pct,
+		"assist_stage": assist_stage,
+		"last_core_elapsed": last_core_elapsed,
+		"last_core_pos": last_core_pos,
 	}
+
+
+func step_adaptive_assist(
+	grid: VoxelGrid,
+	phase: int,
+	dt: float,
+	out_events: Array[Dictionary],
+	boss: Variant = null
+) -> void:
+	step(dt)
+	evaluate_arming(grid, phase, out_events, boss)
+	if grid == null or phase != VoxelTypes.GamePhase.PLAYING or triggered or armed:
+		return
+	var initial_struct: int = grid.building_voxels_initial if grid.building_voxels_initial > 0 else grid._destructible_voxels_initial
+	if initial_struct < MIN_INITIAL_STRUCTURE_VOXELS:
+		last_core_elapsed = 0.0
+		assist_stage = 0
+		last_core_pos = Vector3.ZERO
+		return
+	if boss != null and boss.is_active():
+		var bsnap: Dictionary = boss.get_ui_snapshot()
+		if int(bsnap.get("components_intact", 0)) > 1:
+			last_core_elapsed = 0.0
+			assist_stage = 0
+			last_core_pos = Vector3.ZERO
+			return
+	if grid.remaining_cores != 1:
+		last_core_elapsed = 0.0
+		assist_stage = 0
+		last_core_pos = Vector3.ZERO
+		return
+
+	last_core_elapsed += maxf(0.0, dt)
+	last_core_pos = _pick_target_pos(grid)
+	if last_core_elapsed >= ASSIST_HIGHLIGHT_SEC and assist_stage < 1:
+		assist_stage = 1
+		out_events.append({
+			"type": "last_core_highlighted",
+			"pos": last_core_pos,
+			"elapsed": last_core_elapsed,
+		})
+	if last_core_elapsed >= ASSIST_HOMING_SEC and assist_stage < 2:
+		assist_stage = 2
+		out_events.append({
+			"type": "last_core_homing_active",
+			"pos": last_core_pos,
+			"elapsed": last_core_elapsed,
+		})
+	if last_core_elapsed >= ASSIST_AUTO_ARM_SEC and assist_stage < 3 and not armed:
+		assist_stage = 3
+		armed = true
+		target_pos = last_core_pos
+		instability_age = 0.0
+		var rem_struct: int = grid.building_voxels_remaining if grid.building_voxels_initial > 0 else grid.remaining_destructible
+		destroyed_pct = clampf(1.0 - float(rem_struct) / float(maxi(1, initial_struct)), 0.0, 1.0)
+		out_events.append({
+			"type": "finisher_armed",
+			"pos": target_pos,
+			"destroyed_pct": destroyed_pct,
+			"remaining_voxels": rem_struct,
+			"remaining_cores": grid.remaining_cores,
+			"adaptive_fallback": true,
+		})
+
+
+func apply_adaptive_homing(balls: Array[VoxelTypes.BallState], dt: float) -> int:
+	if assist_stage < 2 or triggered or dt <= 0.0:
+		return 0
+	var curved: int = 0
+	var max_turn: float = HOMING_TURN_RATE * dt
+	for b: VoxelTypes.BallState in balls:
+		if not b.active or b.vel.z >= -2.0 or b.pos.z <= last_core_pos.z + 1.2:
+			continue
+		var spd: float = b.vel.length()
+		if spd <= 0.1:
+			continue
+		var dir: Vector3 = b.vel / spd
+		var to_core: Vector3 = (last_core_pos - b.pos).normalized()
+		var dot_v: float = dir.dot(to_core)
+		if dot_v < 0.20:
+			continue
+		var angle: float = acos(clampf(dot_v, -1.0, 1.0))
+		if angle <= 0.001:
+			continue
+		var t: float = minf(1.0, max_turn / angle)
+		var new_dir: Vector3 = dir.slerp(to_core, t).normalized()
+		b.vel = new_dir * spd
+		curved += 1
+	return curved
 
 
 func evaluate_arming(

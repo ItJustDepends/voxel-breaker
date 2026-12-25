@@ -8,29 +8,29 @@ extends Node3D
 
 const BIOME_PRESETS: Dictionary = {
 	VoxelTypes.BiomeId.GOLDEN_VIADUCT: [
-		Color(0.12, 0.34, 0.72), Color(0.76, 0.69, 0.56), Color(0.16, 0.14, 0.12), Color(0.42, 0.37, 0.30),
-		Color(0.72, 0.66, 0.56), 0.0012, 0.50, Color(1.0, 0.91, 0.75), 2.25, Vector3(-34.0, 38.0, 0.0),
-		Color(0.44, 0.68, 0.96), 0.38, Vector3(-18.0, -142.0, 0.0),
+		Color(0.08, 0.25, 0.62), Color(0.84, 0.68, 0.46), Color(0.13, 0.11, 0.10), Color(0.38, 0.31, 0.23),
+		Color(0.70, 0.61, 0.48), 0.0012, 0.42, Color(1.0, 0.86, 0.62), 2.35, Vector3(-28.0, 40.0, 0.0),
+		Color(0.42, 0.68, 0.98), 0.36, Vector3(-18.0, -140.0, 0.0),
 	],
 	VoxelTypes.BiomeId.INDUSTRIAL_DEPOT: [
-		Color(0.14, 0.21, 0.32), Color(0.52, 0.56, 0.62), Color(0.12, 0.13, 0.15), Color(0.36, 0.38, 0.41),
-		Color(0.48, 0.53, 0.59), 0.0016, 0.52, Color(0.98, 0.92, 0.84), 2.05, Vector3(-42.0, 34.0, 0.0),
-		Color(0.48, 0.66, 0.86), 0.38, Vector3(-22.0, -146.0, 0.0),
+		Color(0.10, 0.16, 0.28), Color(0.56, 0.54, 0.54), Color(0.10, 0.11, 0.13), Color(0.32, 0.33, 0.36),
+		Color(0.46, 0.49, 0.54), 0.0016, 0.44, Color(1.0, 0.88, 0.72), 2.15, Vector3(-34.0, 36.0, 0.0),
+		Color(0.44, 0.64, 0.90), 0.36, Vector3(-22.0, -144.0, 0.0),
 	],
 	VoxelTypes.BiomeId.NORDIC_FROSTSPIRE: [
-		Color(0.05, 0.13, 0.28), Color(0.34, 0.49, 0.64), Color(0.10, 0.16, 0.24), Color(0.28, 0.38, 0.48),
-		Color(0.36, 0.48, 0.60), 0.0012, 0.42, Color(1.0, 0.93, 0.82), 2.35, Vector3(-24.0, 48.0, 0.0),
-		Color(0.34, 0.64, 0.96), 0.36, Vector3(-18.0, -132.0, 0.0),
+		Color(0.04, 0.10, 0.24), Color(0.34, 0.48, 0.64), Color(0.08, 0.13, 0.21), Color(0.24, 0.34, 0.44),
+		Color(0.34, 0.46, 0.58), 0.0012, 0.36, Color(1.0, 0.90, 0.72), 2.40, Vector3(-26.0, 48.0, 0.0),
+		Color(0.32, 0.62, 0.98), 0.34, Vector3(-18.0, -132.0, 0.0),
 	],
 	VoxelTypes.BiomeId.CLOCKWORK_GORGE: [
-		Color(0.09, 0.25, 0.54), Color(0.74, 0.62, 0.46), Color(0.18, 0.13, 0.10), Color(0.44, 0.34, 0.24),
-		Color(0.68, 0.58, 0.44), 0.0013, 0.48, Color(1.0, 0.88, 0.68), 2.28, Vector3(-32.0, -36.0, 0.0),
-		Color(0.42, 0.70, 0.98), 0.40, Vector3(-18.0, 144.0, 0.0),
+		Color(0.06, 0.19, 0.46), Color(0.80, 0.60, 0.38), Color(0.14, 0.10, 0.08), Color(0.40, 0.29, 0.20),
+		Color(0.66, 0.54, 0.38), 0.0013, 0.40, Color(1.0, 0.85, 0.60), 2.35, Vector3(-28.0, -38.0, 0.0),
+		Color(0.40, 0.68, 0.98), 0.38, Vector3(-18.0, 142.0, 0.0),
 	],
 	VoxelTypes.BiomeId.SUNSET_FORTRESS: [
-		Color(0.07, 0.12, 0.30), Color(0.84, 0.44, 0.24), Color(0.14, 0.09, 0.11), Color(0.46, 0.26, 0.18),
-		Color(0.70, 0.40, 0.26), 0.0014, 0.44, Color(1.0, 0.72, 0.46), 2.35, Vector3(-22.0, 42.0, 0.0),
-		Color(0.36, 0.56, 0.92), 0.40, Vector3(-20.0, -138.0, 0.0),
+		Color(0.05, 0.09, 0.26), Color(0.88, 0.44, 0.20), Color(0.11, 0.07, 0.09), Color(0.44, 0.23, 0.15),
+		Color(0.68, 0.38, 0.24), 0.0014, 0.34, Color(1.0, 0.70, 0.42), 2.40, Vector3(-26.0, 42.0, 0.0),
+		Color(0.34, 0.56, 0.94), 0.38, Vector3(-20.0, -138.0, 0.0),
 	],
 }
 
@@ -104,6 +104,10 @@ func apply_biome(biome_id: int) -> void:
 		_sky_mat.sky_horizon_color = p[1]
 		_sky_mat.ground_bottom_color = p[2]
 		_sky_mat.ground_horizon_color = p[3]
+		_sky_mat.sky_curve = 0.14
+		_sky_mat.ground_curve = 0.08
+		_sky_mat.sun_angle_max = 18.0
+		_sky_mat.sun_curve = 0.09
 	if _env != null:
 		_env.fog_light_color = p[4]
 		_env.fog_density = float(p[5])
@@ -228,8 +232,8 @@ func _update_env_motion() -> void:
 	var t: float = _time
 	match _current_biome:
 		VoxelTypes.BiomeId.GOLDEN_VIADUCT:
-			idx = _emit_swaying_pines(idx, t, Color(0.20, 0.44, 0.22), Color(0.38, 0.24, 0.14))
-			idx = _emit_swaying_banners(idx, t, Color(0.86, 0.24, 0.18), Color(0.95, 0.78, 0.24))
+			idx = _emit_swaying_pines(idx, t, Color(0.14, 0.50, 0.19), Color(0.36, 0.22, 0.12))
+			idx = _emit_swaying_banners(idx, t, Color(0.88, 0.22, 0.16), Color(0.98, 0.80, 0.22))
 		VoxelTypes.BiomeId.NORDIC_FROSTSPIRE:
 			idx = _emit_swaying_pines(idx, t, Color(0.76, 0.86, 0.94), Color(0.24, 0.32, 0.40))
 			idx = _emit_swaying_banners(idx, t, Color(0.18, 0.46, 0.78), Color(0.82, 0.92, 0.98))

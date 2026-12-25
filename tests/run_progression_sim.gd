@@ -1904,10 +1904,10 @@ func _verify_upgrade_preview_roi_parity() -> void:
 
 
 # ==============================================================================
-# 7D. MILESTONES 5-12 PROGRESSION & BALANCE VERIFICATION (REAL M5-M12 SYSTEMS)
+# 7D. MILESTONES 5-18 PROGRESSION & BALANCE VERIFICATION (REAL M5-M18 SYSTEMS)
 # ==============================================================================
 func _verify_m5_m8_progression_systems() -> void:
-	print("\n--- 6D. MILESTONES 5-12 PROGRESSION & BALANCE VERIFICATION ---")
+	print("\n--- 6D. MILESTONES 5-18 PROGRESSION & BALANCE VERIFICATION ---")
 	var sim := GameSim.new()
 	_verify_m5_evolutions(sim)
 	_verify_m6_boss_megastructures(sim.economy)
@@ -1916,6 +1916,7 @@ func _verify_m5_m8_progression_systems() -> void:
 	_verify_m10_characters_and_corridor(sim)
 	_verify_m12_void_mantle_and_trials(sim)
 	_verify_m16_post_ascension_and_finisher(sim)
+	_verify_m18_casual_benchmark_and_assist(sim)
 
 
 func _verify_m5_evolutions(sim: GameSim) -> void:
@@ -2387,6 +2388,97 @@ func _verify_m16_post_ascension_and_finisher(sim: GameSim) -> void:
 		"M16 Demolition Finisher: arms at >=80%% destruction & executes 1-hit structural climax with +35%% finisher Scrap")
 
 
+func _verify_m18_casual_benchmark_and_assist(sim: GameSim) -> void:
+	# 1. Live 120Hz Fixed-Aim / Casual Stage 0 session (22s = 2,640 real Rust physics steps)
+	sim.economy.reset_all()
+	sim.load_incremental_stage(0, 0, 1)
+	sim.phase = VoxelTypes.GamePhase.SERVE
+	sim.launch_serve()
+	var casual_sec: float = 22.0
+	var steps_c: int = int(casual_sec / DT_PHYSICS)
+	var swing_cd: float = 0.0
+	var best_combo: int = 0
+	var tier1_hit: bool = false
+	var loaner_ev_seen: bool = false
+	for _s: int in range(steps_c):
+		if sim.phase == VoxelTypes.GamePhase.SERVE:
+			sim.launch_serve()
+		swing_cd = maxf(0.0, swing_cd - DT_PHYSICS)
+		var b0: VoxelTypes.BallState = sim.ball
+		if b0 != null and b0.active and b0.vel.z > 0.5:
+			var dx: float = sim.projected_intercept.x - sim.player.state.pos.x
+			sim.set_move_input(Vector2(clampf(dx * 1.4, -1.0, 1.0), 0.0))
+			sim.set_aim(0.0, 0.08, Vector3(0.0, 4.5, -24.0))
+			if sim.time_to_impact >= 0.0 and sim.time_to_impact <= 0.12 and swing_cd <= 0.0:
+				sim.trigger_swing()
+				swing_cd = 0.28
+		else:
+			sim.set_move_input(Vector2.ZERO)
+		for ev: Dictionary in sim.step(DT_PHYSICS):
+			var et: String = str(ev.get("type", ""))
+			if et == "loaner_crew_deployed":
+				loaner_ev_seen = true
+			elif et == "combo_tier_reached" and int(ev.get("tier", 0)) >= 1:
+				tier1_hit = true
+		if sim.combo > best_combo:
+			best_combo = sim.combo
+		if sim.combo_momentum.tier >= 1:
+			tier1_hit = true
+
+	var lsnap: Dictionary = sim.workers.get_loaner_snapshot()
+	var loaner_ok: bool = (
+		bool(lsnap.get("deployed", false))
+		and loaner_ev_seen
+		and int(lsnap.get("shots_fired", 0)) >= 1
+		and sim.economy.get_total_crew_count() == 0
+		and sim.economy.levels.is_empty()
+	)
+	var combo5_ok: bool = (best_combo >= 5 and tier1_hit)
+
+	# 2. Zero 150s Single-Core Stall: 3-Stage Adaptive Demolition Assistance (15s Highlight -> 25s Homing -> 35s Auto-Arm)
+	sim.load_incremental_stage(0, 0, 1)
+	sim.phase = VoxelTypes.GamePhase.PLAYING
+	sim.finisher.reset()
+	sim.grid.remaining_cores = 1
+	sim.grid.building_voxels_remaining = int(float(sim.grid.building_voxels_initial) * 0.55)
+	var saw_hl: bool = false
+	var saw_homing: bool = false
+	var saw_auto_arm: bool = false
+	var homing_curved_ok: bool = false
+	for sec_i: int in range(1, 37):
+		var aevs: Array[Dictionary] = []
+		sim.finisher.step_adaptive_assist(sim.grid, sim.phase, 1.0, aevs, sim.boss)
+		for aev: Dictionary in aevs:
+			var at: String = str(aev.get("type", ""))
+			if at == "last_core_highlighted" and sec_i == 15:
+				saw_hl = true
+			elif at == "last_core_homing_active" and sec_i == 25:
+				saw_homing = true
+				var hb: VoxelTypes.BallState = sim.balls[0]
+				hb.active = true
+				hb.pos = Vector3(0.0, 4.0, -4.0)
+				hb.vel = Vector3(3.0, 0.5, -24.0)
+				var spd_before: float = hb.vel.length()
+				var dir_before: Vector3 = hb.vel.normalized()
+				var n_curved: int = sim.finisher.apply_adaptive_homing(sim.balls, 0.10)
+				homing_curved_ok = (n_curved >= 1 and is_equal_approx(hb.vel.length(), spd_before) and hb.vel.normalized().distance_to(dir_before) > 0.005)
+			elif at == "finisher_armed" and bool(aev.get("adaptive_fallback", false)) and sec_i == 35:
+				saw_auto_arm = true
+	var clear_evs: Array[Dictionary] = []
+	var exec_ok: bool = sim.finisher.try_execute_on_hit(sim, sim.finisher.target_pos, clear_evs) and sim.grid.remaining_cores == 0
+
+	print("  M18 Casual Stage 0 (22s live 120Hz): Loaner deployed=%s shots=%d (0 econ mut) | BestCombo=%dx (5x Tier1=%s) | Adaptive 15s/25s/35s=%s/%s/%s (homing=%s, clear=%s)" % [
+		str(lsnap.get("deployed", false)), int(lsnap.get("shots_fired", 0)),
+		best_combo, str(tier1_hit), str(saw_hl), str(saw_homing), str(saw_auto_arm), str(homing_curved_ok), str(exec_ok)
+	])
+	_assert_hard(loaner_ok,
+		"M18 Stage 0 Trial Loaner Pitcher: deploys & fires (%d shots) in live casual play with 0 economy mutation" % int(lsnap.get("shots_fired", 0)))
+	_assert_hard(combo5_ok,
+		"M18 Accessible 5x Early Combo: live casual Stage 0 reaches Tier 1 spectacle (best=%dx >= 5x)" % best_combo)
+	_assert_hard(saw_hl and saw_homing and homing_curved_ok and saw_auto_arm and exec_ok,
+		"M18 Adaptive Demolition Assistance: eliminates 150s single-core stalls (15s highlight -> 25s speed-safe homing -> 35s auto-arm clear)")
+
+
 # ==============================================================================
 # 8. ASCENSION THRESHOLD FORMULA VERIFICATION (Audits 100M Hardcoded UI Bug!)
 # ==============================================================================
@@ -2491,14 +2583,35 @@ func _evaluate_balance_diagnostics(
 		print("  [TARGET OK] Active Time to First Ascension = %s (within 15m-25m target)" % _fmt_t(t_asc_a))
 
 	var t_post_asc_a: int = int(res_a.get("t_first_post_asc_buy", -1))
-	if t_post_asc_a < 0 or t_post_asc_a > 30:
-		_warn_balance("Active Time to First Post-Ascension Buy = %s (M16 target: <= 30s!)" % _fmt_t(t_post_asc_a))
+	var t_post_asc_h: int = int(res_h.get("t_first_post_asc_buy", -1))
+	var t_post_asc_i: int = int(res_i.get("t_first_post_asc_buy", -1))
+	if t_post_asc_a < 0 or t_post_asc_a > 15:
+		_warn_balance("Active Time to First Post-Ascension Buy = %s (M18 target: <= 15s!)" % _fmt_t(t_post_asc_a))
 	else:
-		print("  [TARGET OK] Active First Post-Ascension Buy = %s (within <= 30s immediate-power target)" % _fmt_t(t_post_asc_a))
-	_assert_hard(t_post_asc_a >= 0 and t_post_asc_a <= 30,
-		"M16 Post-Ascension Momentum: first post-Ascension purchase occurs in <= 30s (got %ds)" % t_post_asc_a)
+		print("  [TARGET OK] Active First Post-Ascension Buy = %s (within <= 15s immediate-power target)" % _fmt_t(t_post_asc_a))
+	_assert_hard(t_post_asc_a >= 0 and t_post_asc_a <= 15 and t_post_asc_h >= 0 and t_post_asc_h <= 30 and t_post_asc_i >= 0 and t_post_asc_i <= 30,
+		"M18 Post-Ascension Purchase Band: 1st post-Asc buy in <=15s Active (%ds), <=30s Hybrid (%ds) & Idle (%ds)" % [
+			t_post_asc_a, t_post_asc_h, t_post_asc_i
+		])
 
+	var t_upg_h: int = int(res_h["t_first_upgrade"])
+	var t_upg_i: int = int(res_i["t_first_upgrade"])
+	var t_wrk_h: int = int(res_h["t_first_worker"])
 	var t_wrk_i: int = int(res_i["t_first_worker"])
+	var t_stg1_h: int = int(res_h["t_first_stage_clear"])
+	var t_stg1_i: int = int(res_i["t_first_stage_clear"])
+	_assert_hard(
+		t_upg_a >= 15 and t_upg_a <= 45 and t_upg_h > 0 and t_upg_h <= 45 and t_upg_i > 0 and t_upg_i <= 45
+		and t_wrk_a >= 60 and t_wrk_a <= 120 and t_wrk_h > 0 and t_wrk_h <= 240 and t_wrk_i > 0 and t_wrk_i <= 240,
+		"M18 Multi-Playstyle Purchase Bands: 1st Upg A/H/I=%ds/%ds/%ds (<=45s) | 1st Worker A/H/I=%ds/%ds/%ds" % [
+			t_upg_a, t_upg_h, t_upg_i, t_wrk_a, t_wrk_h, t_wrk_i
+		])
+	_assert_hard(
+		t_stg1_a >= 120 and t_stg1_a <= 240 and t_stg1_h >= 120 and t_stg1_h <= 420 and t_stg1_i >= 180 and t_stg1_i <= 660,
+		"M18 Multi-Playstyle Stage 0 Completion Bands: A/H/I=%s/%s/%s (zero trivialization, zero stall)" % [
+			_fmt_t(t_stg1_a), _fmt_t(t_stg1_h), _fmt_t(t_stg1_i)
+		])
+
 	if t_wrk_i < 0 or t_wrk_i > 420:
 		_warn_balance("Idle-Heavy Time to First Crew Worker = %s (risk of early stall before automation)" % _fmt_t(t_wrk_i))
 
@@ -2511,6 +2624,10 @@ func _evaluate_balance_diagnostics(
 		_warn_balance("Hybrid Longest Dead Zone = %s (%s) — exceeds 8-minute pacing threshold!" % [_fmt_t(dz_h), str(res_h["dead_zone_span"])])
 	if dz_i > 600:
 		_warn_balance("Idle-Heavy Longest Dead Zone = %s (%s) — exceeds 10-minute pacing threshold!" % [_fmt_t(dz_i), str(res_i["dead_zone_span"])])
+	_assert_hard(dz_a <= 300 and dz_h <= 480 and dz_i <= 600,
+		"M18 Progression-Stall Guard: longest dead zones A/H/I=%s/%s/%s within 5m/8m/10m bounds" % [
+			_fmt_t(dz_a), _fmt_t(dz_h), _fmt_t(dz_i)
+		])
 
 	# Active vs Idle reward check at 60m (P0-3 hard gate!)
 	var a60: float = float(((res_a["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))

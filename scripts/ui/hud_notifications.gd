@@ -496,10 +496,59 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
+static func frenzy_name(t: int) -> String:
+	return ["7x DEMOLITION FRENZY", "+15 BALL STORM", "CRATER JACKPOT", "50x SLUGGER FEVER"][t] if t >= 0 and t <= 3 else "GOLDEN FRENZY"
+
+
+static func build_hud_styles() -> Dictionary:
+	var tex := {}
+	for k: String in ["core_pip_on", "core_pip_off", "ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "void", "ball_meteor", "ball_multi", "bat"]:
+		tex[k] = IconFactoryScript.get_icon(k)
+	var sb := {}
+	var tr := Color.TRANSPARENT
+	var c_bg := Color(0.042, 0.056, 0.105, 0.90)
+	var c_bd := Color(0.24, 0.44, 0.68, 0.76)
+	var c_org := Color(1.0, 0.48, 0.14)
+	var c_fir := Color(1.0, 0.36, 0.10)
+	var c_frs := Color(0.42, 0.94, 1.0)
+	var c_ltn := Color(0.84, 0.56, 1.0)
+	var c_psn := Color(0.32, 0.96, 0.36)
+	var c_vd := Color(0.72, 0.46, 1.0)
+	for p: Array in [
+		["pip_0", Color(0.2, 0.25, 0.35, 0.72)], ["pip_g", COL_GOLD], ["pip_o", c_org],
+		["ep_f", c_fir], ["ep_i", c_frs], ["ep_l", c_ltn], ["ep_p", c_psn], ["ep_v", c_vd],
+	]:
+		sb[p[0]] = _make_style(p[1], tr, 3, 0, 0, 0)
+	for e: Array in [
+		["wep_n", c_bg, c_bd, 9, 2, 10, 5, 3], ["wep_m", Color(0.22, 0.09, 0.04, 0.94), c_org, 9, 2, 10, 5, 4],
+		["el_0", c_bg, c_bd, 9, 2, 9, 5, 3], ["el_f", Color(0.22, 0.07, 0.03, 0.94), c_fir, 9, 2, 9, 5, 4],
+		["el_i", Color(0.04, 0.16, 0.24, 0.94), c_frs, 9, 2, 9, 5, 4], ["el_l", Color(0.15, 0.06, 0.26, 0.94), c_ltn, 9, 2, 9, 5, 4],
+		["el_p", Color(0.04, 0.2, 0.08, 0.94), c_psn, 9, 2, 9, 5, 4], ["el_v", Color(0.10, 0.04, 0.22, 0.94), c_vd, 9, 2, 9, 5, 4],
+		["dsh_1", Color(0.05, 0.17, 0.25, 0.92), COL_CYAN, 8, 2, 9, 4, 2], ["dsh_0", Color(0.06, 0.08, 0.14, 0.8), Color(0.25, 0.32, 0.45, 0.55), 8, 1, 9, 4, 0],
+		["tmp_a", Color(0.2, 0.1, 0.04, 0.9), COL_GOLD, 8, 1, 9, 4, 2], ["tmp_b", Color(0.04, 0.15, 0.16, 0.9), COL_GREEN, 8, 1, 9, 4, 2], ["tmp_c", Color(0.08, 0.09, 0.22, 0.9), c_ltn, 8, 1, 9, 4, 2],
+		["sh_1", Color(0.06, 0.3, 0.17, 0.98), COL_GREEN, 9, 2, 10, 5, 4], ["sh_1h", Color(0.11, 0.44, 0.24, 1.0), Color.WHITE, 9, 2, 10, 5, 5],
+		["sh_0", Color(0.06, 0.1, 0.19, 0.94), COL_CYAN, 9, 2, 10, 5, 3], ["sh_0h", Color(0.1, 0.2, 0.34, 0.98), Color.WHITE, 9, 2, 10, 5, 4],
+		["frnz", Color(0.24, 0.16, 0.02, 0.94), COL_GOLD, 10, 2, 14, 5, 5],
+	]:
+		sb[e[0]] = _make_style(e[1], e[2], e[3], e[4], e[5], e[6], e[7])
+	return {"tex": tex, "sb": sb}
+
+
+static func format_combo_badge(combo: int, tier: int, grace: bool) -> Dictionary:
+	if grace and tier <= 0:
+		return {"visible": true, "text": ("x%d · GRACE" % combo) if combo >= 2 else "GRACE · +10% SCR", "color": COL_GOLD}
+	if combo < 2:
+		return {"visible": false, "text": "", "color": COL_CYAN}
+	var eff_t: int = maxi(tier, 5 if combo >= 250 else (4 if combo >= 100 else (3 if combo >= 50 else (2 if combo >= 25 else (1 if combo >= 5 else 0)))))
+	var tag: String = ["", " · +10% SCR", " · +25% SPD", " · EXPLOSIVE", " · FRENZY", " · CATACLYSM"][clampi(eff_t, 0, 5)]
+	var col: Color = Color(1.0, 0.26, 0.72) if eff_t >= 5 else (Color(1.0, 0.48, 0.14) if eff_t >= 3 else (COL_GOLD if eff_t >= 1 else COL_CYAN))
+	return {"visible": true, "text": "x%d%s" % [combo, tag], "color": col}
+
+
 func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScript) -> Color:
 	match str(ev.get("type", "")):
 		"combo_tier_reached":
-			var thr: int = int(ev.get("threshold", 10))
+			var thr: int = int(ev.get("threshold", 5))
 			var lbl: String = str(ev.get("label", ""))
 			var txt: String = "%dx COMBO · %s!" % [thr, lbl.to_upper()] if not lbl.is_empty() else "%dx COMBO TIER!" % thr
 			var col: Color = Color(1.0, 0.42, 0.76, 1.0) if thr >= 250 else (Color(1.0, 0.56, 0.16, 1.0) if thr >= 100 else COL_GOLD)
@@ -519,6 +568,18 @@ func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 			if popups != null and ev.has("pos"):
 				popups.spawn_tagged(ev["pos"], ptxt, COL_GOLD, 24, 1.3, 4)
 			return COL_GOLD
+		"last_core_highlighted":
+			trigger_callout("FINAL CORE MARKED!", COL_CYAN, 5, 1.8)
+			return COL_CYAN
+		"last_core_homing_active":
+			trigger_callout("MAGNET LOCK ENGAGED!", COL_GOLD, 6, 2.0)
+			return COL_GOLD
+		"loaner_crew_deployed":
+			trigger_callout("TRIAL CREW DEPLOYED! LOANER PITCHER ASSISTING", COL_GOLD, 6, 2.4)
+			return COL_GOLD
+		"loaner_crew_expired":
+			trigger_callout("TRIAL CREW DONE — HIRE CREW [TAB]", COL_CYAN, 4, 2.0)
+			return COL_CYAN
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 
@@ -856,7 +917,7 @@ func _make_label(text: String, font_size: int, color: Color) -> Label:
 	return lbl
 
 
-func _make_style(bg: Color, border: Color, radius: int, border_w: int, pad_x: int, pad_y: int, shadow_sz: int = 0) -> StyleBoxFlat:
+static func _make_style(bg: Color, border: Color, radius: int, border_w: int, pad_x: int, pad_y: int, shadow_sz: int = 0) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border

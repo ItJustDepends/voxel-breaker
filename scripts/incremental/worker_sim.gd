@@ -32,9 +32,20 @@ const SLOT_TESLA: int = 14
 const SLOT_SAPPER: int = 15
 const SLOT_ORBITAL: int = 16
 const TOTAL_CREW_SLOTS: int = 17
+const LOANER_TRIGGER_SEC: float = 18.0
+const LOANER_TRIGGER_SWINGS: int = 3
+const LOANER_DURATION_SEC: float = 75.0
+const LOANER_FIRE_INTERVAL: float = 2.8
 
 var crew: Array[VoxelTypes.CrewMemberState] = []
 var split_gates: Array[VoxelTypes.SplitGateState] = []
+var loaner_active: bool = false
+var loaner_timer: float = 0.0
+var loaner_deployed_ever: bool = false
+var loaner_shots_fired: int = 0
+var loaner_stage_elapsed: float = 0.0
+var loaner_player_swings: int = 0
+var _loaner_fire_cd: float = 0.0
 
 var _court_min: Vector3 = VoxelTypes.COURT_MIN
 var _court_max: Vector3 = VoxelTypes.COURT_MAX
@@ -86,6 +97,34 @@ func reset_timers() -> void:
 	_sapper_timer = 2.0
 	_orbital_cooldown = 16.0
 	_storm_spawn_timer = 0.0
+	_loaner_fire_cd = 0.25
+
+
+func reset_loaner() -> void:
+	loaner_active = false
+	loaner_timer = 0.0
+	loaner_deployed_ever = false
+	loaner_shots_fired = 0
+	loaner_stage_elapsed = 0.0
+	loaner_player_swings = 0
+	_loaner_fire_cd = 0.25
+
+
+func record_player_swing() -> void:
+	loaner_player_swings += 1
+
+
+func is_loaner_active() -> bool:
+	return loaner_active and loaner_timer > 0.0
+
+
+func get_loaner_snapshot() -> Dictionary:
+	return {
+		"active": is_loaner_active(),
+		"remaining": maxf(0.0, loaner_timer),
+		"shots_fired": loaner_shots_fired,
+		"deployed": loaner_deployed_ever,
+	}
 
 
 func shave_orbital_cooldown(seconds: float) -> void:
@@ -174,6 +213,10 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 			m.stack_count = 0
 
 	# 2. Sideline Pitching Cannons (max 2 physical cannons on left & right infield flanks)
+	var total_perm_crew: int = n_rookie + n_cannon + n_drone + n_pro + n_pyro + n_cryo + n_tesla + n_sapper + n_gates + n_orbital
+	if total_perm_crew > 0 and loaner_active:
+		loaner_active = false
+		loaner_timer = 0.0
 	var vis_cannons: int = mini(SLOT_CANNON_COUNT, n_cannon)
 	for c_i: int in range(SLOT_CANNON_COUNT):
 		var mc: VoxelTypes.CrewMemberState = crew[SLOT_CANNON_START + c_i]
@@ -187,6 +230,14 @@ func sync_from_economy(econ: Variant, court_min: Vector3, court_max: Vector3) ->
 			mc.pos = Vector3(c_side * (_infield_max_x - 0.45), VoxelTypes.APRON_GROUND_Y, clampf(1.8, _infield_min_z + 2.0, _infield_max_z - 0.8))
 			mc.prev_pos = mc.pos
 			mc.aim_yaw = -c_side * 0.18
+		elif c_i == 0 and loaner_active:
+			mc.active = true
+			mc.unit_type = VoxelTypes.CrewUnitId.PITCHING_CANNON
+			mc.stack_count = 1
+			mc.rank_tier = 0
+			mc.pos = Vector3(-(_infield_max_x - 0.45), VoxelTypes.APRON_GROUND_Y, clampf(1.8, _infield_min_z + 2.0, _infield_max_z - 0.8))
+			mc.prev_pos = mc.pos
+			mc.aim_yaw = 0.18
 		else:
 			mc.active = false
 			mc.stack_count = 0
@@ -280,6 +331,7 @@ func step(sim: GameSim, dt: float) -> Array[Dictionary]:
 
 	# 3. Step Sideline Pitching Cannons (auto-serve recycling balls + Ball Storm spawns)
 	_step_pitching_cannons(sim, dt, hype_mult, counts, core_positions, events)
+	_step_loaner_automation(sim, dt, counts, core_positions, events)
 
 	# 4. Step Hovering Scrap Magnet Drones (orb vacuum + periodic rubble Scrap)
 	_step_magnet_drones(sim, dt, counts, events)
@@ -325,6 +377,104 @@ func step_idle_income(
 			"pos": pop_pos,
 			"amount": gained,
 			"source": "crew_idle",
+		})
+
+
+func _step_loaner_automation(
+	sim: GameSim,
+	dt: float,
+	counts: PackedInt32Array,
+	core_positions: Array[Vector3],
+	out_events: Array[Dictionary]
+) -> void:
+	var total_perm: int = 0
+	for k: int in range(mini(10, counts.size())):
+		total_perm += maxi(0, counts[k])
+	var mc: VoxelTypes.CrewMemberState = crew[SLOT_CANNON_START]
+
+	if loaner_active:
+		if total_perm > 0 or sim.stage_number != 1 or sim.is_temporary_mode_active():
+			loaner_active = false
+			loaner_timer = 0.0
+			if counts.size() > VoxelTypes.CrewUnitId.PITCHING_CANNON and counts[VoxelTypes.CrewUnitId.PITCHING_CANNON] == 0:
+				mc.active = false
+				mc.stack_count = 0
+			return
+		loaner_timer -= dt
+		if loaner_timer <= 0.0:
+			loaner_active = false
+			loaner_timer = 0.0
+			mc.active = false
+			mc.stack_count = 0
+			out_events.append({"type": "loaner_crew_expired"})
+			return
+		if mc.swing_timer > 0.0:
+			mc.swing_timer = maxf(0.0, mc.swing_timer - dt)
+		_loaner_fire_cd -= dt
+		if _loaner_fire_cd > 0.0:
+			return
+		var b: VoxelTypes.BallState = _find_free_ball_slot(sim.balls, sim.economy.cached_max_balls, true)
+		if b == null:
+			_loaner_fire_cd = 0.20
+			return
+		_loaner_fire_cd = LOANER_FIRE_INTERVAL
+		mc.swing_timer = 0.22
+		var muzzle: Vector3 = mc.pos + Vector3(0.0, 1.35, -0.65)
+		var tgt: Vector3 = _pick_fortress_target(core_positions, false, muzzle.x)
+		var dir: Vector3 = (tgt - muzzle).normalized()
+		if dir.z > -0.35:
+			dir = Vector3(dir.x, dir.y, -0.55).normalized()
+		var spd: float = sim.tempo.outbound_base_speed
+		b.active = true
+		b.is_split_echo = true
+		b.echo_life = 10.0
+		b.recycle_timer = 0.0
+		b.worker_shot = true
+		b.last_hit_source = "crew"
+		b.missed_by_player = false
+		b.reserved_for_player = false
+		b.pos = muzzle
+		b.prev_pos = muzzle
+		b.speed = spd
+		b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * spd, spd)
+		b.radius = VoxelTypes.BALL_RADIUS
+		b.return_gravity = sim.tempo.return_gravity
+		b.dmg_mult = maxf(1.5, float(sim.economy.cached_ball_dmg) * 1.5)
+		b.pierce_charges = 0
+		b.meteor = false
+		b.impact_tier = 0
+		b.forecourt_bounces = 0
+		b.split_gen = 0
+		loaner_shots_fired += 1
+		out_events.append({
+			"type": "cannon_fire",
+			"pos": muzzle,
+			"dir": dir,
+			"ball_id": b.id,
+			"loaner": true,
+			"worker_name": "Loaner Pitching Machine",
+		})
+		return
+
+	if loaner_deployed_ever or sim.stage_number != 1 or sim.economy.total_ascensions > 0 or total_perm > 0 or sim.is_temporary_mode_active():
+		return
+	loaner_stage_elapsed += dt
+	if loaner_stage_elapsed >= LOANER_TRIGGER_SEC or loaner_player_swings >= LOANER_TRIGGER_SWINGS:
+		loaner_active = true
+		loaner_deployed_ever = true
+		loaner_timer = LOANER_DURATION_SEC
+		_loaner_fire_cd = 0.25
+		mc.active = true
+		mc.unit_type = VoxelTypes.CrewUnitId.PITCHING_CANNON
+		mc.stack_count = 1
+		mc.rank_tier = 0
+		mc.pos = Vector3(-(_infield_max_x - 0.45), VoxelTypes.APRON_GROUND_Y, clampf(1.8, _infield_min_z + 2.0, _infield_max_z - 0.8))
+		mc.prev_pos = mc.pos
+		mc.aim_yaw = 0.18
+		out_events.append({
+			"type": "loaner_crew_deployed",
+			"duration": LOANER_DURATION_SEC,
+			"unit_name": "Loaner Pitching Machine",
 		})
 
 

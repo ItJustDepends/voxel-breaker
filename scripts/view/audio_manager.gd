@@ -27,7 +27,8 @@ enum {
 	CD_EARTHQUAKE, CD_SLEDGE, CD_RACKET, CD_GAUNTLET, CD_CORRIDOR, CD_CRATE,
 	CD_SPEED_DEFLECT, CD_RESONANCE, CD_ROCKET_HISS, CD_CRANE_SNAP, CD_CRANE_SMASH,
 	CD_CONDUIT_SURGE, CD_COLLAPSE_CRUSH, CD_CREAK, CD_SETTLE,
-	CD_ROTOR_DETACH, CD_ROTOR_CRASH, CD_FINISHER_ARMED, CD_FINISHER_CLIMAX, CD_COUNT
+	CD_ROTOR_DETACH, CD_ROTOR_CRASH, CD_FINISHER_ARMED, CD_FINISHER_CLIMAX,
+	CD_CORE_CUE, CD_LOANER, CD_COUNT
 }
 
 const DEFAULT_WORLD_POS := Vector3(0.0, 5.0, -18.0)
@@ -79,7 +80,7 @@ var _grain_write_cursor := 0
 
 
 func _ready() -> void:
-	_ensure_initialized()
+	_init_audio()
 
 
 func _exit_tree() -> void:
@@ -113,7 +114,7 @@ func _clear_3d_pool(pool: Array[AudioStreamPlayer3D]) -> void:
 	pool.clear()
 
 
-func _ensure_initialized() -> void:
+func _init_audio() -> void:
 	if _initialized:
 		return
 	_initialized = true
@@ -216,47 +217,47 @@ func _ensure_crowd_director() -> void:
 
 
 func sync_music_state(phase: int, combo: int, frenzy_active: bool, boss_active: bool, dt: float) -> void:
-	_ensure_initialized()
+	_init_audio()
 	if is_instance_valid(_music):
 		_music.sync_music_state(phase, combo, frenzy_active, boss_active, dt)
 
 
 func set_music_volume_linear(vol: float) -> void:
-	_ensure_initialized()
+	_init_audio()
 	if is_instance_valid(_music):
 		_music.set_music_volume_linear(vol)
 
 
-func sync_crowd_state(phase: int, combo: int, frenzy_active: bool, dt: float) -> void:
-	_ensure_initialized()
+func sync_crowd_state(phase: int, combo: int, frenzy_active: bool, dt: float, grace_active: bool = false) -> void:
+	_init_audio()
 	if is_instance_valid(crowd):
-		crowd.sync_crowd_state(phase, combo, frenzy_active, dt)
+		crowd.sync_crowd_state(phase, combo, frenzy_active, dt, grace_active)
 
 
 func play_crowd_gasp(pos: Vector3 = Vector3.ZERO) -> void:
-	_ensure_initialized()
+	_init_audio()
 	if is_instance_valid(crowd):
 		crowd.play_crowd_gasp(pos)
 
 
 func play_stadium_horn(pos: Vector3 = Vector3.ZERO) -> void:
-	_ensure_initialized()
+	_init_audio()
 	if is_instance_valid(crowd):
 		crowd.play_stadium_horn(pos)
 
 
 func play_organ_riff() -> void:
-	_ensure_initialized()
+	_init_audio()
 	if is_instance_valid(crowd):
 		crowd.play_organ_riff()
 
 
-func _ready_to_play() -> bool:
-	_ensure_initialized()
+func _can_play() -> bool:
+	_init_audio()
 	return not _is_silent_env
 
 
-func _world_pos(pos: Vector3) -> Vector3:
+func _wpos(pos: Vector3) -> Vector3:
 	return pos if pos != Vector3.ZERO else DEFAULT_WORLD_POS
 
 
@@ -322,7 +323,7 @@ func _int_db(intensity: float, scale: float = 4.5, lo: float = -5.0, hi: float =
 
 
 func play_swing_start(meteor_ready: bool = false) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	_imp(&"bat_whoosh", -4.2 if meteor_ready else -6.4, _rr(1.08, 1.18) if meteor_ready else _rr(0.94, 1.06))
 	if meteor_ready:
@@ -330,14 +331,16 @@ func play_swing_start(meteor_ready: bool = false) -> void:
 
 
 func play_bat_hit(grade: int, meteor: bool, streak: int = 0) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	if meteor:
 		_imp(&"bat_meteor", -0.6, _rr(0.98, 1.03))
+		_imp(&"cascade_bass", -7.5, 1.18)
 		return
 	match grade:
 		VoxelTypes.HitGrade.SWEET_SPOT:
 			_imp(&"bat_sweet", -1.0, (1.0 + clampf(float(maxi(0, streak - 1)) * 0.045, 0.0, 0.14)) * _rr(0.985, 1.015))
+			_imp(&"cascade_bass", -9.5, 1.38)
 		VoxelTypes.HitGrade.BUNT:
 			_imp(&"bat_bunt", -3.8, _rr(0.96, 1.04))
 		_:
@@ -349,20 +352,21 @@ func play_brick_hit(mat_kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int =
 	if duck_db < -100.0:
 		return
 	var am: int = clampi(audio_mat if audio_mat >= 0 else Bank.infer_audio_mat(mat_kind), 0, AUDIO_MAT_COUNT - 1)
-	_wld(Bank.HIT_STREAM_BY_MAT[am], _world_pos(pos), Bank.HIT_VOL_BY_MAT[am] + duck_db, _rr(0.90, 1.15))
+	_wld(Bank.HIT_STREAM_BY_MAT[am], _wpos(pos), Bank.HIT_VOL_BY_MAT[am] + duck_db, _rr(0.90, 1.15))
 
 
 func play_brick_break(combo: int, kind: int, pos: Vector3 = Vector3.ZERO, audio_mat: int = -1) -> void:
-	_ensure_initialized()
+	_init_audio()
 	var am: int = audio_mat if audio_mat >= 0 else Bank.infer_audio_mat(kind)
 	if kind == VoxelTypes.BrickKind.CORE or am == AUDIO_CORE:
 		_imp(&"core_break", -0.8, 1.0)
+		_imp(&"exp_sub_tail", -7.2, 1.12)
 		return
-	queue_voxel_break(_world_pos(pos), am, "ball", combo)
+	queue_voxel_break(_wpos(pos), am, "ball", combo)
 
 
 func queue_voxel_break(pos: Vector3, audio_mat: int = AUDIO_STONE, source: String = "ball", combo: int = 0) -> void:
-	_ensure_initialized()
+	_init_audio()
 	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
 	if am == AUDIO_CORE:
 		_frame_has_core = true
@@ -411,6 +415,7 @@ func flush_frame_destruction() -> void:
 		return
 	if _frame_has_core:
 		_imp(&"core_break", -0.8, 1.0)
+		_imp(&"exp_sub_tail", -7.2, 1.12)
 
 	var count := _frame_break_count
 	if count < 4 and (_frame_source_mask & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
@@ -423,7 +428,7 @@ func flush_frame_destruction() -> void:
 				var semi := float(PENTATONIC_SEMITONES[clampi(_frame_direct_combo - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
 				_imp(&"combo_glint", -10.8, pow(2.0, semi / 12.0) * _rr(0.992, 1.008))
 			for _k in range(mini(2, count)):
-				_enqueue_grain(_rr(0.18, 0.42), Vector3(wpos.x + _rr(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rr(-0.5, 0.5)), mat, _rr(-15.5, -12.0), _rr(0.90, 1.28), GRAIN_DEBRIS)
+				_q_grain(_rr(0.18, 0.42), Vector3(wpos.x + _rr(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rr(-0.5, 0.5)), mat, _rr(-15.5, -12.0), _rr(0.90, 1.28), GRAIN_DEBRIS)
 		_reset_frame_aggregator()
 		return
 
@@ -436,9 +441,11 @@ func flush_frame_destruction() -> void:
 	_play_material_break(dom_mat, centroid, -2.6 + gain_boost, heavy_pitch)
 	if sec_mat >= 0 and sec_mat != dom_mat and sec_cnt >= maxi(2, count / 4):
 		_play_material_break(sec_mat, centroid + Vector3(_rr(-spread_x * 0.3, spread_x * 0.3), 0.0, 0.0), -5.8 + gain_boost * 0.6, heavy_pitch * _rr(0.94, 1.08))
+	if count >= 6:
+		_imp(&"cascade_bass", lerpf(-11.0, -5.8, mass_norm), lerpf(1.26, 0.92, mass_norm))
 	if count >= 10 or (_frame_source_mask & SRC_COLLAPSE) != 0:
-		_trigger_collapse_rumble(centroid, mass_norm)
-	_schedule_debris_rain(centroid, count, dom_mat, sec_mat if sec_cnt >= maxi(2, count / 5) else dom_mat, spread_x)
+		_rumble(centroid, mass_norm)
+	_sched_rain(centroid, count, dom_mat, sec_mat if sec_cnt >= maxi(2, count / 5) else dom_mat, spread_x)
 	_reset_frame_aggregator()
 
 
@@ -474,9 +481,9 @@ func play_explosion(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_explosion_ext(pos: Vector3, chain_depth: int = 0, destroyed_count: int = 16) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
-	var wpos := _world_pos(pos)
+	var wpos := _wpos(pos)
 	var depth := clampi(chain_depth, 0, 8)
 	var mass_t := clampf(float(maxi(1, destroyed_count)) / 80.0, 0.0, 1.0)
 	var cp := lerpf(1.0, 0.76, clampf(float(depth) * 0.24, 0.0, 1.0))
@@ -486,21 +493,21 @@ func play_explosion_ext(pos: Vector3, chain_depth: int = 0, destroyed_count: int
 
 
 func play_collapse(pos: Vector3, count: int, dominant_mat: int = AUDIO_STONE, spread_x: float = 3.0) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
-	var wpos := _world_pos(pos)
+	var wpos := _wpos(pos)
 	var cnt := maxi(4, count)
 	var dom := clampi(dominant_mat, 0, AUDIO_MAT_COUNT - 1)
 	var mn := clampf(float(cnt) / 140.0, 0.12, 1.0)
-	_trigger_collapse_rumble(wpos, mn)
+	_rumble(wpos, mn)
 	_play_material_break(dom, wpos, -2.0 + mn * 1.8, lerpf(0.96, 0.74, mn))
-	_schedule_debris_rain(wpos, cnt, dom, dom, maxf(1.8, spread_x))
+	_sched_rain(wpos, cnt, dom, dom, maxf(1.8, spread_x))
 
 
 func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, intensity: float = 1.0, jumps: int = 1) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
-	var wpos: Vector3 = _world_pos(pos)
+	var wpos: Vector3 = _wpos(pos)
 	var gain_db: float = _int_db(intensity, 4.5, -5.0, 2.5)
 	match element:
 		ELEM_FIRE:
@@ -509,20 +516,20 @@ func play_element_fx(element: int, action: String, pos: Vector3 = Vector3.ZERO, 
 			else:
 				_wld(&"elem_fire_whoosh", wpos, -2.4 + gain_db, _rr(0.92, 1.08))
 				for _k: int in range(clampi(int(roundf(2.0 + intensity * 2.5)), 2, 5)):
-					_enqueue_grain(_rr(0.05, 0.36), wpos + Vector3(_rr(-1.4, 1.4), _rr(0.0, 1.2), _rr(-1.0, 1.0)), AUDIO_WOOD, _rr(-11.5, -7.5) + gain_db * 0.5, _rr(0.85, 1.32), GRAIN_FIRE_CRACKLE)
+					_q_grain(_rr(0.05, 0.36), wpos + Vector3(_rr(-1.4, 1.4), _rr(0.0, 1.2), _rr(-1.0, 1.0)), AUDIO_WOOD, _rr(-11.5, -7.5) + gain_db * 0.5, _rr(0.85, 1.32), GRAIN_FIRE_CRACKLE)
 		ELEM_FROST:
 			if action == "shatter" or action == "thermal_shock":
 				_wld(&"elem_frost_shatter", wpos, -1.6 + gain_db, _rr(0.94, 1.08))
 				_wld(&"glass_break_0", wpos, -4.5 + gain_db, _rr(1.06, 1.24))
 				if action == "thermal_shock":
 					_wld(&"exp_crack", wpos, -2.2 + gain_db, 1.12)
-				_schedule_debris_rain(wpos, 18, AUDIO_GLASS, AUDIO_GLASS, 2.6)
+				_sched_rain(wpos, 18, AUDIO_GLASS, AUDIO_GLASS, 2.6)
 			else:
 				_wld(&"elem_frost_freeze", wpos, -2.6 + gain_db, _rr(0.95, 1.08))
 		ELEM_LIGHTNING:
 			_imp(&"elem_lightning_zap", -1.8 + gain_db, _rr(0.94, 1.08))
 			for j: int in range(clampi(jumps, 1, 6)):
-				_enqueue_grain(0.018 * float(j + 1) + _rr(0.0, 0.012), wpos + Vector3(_rr(-2.2, 2.2), _rr(-0.8, 1.4), _rr(-1.5, 1.5)), AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rr(0.92, 1.36), GRAIN_LIGHTNING_TICK)
+				_q_grain(0.018 * float(j + 1) + _rr(0.0, 0.012), wpos + Vector3(_rr(-2.2, 2.2), _rr(-0.8, 1.4), _rr(-1.5, 1.5)), AUDIO_METAL, -5.2 - float(j) * 0.8 + gain_db * 0.5, _rr(0.92, 1.36), GRAIN_LIGHTNING_TICK)
 		ELEM_POISON:
 			play_poison_splash(intensity, wpos)
 		ELEM_VOID:
@@ -543,8 +550,8 @@ func play_shield_deflect(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_vault_unlock(pos: Vector3 = Vector3.ZERO) -> void:
-	if _ready_to_play():
-		_wld(&"vault_unlock", _world_pos(pos), -1.2, 1.0)
+	if _can_play():
+		_wld(&"vault_unlock", _wpos(pos), -1.2, 1.0)
 		_imp(&"combo_glint", -4.5, 1.5)
 
 
@@ -571,11 +578,11 @@ func play_golden_spawn() -> void:
 
 
 func play_golden_smash() -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	_imp(&"golden_smash", -0.6, 1.0)
 	for k: int in range(8):
-		_enqueue_grain(0.06 + float(k) * 0.055 + _rr(0.0, 0.025), Vector3(_rr(-8.0, 8.0), _rr(2.5, 7.0), _rr(-20.0, -6.0)), AUDIO_GLASS, lerpf(-9.0, -15.5, float(k) / 8.0), _rr(1.05, 1.45), GRAIN_DEBRIS)
+		_q_grain(0.06 + float(k) * 0.055 + _rr(0.0, 0.025), Vector3(_rr(-8.0, 8.0), _rr(2.5, 7.0), _rr(-20.0, -6.0)), AUDIO_GLASS, lerpf(-9.0, -15.5, float(k) / 8.0), _rr(1.05, 1.45), GRAIN_DEBRIS)
 
 
 func play_split_gate(pos: Vector3 = Vector3.ZERO, mult: int = 2) -> void:
@@ -584,13 +591,13 @@ func play_split_gate(pos: Vector3 = Vector3.ZERO, mult: int = 2) -> void:
 
 
 func play_orbital_beam(pos: Vector3 = Vector3.ZERO) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
-	var wpos: Vector3 = _world_pos(pos)
+	var wpos: Vector3 = _wpos(pos)
 	_wld(&"orbital_beam", wpos, -0.4, _rr(0.97, 1.03))
 	_imp(&"exp_crack", -2.2, 0.84)
-	_trigger_collapse_rumble(wpos, 0.95)
-	_schedule_debris_rain(wpos, 96, AUDIO_STONE, AUDIO_METAL, 8.0)
+	_rumble(wpos, 0.95)
+	_sched_rain(wpos, 96, AUDIO_STONE, AUDIO_METAL, 8.0)
 
 
 func play_ascension() -> void:
@@ -602,14 +609,14 @@ func play_stage_expand() -> void:
 
 
 func play_charge_ready(tier: int = 1) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	var t: int = clampi(tier, 1, 3)
 	_imp(&"charge_ready", -4.2 + float(t - 1) * 1.1, 1.0 if t == 1 else (1.26 if t == 2 else 1.50))
 
 
 func play_currency_unlock(currency_id: String = "") -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	match currency_id.to_lower():
 		"shards":
@@ -646,10 +653,10 @@ func play_void_well(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_void_implode(pos: Vector3 = Vector3.ZERO, intensity: float = 1.0) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	var gain_db: float = _int_db(maxf(intensity, 0.5), 4.0, -2.5)
-	_wld(&"void_implode", _world_pos(pos), -1.2 + gain_db, _rr(0.95, 1.05))
+	_wld(&"void_implode", _wpos(pos), -1.2 + gain_db, _rr(0.95, 1.05))
 	_imp(&"exp_sub_tail", -6.5 + gain_db, 0.82)
 
 
@@ -708,13 +715,13 @@ func play_evolution_impact(evo_id: String, tier: int, pos: Vector3 = Vector3.ZER
 	if duck_db < -100.0:
 		return
 	var t: int = clampi(tier, 1, 3)
-	var wpos: Vector3 = _world_pos(pos)
+	var wpos: Vector3 = _wpos(pos)
 	_wld(Bank.resolve_evo_stream_key(evo_id), wpos, -2.8 + float(t - 1) * 1.1 + duck_db, lerpf(1.06, 0.86, float(t - 1) * 0.5) * _rr(0.96, 1.04))
 	if t >= 3:
 		if evo_id == "fire_supernova" or evo_id == "fire_cluster_bomb":
 			_wld(&"exp_crack", wpos, -3.5 + duck_db, 0.92)
 		elif evo_id == "std_planet_crusher":
-			_trigger_collapse_rumble(wpos, 0.55)
+			_rumble(wpos, 0.55)
 
 
 func play_evolution_unlock() -> void:
@@ -786,7 +793,7 @@ func play_collapse_crush(mass: int = 40, pos: Vector3 = Vector3.ZERO) -> void:
 		return
 	var m: float = clampf(float(maxi(1, mass)) / 180.0, 0.0, 1.0)
 	var pit: float = lerpf(1.08, 0.78, m) * _rr(0.96, 1.04)
-	_wld(&"collapse_crush", _world_pos(pos), lerpf(-4.2, -0.4, m), pit)
+	_wld(&"collapse_crush", _wpos(pos), lerpf(-4.2, -0.4, m), pit)
 	if mass >= 50:
 		_imp(&"collapse_crush", -5.8, pit * 0.92)
 
@@ -815,12 +822,33 @@ func play_finisher_climax(pos: Vector3 = Vector3.ZERO) -> void:
 	_h_cd(CD_FINISHER_CLIMAX, 500, &"finisher_climax", pos, -0.6, -0.4, 0.98, 1.02)
 
 
+func play_core_highlight(pos: Vector3 = Vector3.ZERO) -> void:
+	if _cd_ok(CD_CORE_CUE, 300):
+		_imp(&"charge_ready", -2.4, 1.34)
+		_wld(&"prism_split", _wpos(pos), -4.8, 1.18)
+
+
+func play_core_homing_lock(pos: Vector3 = Vector3.ZERO) -> void:
+	if _cd_ok(CD_CORE_CUE, 300):
+		_imp(&"finisher_armed", -2.2, 1.18)
+		_imp(&"combo_glint", -4.5, 1.50)
+		if pos != Vector3.ZERO:
+			_wld(&"prism_split", pos, -5.0, 1.26)
+
+
+func play_loaner_deployed() -> void:
+	if _cd_ok(CD_LOANER, 400):
+		_imp(&"echo_clone_deploy", -2.2, 1.06)
+		_imp(&"contract_accept", -3.4, 1.12)
+		play_organ_riff()
+
+
 func play_dash() -> void:
 	_i_now(&"bat_whoosh", -5.8, _rr(1.22, 1.36))
 
 
 func play_parry_fireball(pos: Vector3 = Vector3.ZERO) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	_imp(&"bat_sweet", -0.8, 1.08)
 	_wld(&"elem_fire_whoosh", pos if pos != Vector3.ZERO else Vector3(0.0, 2.0, 0.0), -3.5, 1.15)
@@ -843,7 +871,7 @@ func play_wall_bounce(pos: Vector3 = Vector3.ZERO) -> void:
 
 
 func play_tti_cue(intercept_x: float = 0.0, ball_speed: float = 22.0) -> void:
-	if not _ready_to_play():
+	if not _can_play():
 		return
 	var spd_norm: float = clampf((ball_speed - 16.0) / 16.0, 0.0, 1.0)
 	var pitch: float = lerpf(0.94, 1.16, spd_norm)
@@ -852,7 +880,7 @@ func play_tti_cue(intercept_x: float = 0.0, ball_speed: float = 22.0) -> void:
 	else:
 		_imp(&"tti_cue", -8.2, pitch)
 	if ball_speed > 26.0:
-		_enqueue_grain(0.058, Vector3(clampf(intercept_x, -10.0, 10.0), 3.0, -1.0), AUDIO_WOOD, -10.2, lerpf(1.0, 1.15, spd_norm), GRAIN_TTI_TICK)
+		_q_grain(0.058, Vector3(clampf(intercept_x, -10.0, 10.0), 3.0, -1.0), AUDIO_WOOD, -10.2, lerpf(1.0, 1.15, spd_norm), GRAIN_TTI_TICK)
 
 
 func play_ball_missed() -> void:
@@ -864,7 +892,7 @@ func play_stage_clear() -> void:
 
 
 func _i_now(key: StringName, v_db: float, p: float = 1.0) -> void:
-	if _ready_to_play():
+	if _can_play():
 		_imp(key, v_db, p)
 
 
@@ -874,13 +902,13 @@ func _i_cd(slot: int, min_ms: int, key: StringName, v_db: float, p: float = 1.0)
 
 
 func _w_now(key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
-	if _ready_to_play():
-		_wld(key, _world_pos(pos), v_db, p)
+	if _can_play():
+		_wld(key, _wpos(pos), v_db, p)
 
 
 func _w_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
 	if _cd_ok(slot, min_ms):
-		_wld(key, _world_pos(pos), v_db, p)
+		_wld(key, _wpos(pos), v_db, p)
 
 
 func _h_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, imp_db: float, w_db: float, p_lo: float, p_hi: float) -> void:
@@ -894,11 +922,11 @@ func _h_cd(slot: int, min_ms: int, key: StringName, pos: Vector3, imp_db: float,
 func _w_bud(slot: int, min_ms: int, key: StringName, pos: Vector3, v_db: float, p: float = 1.0) -> void:
 	var d_db: float = _ball_slot(slot, min_ms)
 	if d_db >= -100.0:
-		_wld(key, _world_pos(pos), v_db + d_db, p)
+		_wld(key, _wpos(pos), v_db + d_db, p)
 
 
 func _cd_ok(slot: int, min_ms: int) -> bool:
-	if not _ready_to_play():
+	if not _can_play():
 		return false
 	var now_ms: int = Time.get_ticks_msec()
 	if now_ms - _cat_last_ms[slot] < min_ms:
@@ -908,7 +936,7 @@ func _cd_ok(slot: int, min_ms: int) -> bool:
 
 
 func _ball_slot(slot: int, min_ms: int) -> float:
-	if not _ready_to_play():
+	if not _can_play():
 		return -999.0
 	var now_ms: int = Time.get_ticks_msec()
 	if now_ms - _cat_last_ms[slot] < min_ms:
@@ -974,7 +1002,7 @@ func _play_debris_mat(audio_mat: int, pos: Vector3, v_db: float, pit: float) -> 
 	_play_debris_stream(key, pos, v_db + Bank.DEBRIS_VOL_OFF[am], pit)
 
 
-func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:
+func _rumble(pos: Vector3, mass_norm: float) -> void:
 	if not _cd_ok(CD_COLLAPSE, 220):
 		return
 	if not is_instance_valid(_collapse_voice) or not _streams.has(&"collapse_rumble"):
@@ -983,7 +1011,7 @@ func _trigger_collapse_rumble(pos: Vector3, mass_norm: float) -> void:
 	_play_3d_voice(_collapse_voice, &"collapse_rumble", pos, lerpf(-11.5, -1.6, m), lerpf(1.12, 0.78, m) * _rr(0.96, 1.04))
 
 
-func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat: int, spread_x: float) -> void:
+func _sched_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat: int, spread_x: float) -> void:
 	var n := clampi(int(4.0 + sqrt(float(maxi(1, count))) * 2.4), 6, 34)
 	var w1 := maxi(2, int(roundf(float(n) * 0.35)))
 	var t_fall := clampf(sqrt(2.0 * maxf(0.8, centroid.y) / GRAVITY_REF), 0.24, 0.92)
@@ -996,7 +1024,7 @@ func _schedule_debris_rain(centroid: Vector3, count: int, dom_mat: int, sec_mat:
 		var vol := lerpf(-7.8, -12.8, u) if is_w1 else lerpf(-7.0, -19.5, u)
 		var pit := _rr(1.04, 1.36) if is_w1 else _rr(0.78, 1.24)
 		var gy := maxf(0.5, centroid.y * _rr(0.5, 1.05)) if is_w1 else 0.25
-		_enqueue_grain(delay, Vector3(clampf(centroid.x + _rr(-hx, hx), -22.5, 22.5), gy, clampf(centroid.z + _rr(-2.6, 2.6), -63.0, 9.0)), g_mat, vol, pit, GRAIN_DEBRIS)
+		_q_grain(delay, Vector3(clampf(centroid.x + _rr(-hx, hx), -22.5, 22.5), gy, clampf(centroid.z + _rr(-2.6, 2.6), -63.0, 9.0)), g_mat, vol, pit, GRAIN_DEBRIS)
 
 
 func _consume_ball_impact_budget(now_ms: int) -> float:
@@ -1012,7 +1040,7 @@ func _consume_ball_impact_budget(now_ms: int) -> float:
 	return lerpf(-2.8, 0.0, _ball_impact_tokens / BALL_IMPACT_BURST_CAP)
 
 
-func _enqueue_grain(delay: float, pos: Vector3, audio_mat: int, vol_db: float, pitch: float, kind: int) -> void:
+func _q_grain(delay: float, pos: Vector3, audio_mat: int, vol_db: float, pitch: float, kind: int) -> void:
 	var slot := -1
 	for probe in range(MAX_GRAINS):
 		var idx := (_grain_write_cursor + probe) % MAX_GRAINS

@@ -3,7 +3,7 @@ extends Node
 
 ## Adaptive baseball stadium crowd reaction director.
 ## - Zero external binary assets; 6 single-pass 32 kHz procedural ballpark WAVs.
-## - 3 seamless looping beds: crowd_murmur, crowd_cheer (combo>=10), crowd_chant (combo>=50 / frenzy).
+## - 3 seamless looping beds: crowd_murmur, crowd_cheer (combo>=5 / grace), crowd_chant (combo>=50 / frenzy).
 ## - 3 punchy one-shots: crowd_gasp, stadium_horn, organ_riff ("Charge!").
 ## - Headless / Dummy audio driver safe: skips DSP/PCM/players with 0 ObjectDB leaks.
 
@@ -124,7 +124,7 @@ func _start_loops() -> void:
 		_loop_players[i].play(0.0)
 
 
-func sync_crowd_state(phase: int, combo: int, frenzy_active: bool, dt: float) -> void:
+func sync_crowd_state(phase: int, combo: int, frenzy_active: bool, dt: float, grace_active: bool = false) -> void:
 	_ensure_initialized()
 	var in_play: bool = (
 		phase == VoxelTypes.GamePhase.PLAYING
@@ -137,9 +137,11 @@ func sync_crowd_state(phase: int, combo: int, frenzy_active: bool, dt: float) ->
 	var chant_t: float = 0.0
 	var murmur_t: float = 0.22
 	if in_play:
-		if combo >= 10 or frenzy_active:
-			var c_norm: float = clampf(float(maxi(0, combo - 10)) / 35.0, 0.0, 1.0)
-			cheer_t = maxf(lerpf(0.45, 1.0, c_norm), 0.90 if frenzy_active else 0.0)
+		if combo >= 5 or frenzy_active:
+			var c_norm: float = clampf(float(maxi(0, combo - 5)) / 40.0, 0.0, 1.0)
+			cheer_t = maxf(lerpf(0.38, 1.0, c_norm), 0.90 if frenzy_active else 0.0)
+		if grace_active:
+			cheer_t = maxf(cheer_t, 0.28)
 		chant_t = 1.0 if (combo >= 50 or frenzy_active) else 0.0
 		murmur_t = lerpf(0.68, 0.36, maxf(cheer_t, chant_t))
 	elif is_clear:

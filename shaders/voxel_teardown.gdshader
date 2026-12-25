@@ -127,13 +127,14 @@ void fragment() {
 	float hue_jit = (rnd.y - 0.5);
 
 	vec3 col = v_color.rgb;
-	float raw_ao = clamp(v_color.a, 0.12, 1.0);
-	float ao = mix(1.0, pow(raw_ao, 1.45), u_ao_strength);
+	float raw_ao = clamp(v_color.a, 0.08, 1.0);
+	float ao = mix(1.0, pow(raw_ao, 1.65), u_ao_strength);
 
-	// High-contrast Teardown directional balance + interior cavity & underside darkening
-	float underside_dark = mix(1.0, 0.64, clamp(-v_world_normal.y, 0.0, 1.0));
-	float cavity_dark = mix(0.76, 1.0, smoothstep(0.18, 0.72, raw_ao));
-	float dir_shade = (1.0 + v_world_normal.y * 0.10 - abs(v_world_normal.x) * 0.05) * underside_dark * cavity_dark;
+	// High-contrast Teardown directional balance + deeper interior cavity & cool crevice tint
+	float underside_dark = mix(1.0, 0.62, clamp(-v_world_normal.y, 0.0, 1.0));
+	float cavity_dark = mix(0.68, 1.0, smoothstep(0.15, 0.75, raw_ao));
+	vec3 crevice_tint = mix(vec3(0.86, 0.92, 1.04), vec3(1.0), smoothstep(0.15, 0.75, raw_ao));
+	float dir_shade = (1.0 + v_world_normal.y * 0.11 - abs(v_world_normal.x) * 0.05) * underside_dark * cavity_dark;
 
 	// Matte-first physical defaults (zero plastic shine)
 	float rough = 0.84;
@@ -395,14 +396,14 @@ void fragment() {
 		}
 	}
 
-	// Subtle material richness boost + baked 4-corner AO + interior cavity/directional shading
+	// Subtle material richness boost + baked 4-corner AO + cool crevice shadow tint
 	float luma = dot(col, vec3(0.299, 0.587, 0.114));
-	vec3 rich_col = clamp(mix(vec3(luma), col, 1.14), vec3(0.0), vec3(1.0));
-	vec3 final_albedo = clamp(rich_col * dir_shade * ao, vec3(0.0), vec3(1.0));
-	final_albedo = mix(final_albedo, vec3(1.0), hit_flash * 0.88);
+	vec3 rich_col = clamp(mix(vec3(luma), col, 1.15), vec3(0.0), vec3(1.0));
+	vec3 final_albedo = clamp(rich_col * crevice_tint * dir_shade * ao, vec3(0.0), vec3(1.0));
+	final_albedo = mix(final_albedo, vec3(1.0, 0.97, 0.90), hit_flash * 0.92);
 
 	vec3 final_emission = emit_col * emit_power + extra_emit;
-	final_emission += vec3(2.2, 2.25, 2.35) * hit_flash;
+	final_emission += vec3(2.97, 3.04, 3.17) * hit_flash;
 
 	ALBEDO = final_albedo;
 	ROUGHNESS = rough;

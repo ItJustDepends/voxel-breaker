@@ -254,6 +254,7 @@ func start_new_run() -> void:
 	_clear_avalanche_timer = 0.0
 	emergence_timer = 0.0
 	_echo_clones_sys.clear()
+	workers.reset_loaner()
 	contracts.clear_for_reset()
 	stage_number = maxi(1, stage_number)
 	plot_tier = clampi(economy.plot_tier_unlocked, 0, 3)
@@ -464,6 +465,7 @@ func request_ascension() -> Dictionary:
 	_ingestor.append_unlock_events(self, before_u, reported_u, _pending_events)
 	_ingestor.evaluate_cosmetic_trail_unlocks(self, _pending_events)
 	_echo_clones_sys.clear()
+	workers.reset_loaner()
 	contracts.clear_for_reset()
 	load_incremental_stage(0, 0, 1, true)
 	return res
@@ -522,6 +524,7 @@ func set_charge_held(held: bool) -> void:
 		var slugger_f: bool = economy.has_frenzy(VoxelTypes.FrenzyType.SLUGGER_FEVER)
 		var ev: Dictionary = weapon_solver.set_charge_held(held, player, balls, hazards, meteor_active, slugger_f)
 		if not ev.is_empty():
+			workers.record_player_swing()
 			_pending_events.append(ev)
 
 
@@ -533,6 +536,7 @@ func trigger_swing() -> void:
 	if phase == VoxelTypes.GamePhase.PLAYING:
 		var ev: Dictionary = weapon_solver.trigger_swing_3d(player, balls, hazards, meteor_active)
 		if not ev.is_empty():
+			workers.record_player_swing()
 			_pending_events.append(ev)
 
 
@@ -647,6 +651,7 @@ func step(dt: float) -> Array[Dictionary]:
 	_check_player_ball_misses(events)
 	_ingestor.step_ball_recycling(self, dt, core_positions, events)
 	_ingestor.ingest_worker_events(self, workers.step(self, dt), events)
+	finisher.apply_adaptive_homing(balls, dt)
 
 	var phys_events: Array[Dictionary] = SweptPhysics.step_balls(
 		balls, grid, dt, player.state.pos, tempo, workers.split_gates,
@@ -673,8 +678,7 @@ func step(dt: float) -> Array[Dictionary]:
 	active_ball_count = _count_active_balls()
 
 	if phase == VoxelTypes.GamePhase.PLAYING:
-		finisher.step(dt)
-		finisher.evaluate_arming(grid, phase, events, boss)
+		finisher.step_adaptive_assist(grid, phase, dt, events, boss)
 		_observe_tick_contracts(events)
 		contracts.on_tick_end_check_eligibility(grid.get_turret_cells().size() > 0, grid.is_called_shot_target_intact())
 		_intercept.update(self, events)

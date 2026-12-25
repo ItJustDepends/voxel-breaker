@@ -7,6 +7,7 @@ const BC := preload("res://scripts/config/balance_config.gd")
 const FP := preload("res://scripts/ui/floating_popups.gd")
 const IF := preload("res://scripts/ui/icon_factory.gd")
 const HO := preload("res://scripts/ui/hud_overlays.gd")
+const HN := preload("res://scripts/ui/hud_notifications.gd")
 const CC := preload("res://scripts/ui/contract_card.gd")
 const OG := preload("res://scripts/ui/onboarding_guide.gd")
 const EconScript := preload("res://scripts/incremental/economy_state.gd")
@@ -43,7 +44,7 @@ var _cores_label: Label; var _core_pips: Array[TextureRect] = []; var _structure
 var _frenzy_panel: PanelContainer; var _frenzy_label: Label; var _frenzy_fill: ColorRect; var _shop_btn: Button
 var _weapon_icon: TextureRect; var _weapon_label: Label; var _meteor_pips: Array[Panel] = []; var _weapon_panel: PanelContainer
 var _elem_panel: PanelContainer; var _elem_icon: TextureRect; var _elem_label: Label; var _elem_pips: Array[Panel] = []
-var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label
+var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label; var _loaner_panel: PanelContainer; var _loaner_label: Label
 var _tempo_panel: PanelContainer; var _tempo_label: Label; var _xh_root: Control
 var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: ColorRect; var _xh_dot: ColorRect
 var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
@@ -59,27 +60,8 @@ func _ready() -> void:
 
 
 func _build_cached_styles() -> void:
-	for k: String in ["core_pip_on", "core_pip_off", "ball_standard", "ball_fire", "ball_frost", "ball_lightning", "poison", "void", "ball_meteor", "ball_multi", "bat"]:
-		_tex[k] = IF.get_icon(k)
-	var ms := HO.make_style; var tr := Color.TRANSPARENT
-	for p: Array in [
-		["pip_0", Color(0.2, 0.25, 0.35, 0.72)], ["pip_g", COL_GOLD], ["pip_o", COL_ORANGE],
-		["ep_f", COL_FIRE], ["ep_i", COL_FROST], ["ep_l", COL_LIGHTNING], ["ep_p", COL_POISON], ["ep_v", COL_VOID],
-	]:
-		_sb[p[0]] = ms.call(p[1], tr, 3, 0, 0, 0)
-	for e: Array in [
-		["wep_n", COL_BG, COL_BORDER, 9, 2, 10, 5, 3], ["wep_m", Color(0.22, 0.09, 0.04, 0.94), COL_ORANGE, 9, 2, 10, 5, 4],
-		["el_0", COL_BG, COL_BORDER, 9, 2, 9, 5, 3], ["el_f", Color(0.22, 0.07, 0.03, 0.94), COL_FIRE, 9, 2, 9, 5, 4],
-		["el_i", Color(0.04, 0.16, 0.24, 0.94), COL_FROST, 9, 2, 9, 5, 4], ["el_l", Color(0.15, 0.06, 0.26, 0.94), COL_LIGHTNING, 9, 2, 9, 5, 4],
-		["el_p", Color(0.04, 0.2, 0.08, 0.94), COL_POISON, 9, 2, 9, 5, 4],
-		["el_v", Color(0.10, 0.04, 0.22, 0.94), COL_VOID, 9, 2, 9, 5, 4],
-		["dsh_1", Color(0.05, 0.17, 0.25, 0.92), COL_CYAN, 8, 2, 9, 4, 2], ["dsh_0", Color(0.06, 0.08, 0.14, 0.8), Color(0.25, 0.32, 0.45, 0.55), 8, 1, 9, 4, 0],
-		["tmp_a", Color(0.2, 0.1, 0.04, 0.9), COL_GOLD, 8, 1, 9, 4, 2], ["tmp_b", Color(0.04, 0.15, 0.16, 0.9), COL_GREEN, 8, 1, 9, 4, 2], ["tmp_c", Color(0.08, 0.09, 0.22, 0.9), COL_LIGHTNING, 8, 1, 9, 4, 2],
-		["sh_1", Color(0.06, 0.3, 0.17, 0.98), COL_GREEN, 9, 2, 10, 5, 4], ["sh_1h", Color(0.11, 0.44, 0.24, 1.0), Color.WHITE, 9, 2, 10, 5, 5],
-		["sh_0", Color(0.06, 0.1, 0.19, 0.94), COL_CYAN, 9, 2, 10, 5, 3], ["sh_0h", Color(0.1, 0.2, 0.34, 0.98), Color.WHITE, 9, 2, 10, 5, 4],
-		["frnz", Color(0.24, 0.16, 0.02, 0.94), COL_GOLD, 10, 2, 14, 5, 5],
-	]:
-		_sb[e[0]] = ms.call(e[1], e[2], e[3], e[4], e[5], e[6], e[7])
+	var st: Dictionary = HN.build_hud_styles()
+	_tex = st["tex"]; _sb = st["sb"]
 
 func _process(delta: float) -> void:
 	_pulse_time += delta; _tooltip_accum += delta
@@ -201,12 +183,13 @@ func _sync_currency_bar(sim: GameSim, econ: EconScript) -> float:
 	return sv
 
 func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_cores: int, rem_destr: int, plot_tier: int, phase: int, is_live: bool, scrap_val_num: float, shards_num: int, events: Array[Dictionary]) -> void:
-	if sim.combo != int(_c.get("cmb", -1)):
-		var cm: int = sim.combo; _c["cmb"] = cm; _combo_pill.visible = (cm >= 2)
-		if cm >= 2:
-			var ct: int = 5 if cm >= 250 else (4 if cm >= 100 else (3 if cm >= 50 else (2 if cm >= 25 else (1 if cm >= 10 else 0))))
-			_combo_label.text = "x%d%s" % [cm, ["", " · +10% SCR", " · +25% SPD", " · EXPLOSIVE", " · FRENZY", " · CATACLYSM"][ct]]
-			if ct != int(_c.get("cmb_g", -1)): _c["cmb_g"] = ct; _fc(_combo_label, COL_MAGENTA if ct >= 5 else (COL_ORANGE if ct >= 3 else (COL_GOLD if ct >= 1 else COL_CYAN)))
+	var cs: Dictionary = sim.combo_momentum.get_snapshot() if sim.combo_momentum != null else {}
+	var c_t: int = int(cs.get("tier", 0)); var c_g: bool = bool(cs.get("grace_active", false))
+	var ck: int = sim.combo * 16 + c_t * 2 + (1 if c_g else 0)
+	if ck != int(_c.get("cmb", -1)):
+		_c["cmb"] = ck; var cb: Dictionary = HN.format_combo_badge(sim.combo, c_t, c_g)
+		_combo_pill.visible = bool(cb["visible"])
+		if _combo_pill.visible: _combo_label.text = str(cb["text"]); _fc(_combo_label, cb["color"])
 	var active_elem: int = VoxelTypes.Element.NONE; var active_charges: int = 0
 	var pb: VoxelTypes.BallState = sim.ball
 	if pb != null and pb.active and pb.element != VoxelTypes.Element.NONE and pb.elem_charges > 0:
@@ -267,7 +250,7 @@ func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, ac
 		var f0: Dictionary = econ.active_frenzies[0]; var rem_t: float = float(f0.get("remaining", 0.0))
 		if rem_t > 0.0:
 			has_f = true; f_frac = clampf(rem_t / maxf(1.0, float(f0.get("duration", 30.0))), 0.0, 1.0)
-			f_txt = "%s  %.1fs" % [_frenzy_name(int(f0.get("type", 0))), rem_t]
+			f_txt = "%s  %.1fs" % [HN.frenzy_name(int(f0.get("type", 0))), rem_t]
 	var fvi: int = 1 if has_f else 0
 	if fvi != int(_c.get("fv", -1)): _c["fv"] = fvi; _frenzy_panel.visible = has_f
 	if has_f:
@@ -310,6 +293,12 @@ func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, ac
 		var is_a: bool = sim.tempo_preset == VoxelTypes.TempoPreset.FAST; var is_c: bool = sim.tempo_preset == VoxelTypes.TempoPreset.DELIBERATE
 		_fc(_tempo_label, COL_GOLD if is_a else (COL_LIGHTNING if is_c else COL_GREEN))
 		_psb(_tempo_panel, "tmp_a" if is_a else ("tmp_c" if is_c else "tmp_b"))
+	if _loaner_panel != null and sim.workers != null:
+		var la: bool = sim.workers.is_loaner_active()
+		var ls: int = int(ceilf(sim.workers.loaner_timer)) if la else 0
+		if ls != int(_c.get("ln_s", -1)):
+			_c["ln_s"] = ls; _loaner_panel.visible = la
+			if la: _loaner_label.text = "TRIAL CREW: %ds" % ls
 
 func _update_element_ui(elem: int, charges: int) -> void:
 	var pip_k: String = "pip_0"; var pan_k: String = "el_0"; var txt: String = "NEUTRAL"; var col: Color = COL_MUTED; var tex: ImageTexture = _tex["ball_standard"]
@@ -427,6 +416,7 @@ func _build_top_bar() -> void:
 	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]
 	var dp: Array = _make_pill(drow, "dsh_1", "dash", "DASH READY", COL_CYAN); _dash_panel = dp[0]; _dash_label = dp[1]
 	var cp: Array = _make_pill(drow, "dsh_1", "echo_clone", "CLONE [Q]", COL_CYAN); _clone_panel = cp[0]; _clone_label = cp[1]; _clone_panel.visible = false
+	var lp: Array = _make_pill(drow, "tmp_a", "crew", "TRIAL CREW: 75s", COL_GOLD); _loaner_panel = lp[0]; _loaner_label = lp[1]; _loaner_panel.visible = false
 
 func _clbl(p: Control, t: String, sz: int, col: Color) -> Label:
 	var l := HO.make_label(t, sz, col); l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; p.add_child(l); return l
@@ -448,13 +438,6 @@ func _make_rect(sz: Vector2, pos: Vector2, col: Color, p: Control) -> ColorRect:
 
 func _pick_ball_texture(m: bool, e: int, n: int) -> ImageTexture:
 	if m: return _tex["ball_meteor"]
-	if e == 1: return _tex["ball_fire"]
-	if e == 2: return _tex["ball_frost"]
-	if e == 3: return _tex["ball_lightning"]
-	if e == 4: return _tex["poison"]
-	if e == 5: return _tex["void"]
-	return _tex["ball_multi"] if n >= 2 else _tex["ball_standard"]
+	return _tex[["", "ball_fire", "ball_frost", "ball_lightning", "poison", "void"][e]] if e >= 1 and e <= 5 else _tex["ball_multi" if n >= 2 else "ball_standard"]
 static func _element_color(e: int) -> Color:
 	return [COL_CYAN, COL_FIRE, COL_FROST, COL_LIGHTNING, COL_POISON, COL_VOID][e] if e >= 0 and e <= 5 else COL_CYAN
-static func _frenzy_name(t: int) -> String:
-	return ["7x DEMOLITION FRENZY", "+15 BALL STORM", "CRATER JACKPOT", "50x SLUGGER FEVER"][t] if t >= 0 and t <= 3 else "GOLDEN FRENZY"

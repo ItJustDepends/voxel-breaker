@@ -813,6 +813,12 @@ static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript) 
 		"stadium_demolition_event":
 			if steam != null: steam.trigger_blast_rumble(1.0)
 			return true
+		"last_core_homing_active":
+			if steam != null: steam.trigger_rumble(0.28, 0.48, 0.12, 2)
+			return true
+		"loaner_crew_deployed":
+			if steam != null: steam.trigger_rumble(0.24, 0.44, 0.12, 2)
+			return true
 	return false
 
 

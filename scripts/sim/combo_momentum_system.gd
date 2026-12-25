@@ -9,10 +9,10 @@ extends RefCounted
 ##   100x -> Tier 4: Temporary Multiball Frenzy (+6 bonus active balls for 12s, <= 50 cap)
 ##   250x -> Tier 5: Stadium-Wide Demolition Event (twin seismic strikes + tremor + +50% burst Scrap)
 
-const TIER_THRESHOLDS: Array[int] = [0, 10, 25, 50, 100, 250]
+const TIER_THRESHOLDS: Array[int] = [0, 5, 25, 50, 100, 250]
 const TIER_LABELS: Array[String] = [
 	"",
-	"10x +10% SCR",
+	"5x +10% SCR",
 	"25x +25% SPD",
 	"50x EXPLOSIVE",
 	"100x FRENZY",
@@ -24,6 +24,8 @@ const SPEED_BOOST_MULT: float = 1.25
 const EXPLOSIVE_CRATER_BONUS: float = 1.6
 const MULTIBALL_DURATION: float = 12.0
 const MULTIBALL_BONUS_COUNT: int = 6
+const EARLY_TIER_GRACE_SEC: float = 4.5
+const EARLY_REIGNITE_COMBO: int = 3
 const CATACLYSM_BLAST_RADIUS: float = 6.2
 const CATACLYSM_BLAST_POWER: float = 64.0
 const CATACLYSM_SCRAP_BONUS_MULT: float = 1.50
@@ -31,6 +33,8 @@ const CATACLYSM_SCRAP_BONUS_MULT: float = 1.50
 var tier: int = 0
 var multiball_timer: float = 0.0
 var bonus_balls_active: int = 0
+var grace_timer: float = 0.0
+var grace_active: bool = false
 var _cataclysm_triggered: bool = false
 
 
@@ -38,16 +42,21 @@ func reset() -> void:
 	tier = 0
 	multiball_timer = 0.0
 	bonus_balls_active = 0
+	grace_timer = 0.0
+	grace_active = false
 	_cataclysm_triggered = false
 
 
 func on_combo_broken() -> void:
+	if tier == 1:
+		grace_timer = EARLY_TIER_GRACE_SEC
+		grace_active = true
 	tier = 0
 	_cataclysm_triggered = false
 
 
 func get_scrap_mult() -> float:
-	return SCRAP_BOOST_MULT if tier >= 1 else 1.0
+	return SCRAP_BOOST_MULT if (tier >= 1 or grace_active) else 1.0
 
 
 func get_ball_speed_mult() -> float:
@@ -73,14 +82,21 @@ func get_snapshot() -> Dictionary:
 		"label": get_label(),
 		"multiball_timer": multiball_timer,
 		"bonus_balls": bonus_balls_active,
+		"grace_timer": grace_timer,
+		"grace_active": grace_active,
 	}
 
 
 func step(dt: float) -> void:
-	if dt <= 0.0 or multiball_timer <= 0.0:
+	if dt <= 0.0:
 		return
-	multiball_timer = maxf(0.0, multiball_timer - dt)
-	bonus_balls_active = MULTIBALL_BONUS_COUNT if multiball_timer > 0.0 else 0
+	if grace_timer > 0.0:
+		grace_timer = maxf(0.0, grace_timer - dt)
+		if grace_timer <= 0.0:
+			grace_active = false
+	if multiball_timer > 0.0:
+		multiball_timer = maxf(0.0, multiball_timer - dt)
+		bonus_balls_active = MULTIBALL_BONUS_COUNT if multiball_timer > 0.0 else 0
 
 
 func evaluate_combo(
@@ -96,10 +112,14 @@ func evaluate_combo(
 	for t: int in range(1, TIER_THRESHOLDS.size()):
 		if combo_val >= TIER_THRESHOLDS[t]:
 			target_tier = t
+	if grace_active and tier == 0 and target_tier == 0 and combo_val >= EARLY_REIGNITE_COMBO:
+		target_tier = 1
 	if target_tier <= tier:
 		return tier
 
 	var prev_tier: int = tier
+	grace_timer = 0.0
+	grace_active = false
 	for t: int in range(prev_tier + 1, target_tier + 1):
 		tier = t
 		out_events.append({

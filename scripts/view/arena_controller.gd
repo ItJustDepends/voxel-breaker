@@ -120,13 +120,14 @@ func _setup_environment_and_lights() -> void:
 	_sky_mat = ProceduralSkyMaterial.new(); _sky_mat.sun_angle_max = 26.0; _sky_mat.sun_curve = 0.08
 	var sky := Sky.new(); sky.sky_material = _sky_mat; var e := Environment.new(); _env = e
 	e.background_mode = Environment.BG_SKY; e.sky = sky; e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	e.ambient_light_sky_contribution = 0.85; e.ambient_light_energy = 0.5; e.tonemap_mode = Environment.TONE_MAPPER_AGX
-	e.tonemap_exposure = 0.88; e.tonemap_white = 6.0; e.glow_enabled = true; e.glow_intensity = 0.34
-	e.glow_bloom = 0.14; e.glow_hdr_threshold = 1.22; e.ssao_enabled = true; e.ssao_radius = 0.78
-	e.ssao_intensity = 0.95; e.ssao_power = 1.7; e.fog_enabled = true; e.fog_density = 0.0012
-	e.fog_aerial_perspective = 0.35; e.fog_sun_scatter = 0.25; _world_env.environment = e
+	e.ambient_light_sky_contribution = 0.68; e.ambient_light_color = Color(0.56, 0.72, 0.94); e.ambient_light_energy = 0.42
+	e.tonemap_mode = Environment.TONE_MAPPER_AGX; e.tonemap_exposure = 0.86; e.tonemap_white = 6.0
+	e.adjustment_enabled = true; e.adjustment_contrast = 1.09; e.adjustment_saturation = 1.13
+	e.glow_enabled = true; e.glow_intensity = 0.34; e.glow_bloom = 0.14; e.glow_hdr_threshold = 1.22
+	e.ssao_enabled = true; e.ssao_radius = 0.96; e.ssao_intensity = 1.38; e.ssao_power = 2.0
+	e.fog_enabled = true; e.fog_density = 0.0012; e.fog_aerial_perspective = 0.35; e.fog_sun_scatter = 0.25; _world_env.environment = e
 	var kl := _key_light; kl.shadow_enabled = true; kl.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	kl.directional_shadow_max_distance = 115.0; kl.shadow_bias = 0.026; kl.shadow_normal_bias = 0.5; kl.shadow_blur = 0.55
+	kl.directional_shadow_max_distance = 115.0; kl.shadow_bias = 0.022; kl.shadow_normal_bias = 0.5; kl.shadow_blur = 0.45
 	_rim_light = _cn(null, "RimLight", DirectionalLight3D.new); _rim_light.shadow_enabled = false
 	_biome_atmo.setup(_env, _sky_mat, _key_light, _rim_light)
 
@@ -270,7 +271,7 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 	var sq: int = int(cfg.get("shadow_quality", 1)); _shadow_quality_cached = sq
 	_key_light.shadow_enabled = true
 	_key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if sq == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if sq == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
-	_key_light.shadow_blur = 0.35 if sq == 0 else (0.55 if sq == 1 else 0.70); _apply_shadow_distance_for_tier()
+	_key_light.shadow_blur = 0.30 if sq == 0 else (0.45 if sq == 1 else 0.60); _apply_shadow_distance_for_tier()
 	_debris_vfx.set_quality_tier(sq); _rubble_sim.set_quality_cap(1024 if sq == 0 else (2048 if sq == 1 else 3072))
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
@@ -442,12 +443,12 @@ func _handle_stage_event(ev: Dictionary, ev_type: String, is_farm: bool) -> void
 
 
 func _sync_finisher_vfx(sim: GameSim, dt: float) -> void:
-	var armed: bool = _finisher_armed; var tpos: Vector3 = _finisher_target
-	if sim.finisher != null:
-		if sim.finisher.armed: armed = true; tpos = sim.finisher.target_pos
-		elif sim.finisher.triggered: _finisher_armed = false; armed = false
-	_debris_vfx.sync_finisher_beacon(armed, tpos, dt)
-	if armed: _cam_ctrl.add_trauma(dt * 0.14)
+	var snap: Dictionary = sim.finisher.get_snapshot() if sim.finisher != null else {}
+	if bool(snap.get("triggered", false)): _finisher_armed = false
+	elif _finisher_armed and not bool(snap.get("armed", false)):
+		snap = snap.duplicate(); snap["armed"] = true; snap["target_pos"] = _finisher_target
+	_debris_vfx.sync_adaptive_assist(snap, dt)
+	if bool(snap.get("armed", false)): _cam_ctrl.add_trauma(dt * 0.14)
 
 func _apply_void_wells_to_view(sim: GameSim, dt: float) -> void:
 	if sim.void_wells == null or sim.void_wells.get_active_count() == 0: _void_vfx_accum = 0.0; return

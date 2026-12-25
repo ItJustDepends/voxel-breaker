@@ -547,10 +547,12 @@ func tick(dt: float) -> void:
 		_frenzy_dirty = false
 		_recompute_frenzy_bonuses()
 
-	# Gentle Rally Fever decay only after 6 seconds without hits/swings
+	# Gentle Rally Fever decay (more forgiving below 3.0x early on)
 	_rally_idle_timer += dt
-	if _rally_idle_timer > 6.0 and rally_fever > 1.0:
-		rally_fever = maxf(1.0, rally_fever - dt * 0.25)
+	var idle_wait: float = 8.0 if rally_fever < 3.0 else 6.0
+	if _rally_idle_timer > idle_wait and rally_fever > 1.0:
+		var decay_rate: float = 0.12 if rally_fever < 3.0 else 0.25
+		rally_fever = maxf(1.0, rally_fever - dt * decay_rate)
 
 
 func _recompute_frenzy_bonuses() -> void:

@@ -711,11 +711,11 @@ func spawn_brick_hit(pos: Vector3, color: Color, audio_mat: int = -1) -> void:
 		minf(color.b * 1.4 + 0.35, 1.0),
 		1.0
 	)
-	_emit_embers(pos, bright, _scaled_count(5), 5.5, 13.0)
+	_emit_embers(pos, bright, _scaled_count(7), 6.2, 14.5)
 	if audio_mat >= 0:
-		spawn_material_debris(pos, color, audio_mat, 0.65)
+		spawn_material_debris(pos, color, audio_mat, 0.72)
 	else:
-		_emit_shards(pos, color, _scaled_count(5), 4.0, 10.5)
+		_emit_shards(pos, color, _scaled_count(6), 4.5, 11.5)
 	_spawn_rubble_delegated(pos, color, 2, 6.2, 0.35, false)
 
 
@@ -802,8 +802,9 @@ func spawn_explosion(pos: Vector3, radius: float, element: int = VoxelTypes.Elem
 		flash_col = Color(1.6, 0.9, 2.8)
 		smoke_base = Color(0.16, 0.10, 0.24)
 
-	spawn_blast_light(pos, light_col, r * 4.8, 9.4, 0.24)
-	_spawn_flash_core(pos, r * 0.92, 0.13, flash_col)
+	spawn_blast_light(pos, light_col, r * 5.2, 11.2, 0.25)
+	_spawn_flash_core(pos, r * 1.05, 0.14, flash_col * 1.25)
+	_emit_metal_sparks(pos, Vector3.UP, Color(1.0, 0.88, 0.42), _scaled_count(clampi(int(r * 4.0), 8, 18)), 8.0, 22.0)
 	if _power_visual_tier >= 2:
 		var tier_mult: float = 1.0 + float(_power_visual_tier) * 0.15
 		_spawn_shockwave(pos, Vector3.UP, clampf(r * 1.15 * tier_mult, 2.5, 11.5), 0.30, light_col)
@@ -1610,6 +1611,48 @@ func sync_finisher_beacon(armed: bool, target_pos: Vector3, dt: float) -> void:
 		if _can_spawn_smoke(target_pos):
 			_emit_smoke_cubes(target_pos, Color(0.66, 0.60, 0.52), _scaled_count(3), 0.9, 2.8, 0.78)
 		_emit_embers(target_pos, Color(1.0, 0.72, 0.22), _scaled_count(4), 3.0, 8.5)
+
+
+func sync_adaptive_assist(snap: Dictionary, dt: float) -> void:
+	_ensure_initialized()
+	if _finisher_beacon == null:
+		return
+	if snap.is_empty():
+		sync_finisher_beacon(false, Vector3.ZERO, dt)
+		return
+	var armed: bool = bool(snap.get("armed", false))
+	if armed:
+		sync_finisher_beacon(true, snap.get("target_pos", Vector3.ZERO), dt)
+		return
+	var stage: int = int(snap.get("assist_stage", 0))
+	if stage <= 0:
+		sync_finisher_beacon(false, Vector3.ZERO, dt)
+		return
+	var target_pos: Vector3 = snap.get("last_core_pos", snap.get("target_pos", Vector3.ZERO))
+	_finisher_beacon.visible = true
+	_finisher_beacon.position = target_pos
+	var is_homing: bool = (stage >= 2)
+	var pulse_spd: float = 11.5 if is_homing else 5.8
+	var pulse: float = 0.5 + 0.5 * sin(_time * pulse_spd)
+	var ring_sc: float = lerpf(0.76, 1.08, pulse) if is_homing else lerpf(1.02, 1.38, pulse)
+	_finisher_ring.scale = Vector3(ring_sc, 1.0, ring_sc)
+	_finisher_ring.rotation = Vector3(sin(_time * 3.8) * 0.28, _time * (6.2 if is_homing else 2.2), cos(_time * 3.2) * 0.22)
+	var col_a: Color = Color(1.0, 0.88, 0.16, 0.94) if is_homing else Color(0.24, 0.94, 1.0, 0.88)
+	var col_b: Color = Color(0.45, 0.96, 1.0, 0.94) if is_homing else Color(1.0, 0.86, 0.22, 0.88)
+	_finisher_ring_mat.albedo_color = col_a.lerp(col_b, pulse)
+	var needle_w: float = lerpf(0.85, 1.35, pulse) if is_homing else lerpf(0.65, 1.05, pulse)
+	_finisher_needle.scale = Vector3(needle_w, 1.0, needle_w)
+	_finisher_needle.rotation.y = -_time * (5.8 if is_homing else 2.6)
+	var n_col: Color = col_b.lerp(col_a, pulse)
+	n_col.a = lerpf(0.48, 0.82, pulse) if is_homing else lerpf(0.32, 0.64, pulse)
+	_finisher_needle_mat.albedo_color = n_col
+
+	_finisher_dust_accum += clampf(dt, 0.0, 0.1)
+	if is_homing and _finisher_dust_accum >= 0.14:
+		_finisher_dust_accum = 0.0
+		var ang: float = _time * 6.5
+		var orb_p: Vector3 = target_pos + Vector3(cos(ang) * 1.4, 0.6 + sin(ang * 1.7) * 0.5, sin(ang) * 1.4)
+		_emit_embers(orb_p, Color(1.0, 0.92, 0.32), _scaled_count(3), 1.8, 5.2)
 
 
 func spawn_finisher_climax(pos: Vector3) -> void:

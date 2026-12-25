@@ -25,6 +25,7 @@ const ProjectileModelsScript := preload("res://scripts/view/projectile_models.gd
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const CrowdAudioDirectorScript := preload("res://scripts/view/crowd_audio_director.gd")
 const DugoutEvolutionViewScript := preload("res://scripts/view/dugout_evolution_view.gd")
+const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1405,6 +1406,107 @@ func _run_all() -> void:
 		cm_hud_ok and cata_hud_ok and gspawn_hud_ok and gclaim_world_only_ok and summary_rich_ok,
 		"M17 Spectacle HUD & Rich Stage Summary: combo=%s cata=%s gSpawn=%s gClaimWorldOnly=%s richSummary=%s"
 		% [str(cm_hud_ok), str(cata_hud_ok), str(gspawn_hud_ok), str(gclaim_world_only_ok), str(summary_rich_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 18: Environmental Lighting & Palette, Adaptive Last-Core Beacon,
+	# 5x/Grace Crowd Audio & M18 HUD/Callouts (0 Leaks)
+	# ==========================================================================
+	# 1) Environmental Lighting & BiomeAtmosphere Contrast
+	var env18: Environment = main.arena._world_env.environment if main.arena._world_env != null else null
+	var atmo18: Node3D = main.arena.get_biome_atmosphere()
+	var env18_ok: bool = (
+		env18 != null
+		and env18.ssao_intensity >= 1.3
+		and env18.adjustment_enabled
+		and env18.adjustment_contrast >= 1.05
+		and env18.adjustment_saturation >= 1.10
+		and env18.ambient_light_color.b > env18.ambient_light_color.r
+	)
+	var atmo18_ok: bool = (
+		atmo18 != null
+		and atmo18._sky_mat != null
+		and atmo18._sky_mat.sky_curve <= 0.16
+		and main.arena._key_light != null
+		and main.arena._key_light.light_color.r > main.arena._key_light.light_color.b
+	)
+	_check(
+		env18_ok and atmo18_ok,
+		"M18 Environmental Lighting & Atmosphere: ssao=%.2f contrast=%.2f sat=%.2f skyCurve=%.2f"
+		% [
+			env18.ssao_intensity if env18 != null else 0.0,
+			env18.adjustment_contrast if env18 != null else 0.0,
+			env18.adjustment_saturation if env18 != null else 0.0,
+			atmo18._sky_mat.sky_curve if (atmo18 != null and atmo18._sky_mat != null) else 0.0,
+		]
+	)
+
+	# 2) DebrisVfx.sync_adaptive_assist (Stage 1 Highlight -> Stage 2 Homing -> Armed -> Off)
+	vfx14.sync_adaptive_assist({"assist_stage": 1, "armed": false, "last_core_pos": opp_pos}, 0.05)
+	var aa_vis1: bool = vfx14.is_finisher_beacon_visible()
+	vfx14.sync_adaptive_assist({"assist_stage": 2, "armed": false, "last_core_pos": opp_pos}, 0.05)
+	var aa_vis2: bool = vfx14.is_finisher_beacon_visible()
+	vfx14.sync_adaptive_assist({"assist_stage": 3, "armed": true, "target_pos": opp_pos}, 0.05)
+	var aa_vis3: bool = vfx14.is_finisher_beacon_visible()
+	vfx14.sync_adaptive_assist({"assist_stage": 0, "armed": false}, 0.05)
+	var aa_vis0: bool = not vfx14.is_finisher_beacon_visible()
+	_check(
+		aa_vis1 and aa_vis2 and aa_vis3 and aa_vis0,
+		"M18 DebrisVfx.sync_adaptive_assist: stage1=%s stage2=%s armed=%s off=%s (0 leaks)"
+		% [str(aa_vis1), str(aa_vis2), str(aa_vis3), str(aa_vis0)]
+	)
+
+	# 3) CrowdAudioDirector (5x cheer + grace_active tail) & AudioManager M18 acoustic cues
+	var crowd18_ok: bool = (crowd_node != null)
+	if crowd18_ok:
+		for _i: int in range(15):
+			main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.PLAYING, 0, false, 0.08, false)
+		for _i: int in range(15):
+			main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.PLAYING, 5, false, 0.08, false)
+		var g_5x: PackedFloat32Array = crowd_node.get_loop_gains()
+		for _i: int in range(15):
+			main.arena.audio.sync_crowd_state(VoxelTypes.GamePhase.PLAYING, 0, false, 0.08, true)
+		var g_grace: PackedFloat32Array = crowd_node.get_loop_gains()
+		main.arena.audio.play_core_highlight(opp_pos)
+		main.arena.audio.play_core_homing_lock(opp_pos)
+		main.arena.audio.play_loaner_deployed()
+		crowd18_ok = (g_5x[1] >= 0.35 and g_grace[1] >= 0.25)
+	_check(
+		crowd18_ok,
+		"M18 CrowdAudioDirector (5x cheer + grace tail) & AudioManager M18 cues OK (0 leaks)"
+	)
+
+	# 4) M18 HUD (5x badge, GRACE pulse, TRIAL CREW pill & upper-skyline callouts)
+	var b5: Dictionary = HudNotificationsScript.format_combo_badge(5, 1, false)
+	var bg: Dictionary = HudNotificationsScript.format_combo_badge(0, 0, true)
+	var badge18_ok: bool = (str(b5.get("text", "")) == "x5 · +10% SCR" and str(bg.get("text", "")) == "GRACE · +10% SCR")
+
+	main.sim.workers.loaner_active = true
+	main.sim.workers.loaner_timer = 42.0
+	main.hud.update_from_sim(main.sim, [])
+	var loaner_on_ok: bool = main.hud._loaner_panel != null and main.hud._loaner_panel.visible and main.hud._loaner_label.text.contains("TRIAL CREW")
+	main.sim.workers.loaner_active = false
+	main.sim.workers.loaner_timer = 0.0
+	main.hud.update_from_sim(main.sim, [])
+	var loaner_off_ok: bool = main.hud._loaner_panel != null and not main.hud._loaner_panel.visible
+
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "last_core_highlighted", "pos": opp_pos}, 1, 0, popups)
+	var c_hl_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("FINAL CORE MARKED")
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "last_core_homing_active", "pos": opp_pos}, 1, 0, popups)
+	var c_hm_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("MAGNET LOCK")
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "loaner_crew_deployed", "duration": 75.0}, 1, 0, popups)
+	var c_ld_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("TRIAL CREW DEPLOYED")
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	notifs.handle_event_callout({"type": "loaner_crew_expired"}, 1, 0, popups)
+	var c_le_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("TRIAL CREW DONE")
+	await process_frame
+	_check(
+		badge18_ok and loaner_on_ok and loaner_off_ok and c_hl_ok and c_hm_ok and c_ld_ok and c_le_ok,
+		"M18 HUD & Callouts: badge5x/grace=%s trialPill=%s/%s callouts=%s/%s/%s/%s"
+		% [str(badge18_ok), str(loaner_on_ok), str(loaner_off_ok), str(c_hl_ok), str(c_hm_ok), str(c_ld_ok), str(c_le_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
