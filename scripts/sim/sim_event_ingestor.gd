@@ -184,6 +184,7 @@ func _sync_demo_phase(sim: Variant, out_events: Array[Dictionary], core_hit: boo
 		_demo_stage_sig = sig
 		_demo_core_damaged = false
 		demo_phases.reset()
+		if sim.workers != null: sim.workers.salvage.reset_stage()
 	if core_hit:
 		_demo_core_damaged = true
 	var fin_armed: bool = sim.finisher != null and bool(sim.finisher.armed)
@@ -224,6 +225,7 @@ func _ingest_phys_brick_break(
 	if int(ev.get("kind", 0)) == VoxelTypes.BrickKind.CORE and not ev.has("core_cluster_destroyed"):
 		ev["core_cluster_destroyed"] = false
 	award_special_break_currencies(sim, ev, out_events)
+	if sim.workers != null: sim.workers.salvage.ingest_destruction_event(ev)
 	out_events.append(ev)
 	if is_player_hit and bool(ev.get("direct", false)) and has_called_target and ev.has("cell") and Vector3i(ev["cell"]) == called_cell:
 		out_events.append({
@@ -313,6 +315,7 @@ func step_collapse(
 					sim.workers.shave_orbital_cooldown(2.0)
 					if sim.replay != null and sim.replay.is_recording() and cnt >= BalanceConfigScript.FALLING_BODY_VOXEL_THRESHOLD:
 						sim.replay.record_collapse_bookmark(sim.sim_tick, cnt, cev.get("center", sim.grid.last_blast_world))
+			if sim.workers != null: sim.workers.salvage.ingest_destruction_event(cev)
 		out_events.append(cev)
 
 

@@ -7,6 +7,7 @@ extends RefCounted
 
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
+const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
 
 const PLAYER_RESERVE_RADIUS: float = 3.5
 const PLAYER_RESERVE_CONE_COS: float = 0.9271838545667874 # cos(deg_to_rad(22.0))
@@ -39,6 +40,7 @@ const LOANER_FIRE_INTERVAL: float = 2.8
 
 var crew: Array[VoxelTypes.CrewMemberState] = []
 var split_gates: Array[VoxelTypes.SplitGateState] = []
+var salvage: SalvageSystemScript = SalvageSystemScript.new()
 var loaner_active: bool = false
 var loaner_timer: float = 0.0
 var loaner_deployed_ever: bool = false
@@ -98,6 +100,7 @@ func reset_timers() -> void:
 	_orbital_cooldown = 16.0
 	_storm_spawn_timer = 0.0
 	_loaner_fire_cd = 0.25
+	salvage.reset_stage()
 
 
 func reset_loaner() -> void:
@@ -350,6 +353,8 @@ func step(sim: GameSim, dt: float) -> Array[Dictionary]:
 
 	# 9. Step steady 1 Hz idle crew Scrap/s synced 1:1 with EconomyState.get_idle_crew_base_scrap_per_sec()
 	step_idle_income(sim, dt, events)
+	# 10. Release 23D: Visible Salvage Workers & Rubble Recovery Loop
+	salvage.step(sim, dt, events, _infield_max_x + 1.4)
 
 	return events
 

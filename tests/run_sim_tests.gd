@@ -76,6 +76,7 @@ const CrewRosterSystemScript := preload("res://scripts/incremental/crew_roster_s
 const DailySluggerGeneratorScript := preload("res://scripts/incremental/daily_slugger_generator.gd")
 const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect_system.gd")
 const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_controller.gd")
+const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -129,6 +130,7 @@ func _init() -> void:
 	_test_milestone22_heart_and_soul_roster_newspaper_and_legendaries()
 	_test_milestone23a_manager_mode_controller()
 	_test_milestone23c_siege_lifespan_and_core_protection()
+	_test_milestone23d_salvage_workers_and_recovery_loop()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5902,6 +5904,72 @@ func _test_milestone23c_siege_lifespan_and_core_protection() -> void:
 		and cores_intact_10s,
 		"M23C Siege Lifespan & Core Vaults: structHP=%d coreHP=%d glassHP=%d tFirstBreak=%.2fs cores@10s=%d/%d"
 		% [struct_hp, min_core_hp, max_glass_hp, t_first_break, sim_s0.grid.remaining_cores, tot_cores]
+	)
+
+
+# ==============================================================================
+# 26p. Milestone 23 — Release 23D: SalvageSystem (4 Tiers, Rubble Clustering & Additive Recovery)
+# ==============================================================================
+func _test_milestone23d_salvage_workers_and_recovery_loop() -> void:
+	print("--- Milestone 23D: SalvageSystem (Visible Salvage Workers, 4 Tiers & Additive Scrap) ---")
+	var sim_sv := GameSim.new()
+	sim_sv.load_incremental_stage(0, 0, 1, false)
+	sim_sv.launch_serve()
+	sim_sv.step(DT)
+	var sv: SalvageSystemScript = sim_sv.workers.salvage
+	var init_workers: int = sv.active_workers
+
+	# 1) Rubble spawning & 2.2u clustering from brick_break + collapse events
+	sv.ingest_destruction_event({"type": "brick_break", "pos": Vector3(-8.0, 2.5, -2.0), "kind": VoxelTypes.BrickKind.STANDARD})
+	sv.ingest_destruction_event({"type": "brick_break", "pos": Vector3(-7.4, 2.0, -1.6), "kind": VoxelTypes.BrickKind.ARMORED})
+	sv.ingest_destruction_event({"type": "collapse", "pos": Vector3(6.0, 4.0, -3.0), "count": 40})
+	var snap_after_drop: Dictionary = sv.get_snapshot()
+	var rubble_clustered_ok: bool = (int(snap_after_drop.get("active_rubble", 0)) == 2)
+
+	# 2) All 4 equipment tiers (0..3) & worker scaling (1..8) driven by real EconomyState upgrades
+	var t0: int = sv.equip_tier
+	sim_sv.economy.levels["upg_scrap_magnet"] = 1
+	sim_sv.economy.recompute_stats()
+	sim_sv.step(DT)
+	var t1: int = sv.equip_tier
+	sim_sv.economy.levels["crew_magnet_drone"] = 1
+	sim_sv.economy.recompute_stats()
+	sim_sv.step(DT)
+	var t2: int = sv.equip_tier
+	var conv_t2: bool = sv.conveyor_active
+	sim_sv.economy.levels["crew_magnet_drone"] = 3
+	sim_sv.economy.levels["crew_rookie_batter"] = 6
+	sim_sv.economy.levels["upg_scrap_magnet"] = 3
+	sim_sv.economy.recompute_stats()
+	sim_sv.step(DT)
+	var t3: int = sv.equip_tier
+	var max_w: int = sv.active_workers
+
+	# 3) Full haul-to-Dugout cycle emits salvage_delivered & credits additive Scrap
+	var scrap_before: float = sim_sv.economy.scrap
+	var saw_delivered: bool = false
+	for _tk: int in range(600):
+		var evs: Array[Dictionary] = sim_sv.step(DT)
+		for ev: Dictionary in evs:
+			if str(ev.get("type", "")) == "salvage_delivered" and float(ev.get("scrap", 0.0)) > 0.0:
+				saw_delivered = true
+		if saw_delivered:
+			break
+	var scrap_after: float = sim_sv.economy.scrap
+	var chunks_hauled: int = sv.total_chunks_hauled
+	var scrap_salvaged: float = sv.total_scrap_salvaged
+
+	# 4) reset_stage() clears active rubble cleanly
+	sv.reset_stage()
+	var snap_reset: Dictionary = sv.get_snapshot()
+	_assert(
+		init_workers >= 1 and rubble_clustered_ok
+		and t0 == 0 and t1 == 1 and t2 == 2 and conv_t2 and t3 == 3 and max_w == 8
+		and saw_delivered and scrap_after > scrap_before and chunks_hauled > 0 and scrap_salvaged > 0.0
+		and int(snap_reset.get("active_rubble", -1)) == 0
+		and CurrencyLedgerScript.IDS.size() == 5 and EconomyCatalogScript.get_all_entries().size() == 64,
+		"M23D SalvageSystem: initW=%d cluster=%s tiers=%d/%d/%d/%d conv=%s maxW=%d deliv=%s hauled=%d scrap=+%.1f resetRubble=%d"
+		% [init_workers, str(rubble_clustered_ok), t0, t1, t2, t3, str(conv_t2), max_w, str(saw_delivered), chunks_hauled, scrap_salvaged, int(snap_reset.get("active_rubble", -1))]
 	)
 
 

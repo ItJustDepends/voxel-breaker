@@ -956,6 +956,10 @@ func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups
 			var cg_amt: float = float(ev.get("amount", 0.0))
 			if popups != null and cg_amt > 0.0 and ev.has("pos"):
 				popups.spawn_currency(ev["pos"], str(ev.get("currency", "scrap")), cg_amt)
+		"salvage_delivered":
+			var s_amt: float = float(ev.get("scrap", 0.0))
+			if popups != null and s_amt > 0.0 and ev.has("pos"):
+				popups.spawn_tagged(ev["pos"], "+%s SALVAGE" % BigNumScript.fmt(s_amt), Color(0.28, 0.95, 0.56, 1.0), 19, 1.05, 2)
 		"refinery_transmute":
 			trigger_callout("REFINERY TRANSMUTED!", COL_CYAN, 4, 1.0)
 		"turret_frozen":

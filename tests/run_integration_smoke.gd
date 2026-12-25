@@ -2085,6 +2085,36 @@ func _run_all() -> void:
 		% [str(cc_bottom_ok), str(ob_vis_now), str(cc_hidden_during_ob)]
 	)
 
+	# ==========================================================================
+	# Milestone 23 — Release 23D: SalvageWorkerView (48 Rubble, 8 Workers, Tier 2+ Conveyors)
+	# & Green World-Only "salvage_delivered" Popup (0 Leaks)
+	# ==========================================================================
+	var dugout23d: Node3D = main.arena.get_dugout_view()
+	var sv_view: Node3D = dugout23d.get_salvage_worker_view() if dugout23d != null else null
+	var sv_sys := main.sim.workers.salvage
+	var sv_pool_ok: bool = (sv_view != null and sv_view._rubble_nodes.size() == 48 and sv_view._worker_slots.size() == 8)
+	var sv_sync_ok: bool = false
+	if sv_pool_ok and sv_sys != null:
+		sv_sys.ingest_destruction_event({"type": "brick_break", "pos": Vector3(-5.0, 2.0, -4.0), "kind": VoxelTypes.BrickKind.STANDARD})
+		sv_sys.equip_tier = 2
+		sv_sys.conveyor_active = true
+		sv_view.sync_from_salvage(sv_sys, 0.05)
+		sv_sync_ok = (sv_view.get_visible_rubble_count() >= 1 and sv_view.get_visible_worker_count() >= 1 and sv_view.is_conveyor_visible())
+		sv_sys.reset_stage()
+	notifs._callout_active = false
+	notifs._callout_timer = 0.0
+	popups.set_density(2)
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "salvage_delivered", "pos": Vector3(-15.0, 1.5, 3.2), "scrap": 420.0, "chunks": 2, "tier": 2}, 2, 0, popups)
+	var sv_popup_ok: bool = (popups.get_active_count() >= 1 and not notifs._callout_active)
+	popups.clear_all()
+	await process_frame
+	_check(
+		sv_pool_ok and sv_sync_ok and sv_popup_ok,
+		"M23D SalvageWorkerView & Green Salvage Popup: pool(48/8)=%s liveSync(rubble/worker/conv)=%s worldOnlyPopup=%s (0 leaks)"
+		% [str(sv_pool_ok), str(sv_sync_ok), str(sv_popup_ok)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

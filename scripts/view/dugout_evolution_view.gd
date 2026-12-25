@@ -9,6 +9,7 @@ const ArenaCamScript := preload("res://scripts/view/arena_camera.gd")
 const RubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
 const BalCfgScript := preload("res://scripts/config/balance_config.gd")
+const SalvageViewScript := preload("res://scripts/view/salvage_worker_view.gd")
 
 var _built: bool = false
 var _tier: int = 0
@@ -20,6 +21,7 @@ var _ceremony_base_amb: float = 0.42
 var _tier_roots: Array[Node3D] = []
 var _radar_pivots: Array[Node3D] = []
 var _holo_mats: Array[StandardMaterial3D] = []
+var _salvage_view: SalvageViewScript = null
 
 
 func _ready() -> void:
@@ -100,6 +102,15 @@ func sync_m17_frame(sim: GameSim, dt: float, vfx: DebrisVfx, aud: AudioManager) 
 			frenzy = true
 		grace_active = bool((cm_v as Object).get("grace_active"))
 	aud.sync_crowd_state(sim.phase, sim.combo, frenzy, dt, grace_active)
+	if _salvage_view != null:
+		var workers_v: Variant = sim.get("workers")
+		var salvage_v: Variant = (workers_v as Object).get("salvage") if workers_v is Object else null
+		_salvage_view.sync_from_salvage(salvage_v as RefCounted if salvage_v is RefCounted else null, dt)
+
+
+func get_salvage_worker_view() -> SalvageViewScript:
+	_ensure_built()
+	return _salvage_view
 
 
 func _ensure_built() -> void:
@@ -122,6 +133,9 @@ func _ensure_built() -> void:
 	_build_tier2_metal_awning(t2)
 	_build_tier3_command_bunker(t3)
 	_build_tier4_orbital_hq(t4)
+	_salvage_view = SalvageViewScript.new()
+	_salvage_view.name = "SalvageWorkerView"
+	add_child(_salvage_view)
 	set_tier(_tier)
 
 
