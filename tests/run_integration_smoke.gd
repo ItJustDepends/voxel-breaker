@@ -32,6 +32,7 @@ const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview
 const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
 const ClubScript := preload("res://scripts/ui/clubhouse.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const UiUnlockDirectorScript := preload("res://scripts/ui/ui_unlock_director.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -587,6 +588,10 @@ func _run_all() -> void:
 	main.sim.load_incremental_stage(9, 1, 1, false)
 	main.arena.setup_from_sim(main.sim)
 	main.hud.update_from_sim(main.sim, [])
+	# Inspect the steady HUD after the stage announcement has yielded.
+	for slot in range(4):
+		main.hud.get_notifications().step_timers(6.0)
+	main.hud.update_from_sim(main.sim, [])
 	var boss_bar_vis: bool = main.hud._overlays._boss_wrap.visible and main.hud._overlays._boss_name_lbl.text.contains("IRON CATHEDRAL")
 	var mod_hidden_on_boss: bool = not main.hud._overlays._mod_wrap.visible
 	var m6_evs: Array[Dictionary] = [
@@ -602,6 +607,10 @@ func _run_all() -> void:
 
 	main.sim.load_incremental_stage(2, 0, 1, false)
 	main.arena.setup_from_sim(main.sim)
+	main.hud.update_from_sim(main.sim, [])
+	# Inspect the steady HUD after the stage announcement has yielded.
+	for slot in range(4):
+		main.hud.get_notifications().step_timers(6.0)
 	main.hud.update_from_sim(main.sim, [])
 	var mod_badge_vis: bool = main.hud._overlays._mod_wrap.visible and not main.hud._overlays._mod_lbl.text.is_empty()
 	var boss_hidden_on_normal: bool = not main.hud._overlays._boss_wrap.visible
@@ -1902,6 +1911,13 @@ func _run_all() -> void:
 		and notifs._offline_dateline.text.to_upper().contains("THE DAILY SLUGGER")
 		and not notifs._offline_title.text.is_empty()
 	)
+	var paper_blocks_play: bool = main.panel_deck.is_newspaper_open() and main.panel_deck.is_any_panel_open()
+	notifs.hide_offline_banner()
+	var dismissed: bool = not main.panel_deck.is_newspaper_open()
+	notifs.show_offline_banner(3600.0, 250000.0)
+	notifs.step_timers(12.1)
+	_check(paper_blocks_play and dismissed and not main.panel_deck.is_newspaper_open(),
+		"Offline newspaper blocks gameplay until dismissal or timeout")
 	var mus22: CanvasLayer = main.museum_panel
 	var vet_ok: bool = (mus22 != null)
 	if vet_ok:
@@ -2075,8 +2091,43 @@ func _run_all() -> void:
 		ob_guide._last_sig = -1
 	main.sim.contracts.begin_stage_attempt(1, 77, {"has_turret": true, "has_marked_target": true, "has_elem_mix": true})
 	main.hud.update_from_sim(main.sim, [])
+	# Inspect the steady HUD after the stage announcement has yielded.
+	for slot in range(4):
+		main.hud.get_notifications().step_timers(6.0)
+	main.hud.update_from_sim(main.sim, [])
+	var hud_layout = main.hud._layout
+	var saved_density: int = hud_layout.density
+	var notice = main.hud.get_notifications()
+	hud_layout.apply_settings({"hud_density": 1})
+	notice.show_stage_intro_banner("Test", 1)
+	notice.show_offline_banner(60, 500)
+	notice.trigger_callout("Test", Color.WHITE, 8, 1.0)
+	main.hud.update_from_sim(main.sim, [])
+	var ordered: bool = notice._offline_wrap.visible and not notice._intro_wrap.visible and not notice._callout_wrap.visible and not ob_guide.is_guide_visible()
+	notice.step_timers(3.0)
+	notice.hide_offline_banner()
+	main.hud.update_from_sim(main.sim, [])
+	ordered = ordered and notice._intro_wrap.visible and not notice._callout_wrap.visible and not ob_guide.is_guide_visible()
+	notice.step_timers(3.0)
+	main.hud.update_from_sim(main.sim, [])
+	_check(ordered and not notice._intro_wrap.visible and ob_guide.is_guide_visible(), "HUD newspaper, intro and guide appear in order")
 	var ob_vis_now: bool = (ob_guide != null and ob_guide.is_guide_visible())
 	var cc_hidden_during_ob: bool = (cc_wrap != null and not cc_wrap.visible)
+	var steps_visible := 0
+	for step in ob_guide._step_lbls:
+		if step.visible: steps_visible += 1
+	_check(steps_visible == 1 and not main.hud._tempo_panel.visible and not main.hud._structure_label.visible, "Standard HUD shows one goal and hides secondary stats")
+	hud_layout.apply_settings({"hud_density": 0})
+	main.hud.update_from_sim(main.sim, [])
+	_check(main.hud._top_bar.visible and not ob_guide.is_guide_visible() and not main.hud._contract_card.visible, "Minimal HUD keeps the scoreboard without prompts")
+	hud_layout.apply_settings({"hud_density": 2})
+	main.hud.update_from_sim(main.sim, [])
+	_check(main.hud._structure_label.visible and main.hud._tempo_panel.visible, "Detailed HUD restores structure and tempo")
+	hud_layout.apply_settings({"hud_density": 3})
+	main.hud.update_from_sim(main.sim, [])
+	_check(not main.hud._top_bar.visible and not main.hud._popups.visible, "Cinematic HUD removes scoreboard and floating numbers")
+	hud_layout.apply_settings({"hud_density": saved_density})
+	main.hud.update_from_sim(main.sim, [])
 	main.sim.economy.total_ascensions = saved_asc23b
 	main.sim.economy.highest_stage_cleared = saved_hst23b
 	_check(
@@ -2113,6 +2164,111 @@ func _run_all() -> void:
 		sv_pool_ok and sv_sync_ok and sv_popup_ok,
 		"M23D SalvageWorkerView & Green Salvage Popup: pool(48/8)=%s liveSync(rubble/worker/conv)=%s worldOnlyPopup=%s (0 leaks)"
 		% [str(sv_pool_ok), str(sv_sync_ok), str(sv_popup_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 23 — Release 23E: Progressive Menu Unlocking & Clean Onboarding
+	# ==========================================================================
+	# 1) UiUnlockDirector 6-step progressive ladder, ShopDrawer/CommandDeckBar visibility & zero-spam seeding
+	var e23e := EconomyStateScript.new()
+	var dir23e := UiUnlockDirectorScript.new()
+	dir23e.seed_from_economy(e23e)
+	var zero_spam_ok: bool = dir23e.poll_new_unlocks(e23e).is_empty()
+
+	# Fresh save: ONLY CREW & BALLS_BAT tabs visible in ShopDrawer, ONLY shop button visible in CommandDeckBar
+	main.shop_drawer._select_tab("CREW")
+	main.shop_drawer.open_drawer(e23e)
+	main.command_deck.sync_state("shop", e23e, true)
+	await process_frame
+	var vis_tabs_fresh: Array[String] = []
+	for t_id: String in EconomyCatalogScript.TABS:
+		var tb: Button = main.shop_drawer._tab_btns.get(t_id, null) as Button
+		if tb != null and tb.visible:
+			vis_tabs_fresh.append(t_id)
+	var vis_deck_fresh: Array[String] = []
+	for p_id: String in main.command_deck.PANEL_ORDER:
+		var pb: Button = main.command_deck._btns.get(p_id, null) as Button
+		if pb != null and pb.visible:
+			vis_deck_fresh.append(p_id)
+	var fresh_gate_ok: bool = (vis_tabs_fresh == ["CREW", "BALLS_BAT"] and vis_deck_fresh == ["shop"])
+
+	# Step 1: 1st Worker -> unlocks foreman
+	e23e.levels["crew_rookie_batter"] = 1
+	e23e.recompute_stats()
+	var u_worker: Array[Dictionary] = dir23e.poll_new_unlocks(e23e)
+	var s1_ok: bool = (UiUnlockDirectorScript.is_deck_panel_unlocked("foreman", e23e) and u_worker.size() == 1 and str(u_worker[0].get("id", "")) == "foreman" and dir23e.poll_new_unlocks(e23e).is_empty())
+
+	# Step 2: 1st Building -> unlocks REFINE, EXPAND, museum
+	e23e.highest_stage_cleared = 1
+	var u_bldg: Array[Dictionary] = dir23e.poll_new_unlocks(e23e)
+	var s2_ok: bool = (
+		UiUnlockDirectorScript.is_shop_tab_unlocked("REFINE", e23e)
+		and UiUnlockDirectorScript.is_shop_tab_unlocked("EXPAND", e23e)
+		and UiUnlockDirectorScript.is_deck_panel_unlocked("museum", e23e)
+		and u_bldg.size() >= 3
+	)
+
+	# Step 3: 1st Elemental / Stage 2 -> unlocks ELEM, evolve
+	e23e.highest_stage_cleared = 2
+	var u_elem: Array[Dictionary] = dir23e.poll_new_unlocks(e23e)
+	var s3_ok: bool = (
+		UiUnlockDirectorScript.is_shop_tab_unlocked("ELEM", e23e)
+		and UiUnlockDirectorScript.is_deck_panel_unlocked("evolve", e23e)
+		and u_elem.size() >= 2
+	)
+
+	# Step 4: 50M+ Scrap Ascension window -> unlocks ASCEND, prestige
+	e23e.lifetime_scrap = 55_000_000.0
+	var u_asc: Array[Dictionary] = dir23e.poll_new_unlocks(e23e)
+	var s4_ok: bool = (
+		UiUnlockDirectorScript.is_shop_tab_unlocked("ASCEND", e23e)
+		and UiUnlockDirectorScript.is_deck_panel_unlocked("prestige", e23e)
+		and u_asc.size() >= 2
+	)
+
+	# Step 5: Ascension 1x -> unlocks trials (all 6/6 tabs & 6/6 panels visible!)
+	e23e.total_ascensions = 1
+	var u_tri: Array[Dictionary] = dir23e.poll_new_unlocks(e23e)
+	main.shop_drawer.refresh(e23e)
+	main.command_deck.sync_state("shop", e23e, true)
+	await process_frame
+	var vis_tabs_end: int = 0
+	for t_id: String in EconomyCatalogScript.TABS:
+		var tb: Button = main.shop_drawer._tab_btns.get(t_id, null) as Button
+		if tb != null and tb.visible:
+			vis_tabs_end += 1
+	var vis_deck_end: int = 0
+	for p_id: String in main.command_deck.PANEL_ORDER:
+		var pb: Button = main.command_deck._btns.get(p_id, null) as Button
+		if pb != null and pb.visible:
+			vis_deck_end += 1
+	var s5_ok: bool = (UiUnlockDirectorScript.is_deck_panel_unlocked("trials", e23e) and u_tri.size() == 1 and vis_tabs_end == 6 and vis_deck_end == 6)
+	main.shop_drawer.close_drawer()
+	main.command_deck.sync_state("", main.sim.economy, false)
+	_check(
+		zero_spam_ok and fresh_gate_ok and s1_ok and s2_ok and s3_ok and s4_ok and s5_ok,
+		"M23E UiUnlockDirector 6-Step Progressive Ladder & Zero-Spam Seeding: fresh(2/1)=%s steps=%s/%s/%s/%s/%s end=%d/%d (0 leaks)"
+		% [str(fresh_gate_ok), str(s1_ok), str(s2_ok), str(s3_ok), str(s4_ok), str(s5_ok), vis_tabs_end, vis_deck_end]
+	)
+
+	# 2) Unlocked-only CommandDeckBar cycling & Management Overhaul OnboardingGuide
+	var e23e_fresh := EconomyStateScript.new()
+	main.command_deck.sync_state("shop", e23e_fresh, true)
+	var cyc_fresh: String = main.command_deck.cycle_panel(1)
+	main.command_deck.sync_state("", main.sim.economy, false)
+	var ob23e := main.hud._onboarding
+	var ob_labels_ok: bool = false
+	var ob_mgr_ok: bool = false
+	if ob23e != null:
+		var joined_lbls: String = " | ".join(ob23e.STEP_LABELS).to_upper()
+		ob_labels_ok = (joined_lbls.contains("THE DUGOUT") and joined_lbls.contains("MANAGER MODE"))
+		ob23e._done_flags = [false, false, false, false]
+		ob23e.mark_manager_mode_tried()
+		ob_mgr_ok = bool(ob23e._done_flags[3])
+	_check(
+		cyc_fresh == "shop" and ob_labels_ok and ob_mgr_ok,
+		"M23E Unlocked-Only Cycling & Management Overhaul Onboarding: freshCycle='%s' labels=%s mgrStepDone=%s (0 leaks)"
+		% [cyc_fresh, str(ob_labels_ok), str(ob_mgr_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

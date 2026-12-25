@@ -40,6 +40,7 @@ const ACHIEVEMENT_NAMES: Dictionary = HudNotificationsScript.ACHIEVEMENT_NAMES
 var _notifications: HudNotificationsScript
 
 var _sweet_cue: PanelContainer
+var _served := false
 var _serve_prompt: PanelContainer
 var _serve_label: Label
 var _pulse_time: float = 0.0
@@ -120,11 +121,22 @@ func _process(delta: float) -> void:
 		var wp: float = 0.70 + 0.30 * sin(_pulse_time * 9.0)
 		_boss_weak_lbl.modulate = Color(1.0, wp, 0.25, 1.0)
 
-	if _serve_prompt != null and _serve_prompt.visible:
-		_serve_label.modulate.a = 0.78 + 0.22 * sin(_pulse_time * 4.5)
-
+	if _served and _serve_prompt.visible:
+		_serve_prompt.modulate.a = maxf(0.0, _serve_prompt.modulate.a - 5.0 * delta)
+		if _serve_prompt.modulate.a <= 0.0:
+			_serve_prompt.visible = false
 	if _notifications != null:
 		_notifications.step_timers(delta)
+
+
+func sync_serve_hint(allowed: bool, guide_visible: bool) -> void:
+	if not allowed or guide_visible:
+		_serve_prompt.visible = false
+	elif not _served and _last_phase == VoxelTypes.GamePhase.SERVE:
+		_serve_prompt.modulate.a = 1.0
+		_serve_prompt.visible = true
+	elif _last_phase != VoxelTypes.GamePhase.PLAYING:
+		_serve_prompt.visible = false
 
 
 func focus_active_button(phase: int) -> void:
@@ -270,7 +282,10 @@ func sync_phase_and_cues(
 	if phase_changed:
 		var prev_phase: int = _last_phase
 		_title_overlay.visible = (phase == VoxelTypes.GamePhase.TITLE)
-		_serve_prompt.visible = (phase == VoxelTypes.GamePhase.SERVE)
+		if phase == VoxelTypes.GamePhase.TITLE:
+			_served = false
+		elif phase == VoxelTypes.GamePhase.PLAYING:
+			_served = true
 		_stage_clear_overlay.visible = (phase == VoxelTypes.GamePhase.STAGE_CLEAR)
 		_end_overlay.visible = (phase == VoxelTypes.GamePhase.GAME_OVER or phase == VoxelTypes.GamePhase.VICTORY)
 		_last_phase = phase
@@ -346,17 +361,17 @@ func _build_cues() -> void:
 	# Serve Prompt
 	var serve_wrap := _make_center_band(0.74, 0.92)
 	_serve_prompt = PanelContainer.new()
-	_serve_prompt.add_theme_stylebox_override("panel", _make_style(COL_BG_MODAL, COL_CYAN, 12, 2, 26, 12, 8))
+	_serve_prompt.add_theme_stylebox_override("panel", _make_style(Color(0.03, 0.06, 0.12, 0.82), COL_BORDER, 10, 1, 18, 9, 2))
 	_serve_prompt.visible = false
 	_serve_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	serve_wrap.add_child(_serve_prompt)
 	var sv := VBoxContainer.new()
 	sv.add_theme_constant_override("separation", 4)
 	_serve_prompt.add_child(sv)
-	_serve_label = _make_label("WASD RUN · MOUSE AIM · LMB / RT TO SERVE", 21, COL_CYAN)
+	_serve_label = _make_label("LMB / RT   ·   Serve", 17, COL_TEXT)
 	_serve_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sv.add_child(_serve_label)
-	var hint := _make_label("HOLD LMB: CHARGE CATACLYSM SWING  ·  TAB / Y: LIVE WORKSHOP", 13, COL_MUTED)
+	var hint := _make_label("Move with WASD   ·   Aim with mouse   ·   Hold to charge", 13, COL_MUTED)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sv.add_child(hint)
 

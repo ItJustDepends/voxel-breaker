@@ -21,6 +21,8 @@ const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_sessio
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 const ReleaseConfigScript := preload("res://scripts/config/release_config.gd")
 const CommandDeckBarScript := preload("res://scripts/ui/command_deck_bar.gd")
+const UiUnlockDirectorScript := preload("res://scripts/ui/ui_unlock_director.gd")
+const Club := preload("res://scripts/ui/clubhouse.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
@@ -46,6 +48,9 @@ var command_deck: CommandDeckBarScript
 var settings_menu: SettingsMenu
 var input_device: int = InputGlyphsScript.Device.KBM
 var manager_mode: ManagerModeScript = ManagerModeScript.new()
+var ui_unlocks: UiUnlockDirectorScript = UiUnlockDirectorScript.new()
+var _ui_unlocks_seeded: bool = false
+var _hud_ref: HudController = null
 var stage_editor_open: bool = false
 var trailer_mode: bool = false
 var _ed_orbit_held: bool = false
@@ -98,6 +103,10 @@ func connect_all_signals(
 	steam_node: SteamBridgeScript
 ) -> void:
 	if hud != null:
+		_hud_ref = hud
+		var notifications := hud.get_notifications()
+		if notifications != null:
+			notifications.offline_visibility_changed.connect(Callable(main_node, "_update_mouse_capture"))
 		hud.play_requested.connect(Callable(main_node, "_on_play_requested"))
 		hud.daily_challenge_requested.connect(Callable(main_node, "_start_daily_challenge"))
 		hud.exit_daily_requested.connect(Callable(main_node, "_exit_daily_challenge"))
@@ -339,6 +348,8 @@ func toggle_play_mode(sim: GameSim, arena: ArenaController, hud: HudController) 
 			hud.set_shop_open_state(false)
 	sync_command_deck(sim, false)
 	if hud != null:
+		if is_mgr and hud._onboarding != null:
+			hud._onboarding.mark_manager_mode_tried()
 		hud.set_manager_mode_ui(is_mgr)
 		hud.trigger_callout(
 			"MANAGER MODE — WATCH & MANAGE [M]" if is_mgr else "SLUGGER MODE — MANUAL BATTING [M]",
@@ -455,7 +466,13 @@ func is_prestige_open() -> bool: return prestige_panel != null and prestige_pane
 func is_museum_open() -> bool: return museum_panel != null and museum_panel.is_open()
 func is_trials_open() -> bool: return trials_panel != null and trials_panel.is_open()
 func is_modal_panel_open() -> bool: return is_foreman_open() or is_evolution_open() or is_prestige_open() or is_museum_open() or is_trials_open()
-func is_any_panel_open() -> bool: return is_shop_open() or is_modal_panel_open()
+func is_newspaper_open() -> bool:
+	var notifications := _hud_ref.get_notifications() if is_instance_valid(_hud_ref) else null
+	return notifications != null and notifications.is_offline_banner_active()
+
+
+func is_any_panel_open() -> bool:
+	return is_shop_open() or is_modal_panel_open() or is_newspaper_open()
 
 
 func get_active_panel_id() -> String:
@@ -468,14 +485,41 @@ func get_active_panel_id() -> String:
 	return ""
 
 
+func seed_ui_unlocks(sim: GameSim) -> void:
+	if sim != null and sim.economy != null and ui_unlocks != null:
+		ui_unlocks.seed_from_economy(sim.economy)
+		_ui_unlocks_seeded = true
+
+
+func poll_ui_unlock_notifications(sim: GameSim, hud: HudController) -> Array[Dictionary]:
+	if sim == null or sim.economy == null or ui_unlocks == null:
+		return []
+	if not _ui_unlocks_seeded:
+		ui_unlocks.seed_from_economy(sim.economy)
+		_ui_unlocks_seeded = true
+		return []
+	var newly: Array[Dictionary] = ui_unlocks.poll_new_unlocks(sim.economy)
+	if not newly.is_empty() and hud != null:
+		var top: Dictionary = newly[0]
+		var col: Color = Club.GOLD if str(top.get("kind", "")) == "panel" else Club.INFO
+		hud.trigger_callout("UNLOCKED: %s" % str(top.get("title", "NEW MENU")).to_upper(), col, 5, 2.2)
+	return newly
+
+
 func sync_command_deck(sim: GameSim, paused: bool) -> void:
 	if command_deck == null:
 		return
+	poll_ui_unlock_notifications(sim, _hud_ref)
 	var force_vis: bool = is_manager_mode() and not paused and sim != null and sim.phase != VoxelTypes.GamePhase.TITLE
 	command_deck.sync_state("" if paused else get_active_panel_id(), sim.economy if sim != null else null, force_vis)
 
 
 func handle_deck_gamepad_input(event: InputEvent, paused: bool) -> bool:
+	if not paused and not is_shop_open() and not is_modal_panel_open() and is_newspaper_open():
+		if event.is_action_pressed("ui_accept"):
+			_hud_ref.get_notifications().hide_offline_banner()
+			return true
+		return false
 	if paused or not is_any_panel_open() or command_deck == null or not (event is InputEventJoypadButton):
 		return false
 	var deck_jb := event as InputEventJoypadButton
@@ -497,6 +541,9 @@ func close_topmost_panel() -> bool:
 	if is_evolution_open(): evolution_panel.close_panel(); return true
 	if is_foreman_open(): foreman_report.close_report(); return true
 	if is_shop_open(): shop_drawer.close_drawer(); return true
+	if is_newspaper_open():
+		_hud_ref.get_notifications().hide_offline_banner()
+		return true
 	return false
 
 
@@ -797,6 +844,7 @@ func do_upgrade_bought(sim: GameSim, arena: ArenaController, steam: SteamBridgeS
 	if is_major and arena != null and arena.audio != null: arena.audio.play_organ_riff()
 	if sim.grid_rebuilt and arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
 	check_incremental_milestones(sim, steam, true); refresh_shop_drawer(sim)
+	poll_ui_unlock_notifications(sim, _hud_ref)
 	return true
 
 

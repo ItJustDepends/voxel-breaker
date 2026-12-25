@@ -52,13 +52,15 @@ var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: Col
 var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
 var _xh_cbg: Panel; var _xh_cfill: ColorRect; var _xh_clbl: Label
 var _xh_ht := 0.0; var _xh_ha := false; var _xh_blm := 0.0; var _tex := {}; var _sb := {}; var _c := {}
-var _cached_stage_upper := "ARENA"; var _tooltip_accum := 0.0; var _pulse_time := 0.0; var _upgrade_ready := false
+var _layout := preload("res://scripts/ui/hud_layout.gd").new()
+var _cached_stage_upper := "ARENA"; var _tooltip_accum := 0.0
 var _shop_open_state := false; var _cores_flash_timer := 0.0; var _cores_flashing := false
 var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false; var _temp_mode := false; var _mgr_mode := false; var _pin_refs := {}
 
 
 func _ready() -> void:
 	layer = 10; _build_cached_styles(); _build_ui()
+	_layout.bind(self)
 
 
 func _build_cached_styles() -> void:
@@ -66,7 +68,7 @@ func _build_cached_styles() -> void:
 	_tex = st["tex"]; _sb = st["sb"]
 
 func _process(delta: float) -> void:
-	_pulse_time += delta; _tooltip_accum += delta
+	_tooltip_accum += delta
 	if _xh_ht > 0.0:
 		_xh_ht = maxf(0.0, _xh_ht - delta)
 		if not _xh_ha: _xh_hit.visible = true; _xh_ha = true
@@ -74,9 +76,6 @@ func _process(delta: float) -> void:
 	elif _xh_ha: _xh_hit.visible = false; _xh_ha = false
 	if _xh_blm > 0.01:
 		_xh_blm = maxf(0.0, _xh_blm - delta * 6.5); _apply_xh_gap(6.0 + _xh_blm * 8.0)
-	if _shop_btn != null and _upgrade_ready:
-		var g: float = 0.86 + 0.14 * sin(_pulse_time * 6.0); _shop_btn.modulate = Color(g, 1.0, g, 1.0)
-	elif _shop_btn != null and _shop_btn.modulate != Color.WHITE: _shop_btn.modulate = Color.WHITE
 	if _cores_flash_timer > 0.0:
 		_cores_flash_timer = maxf(0.0, _cores_flash_timer - delta)
 		_cores_pill.modulate = Color.WHITE.lerp(COL_GOLD, (_cores_flash_timer / 0.35) * 0.65); _cores_flashing = true
@@ -87,7 +86,7 @@ func update_floating_popups(camera: Camera3D, delta: float) -> void:
 
 func set_shop_open_state(open: bool) -> void:
 	_shop_open_state = open
-	if _shop_open_state and _xh_root != null: _xh_root.visible = false; _c["xh_vis"] = 0
+	if _shop_open_state and _xh_root != null: _xh_root.visible = false
 	_apply_dugout_layout()
 
 func _apply_dugout_layout() -> void:
@@ -95,7 +94,7 @@ func _apply_dugout_layout() -> void:
 
 func set_focus_blocked(blocked: bool) -> void:
 	_focus_blocked = blocked
-	if _xh_root != null and _focus_blocked: _xh_root.visible = false; _c["xh_vis"] = 0
+	if _xh_root != null and _focus_blocked: _xh_root.visible = false
 	if not _focus_blocked and _overlays != null: _overlays.focus_active_button(int(_c.get("phase", -1)))
 
 func refresh_steam_status() -> void:
@@ -112,11 +111,11 @@ func set_daily_status(on: bool, d: String = "") -> void:
 	if _overlays != null: _overlays.set_daily_status(on, d)
 func set_temporary_mode(is_temp: bool) -> void: _temp_mode = is_temp
 func set_manager_mode_ui(is_mgr: bool) -> void:
-	_mgr_mode = is_mgr; _c["xh_vis"] = -1
+	_mgr_mode = is_mgr
 	if _mode_btn != null: HN.sync_play_mode_btn(_mode_btn, is_mgr, _c)
 	_apply_dugout_layout()
 func set_photo_mode(on: bool, st: String = "") -> void:
-	_photo_mode = on; _c["hud_vis"] = -1; _c["xh_vis"] = -1
+	_photo_mode = on
 	if _top_bar != null: _top_bar.visible = not on
 	if _xh_root != null and on: _xh_root.visible = false
 	if _contract_card != null: _contract_card.visible = not on
@@ -152,11 +151,7 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary]) -> void:
 			var hcol: Color = _overlays.handle_event_callout(ev, rem_cores, plot_tier, _popups)
 			if hcol.a > 0.01: _trigger_hit_confirm(hcol)
 	var phase: int = sim.phase; _c["phase"] = phase
-	var show_hud_i: int = 1 if (not _photo_mode and phase != VoxelTypes.GamePhase.TITLE) else 0
-	if show_hud_i != int(_c.get("hud_vis", -1)): _c["hud_vis"] = show_hud_i; _top_bar.visible = (show_hud_i == 1)
 	var is_live: bool = (phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING)
-	var show_xh: int = 1 if (not _photo_mode and not _focus_blocked and not _shop_open_state and not _mgr_mode and is_live) else 0
-	if show_xh != int(_c.get("xh_vis", -1)): _c["xh_vis"] = show_xh; _xh_root.visible = (show_xh == 1)
 	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _xh_blm < 0.75: _xh_blm = 0.75; _apply_xh_gap(6.0 + _xh_blm * 8.0)
 	_sync_charge_meter(sim)
 	var scrap_val_num: float = _sync_currency_bar(sim, econ)
@@ -221,7 +216,7 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 	var upg_b: bool = econ.has_any_affordable_upgrade() if econ != null else false
 	var upg_i: int = 1 if upg_b else 0
 	if upg_i != int(_c.get("upg", -1)):
-		_c["upg"] = upg_i; _upgrade_ready = upg_b; _shop_btn.text = "DUGOUT!\nTab / Y" if upg_b else "DUGOUT\nTab / Y"
+		_c["upg"] = upg_i; _shop_btn.text = "DUGOUT!\nTab / Y" if upg_b else "DUGOUT\nTab / Y"
 		_shop_btn.add_theme_stylebox_override("normal", _sb["sh_1"] if upg_b else _sb["sh_0"])
 		_shop_btn.add_theme_stylebox_override("hover", _sb["sh_1h"] if upg_b else _sb["sh_0h"])
 		_fc(_shop_btn, COL_GOLD if upg_b else COL_CYAN)
@@ -230,7 +225,7 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 	if s_chg:
 		_c["sn"] = snum; _c["pt"] = plot_tier; _c["mt"] = mtier; _c["st_n"] = sim.stage_name
 		_cached_stage_upper = sim.stage_name.to_upper() if not sim.stage_name.is_empty() else "ARENA"
-		_stage_label.text = "T%d   /   STAGE %d   ·   %s" % [plot_tier, snum, _cached_stage_upper]
+		_stage_label.text = "T%d  /  %d   ·   %s" % [plot_tier, snum, _cached_stage_upper]
 	var dtot: int = maxi(1, tot_cores)
 	if rem_cores != int(_c.get("rc", -1)) or dtot != int(_c.get("tc", -1)):
 		if int(_c.get("rc", -1)) > 0 and rem_cores < int(_c.get("rc", -1)): _cores_flash_timer = 0.35
@@ -245,17 +240,10 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 		_c["rd"] = rem_destr; _c["sp"] = spct
 		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [spct, BigNum.fmt(float(rem_destr))]
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
-	if _onboarding != null:
-		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, false)
-	var ob_vis: bool = _onboarding != null and _onboarding.is_guide_visible()
-	if _contract_card != null:
-		var in_cbt: bool = phase == VoxelTypes.GamePhase.PLAYING and (sim.active_ball_count > 0 or sim.combo >= 2)
-		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state, in_cbt, ob_vis)
-	HN.sync_pinned_tracker(_pin_refs, econ, is_live and not ob_vis and not _temp_mode and not _photo_mode)
 	if _phase_panel != null: HN.sync_demo_phase_pill(_phase_panel, _phase_label, sim, _c)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
-		_overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), is_live, _photo_mode or _focus_blocked or _shop_open_state)
+		_layout.sync(self, sim, is_live, events)
 
 func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, active_charges: int) -> void:
 	var has_f: bool = false; var f_txt: String = ""; var f_frac: float = 0.0
@@ -379,9 +367,11 @@ func _build_top_bar() -> void:
 	_top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE; _root.add_child(_top_bar)
 	var hbox := _make_hbox(_top_bar, 10)
 	var left_v := _make_vbox(hbox, 5)
-	var scrap_panel := _make_panel(left_v, HO.make_style(COL_BG, COL_GOLD, 10, 2, 12, 6, 4)); scrap_panel.custom_minimum_size = Vector2(256, 0)
+	left_v.size_flags_horizontal = Control.SIZE_EXPAND | Control.SIZE_SHRINK_BEGIN
+	var scrap_panel := _make_panel(left_v, HO.make_style(Color(0.035, 0.065, 0.13, 0.84), COL_BORDER, 10, 1, 12, 6, 1))
 	var scrap_v := _make_vbox(scrap_panel, 2); var scrap_hdr := _make_hbox(scrap_v, 7)
 	scrap_hdr.add_child(HO.make_label("VOXEL SCRAP", 11, COL_MUTED))
+	_layout.scrap_header = scrap_hdr
 	var sp := Control.new(); sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL; scrap_hdr.add_child(sp)
 	for cm: Variant in [["shards", "core_shard", COL_MAGENTA], ["essence", "essence", COL_CYAN], ["permits", "permit", COL_GOLD], ["relics", "relic", Color(1.0, 0.46, 0.18, 1.0)]]:
 		var hb := _make_hbox(scrap_hdr, 3); hb.mouse_filter = Control.MOUSE_FILTER_PASS; hb.visible = false
@@ -393,21 +383,26 @@ func _build_top_bar() -> void:
 	_combo_pill = _make_panel(srow, HO.make_style(Color(0.08, 0.18, 0.28, 0.94), COL_CYAN, 6, 1, 6, 1)); _combo_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER; _combo_pill.visible = false
 	_combo_label = HO.make_label("x2", 13, COL_CYAN); _combo_pill.add_child(_combo_label)
 	var sub_l := _make_hbox(left_v, 6)
+	_layout.activity_row = sub_l
 	var bpan := _make_panel(sub_l, HO.make_style(Color(0.05, 0.13, 0.23, 0.92), COL_CYAN, 8, 1, 8, 3, 2))
+	_layout.ball_panel = bpan
 	var brow := _make_hbox(bpan, 5); _balls_icon = HO.make_icon("ball_standard", 18); brow.add_child(_balls_icon); _balls_label = HO.make_label("1 / 1", 12, COL_CYAN); brow.add_child(_balls_label)
 	var rpan := _make_panel(sub_l, HO.make_style(COL_BG, COL_BORDER, 8, 1, 8, 3, 2))
+	_layout.fever_panel = rpan
 	var rrow := _make_hbox(rpan, 6); rrow.add_child(HO.make_icon("fever", 17)); var rv := _make_vbox(rrow, 2)
-	_rally_label = HO.make_label("FEVER 1.0x", 10, COL_CYAN); rv.add_child(_rally_label)
+	_rally_label = HO.make_label("FEVER 1.0x", 13, COL_CYAN); rv.add_child(_rally_label)
 	var rbg := _make_rect(Vector2(114, 4), Vector2.ZERO, Color(0.12, 0.16, 0.24, 0.92), rv); rbg.custom_minimum_size = Vector2(114, 4)
 	_rally_fill = _make_rect(Vector2(0, 4), Vector2.ZERO, COL_CYAN, rbg)
-	_phase_panel = _make_panel(sub_l, _sb["el_0"]); _phase_label = _clbl(_phase_panel, "BREACH", 10, COL_CYAN); _phase_panel.visible = false
-	var center_v := _make_vbox(hbox, 4); center_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL; center_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	_phase_panel = _make_panel(sub_l, _sb["el_0"]); _phase_label = _clbl(_phase_panel, "BREACH", 12, COL_CYAN); _phase_panel.visible = false
+	var center_v := _make_vbox(hbox, 4); center_v.size_flags_horizontal = Control.SIZE_SHRINK_CENTER; center_v.alignment = BoxContainer.ALIGNMENT_BEGIN
 	var span := _make_panel(center_v, HO.make_style(COL_BG, COL_BORDER, 9, 2, 14, 4, 3)); span.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	span.custom_minimum_size.x = 372
+	_layout.stage_panel = span
 	_stage_label = _clbl(span, "T0 · TIMBER MILL & STONE COMPOUND — STAGE 1", 12, COL_TEXT)
 	_stage_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_cores_pill = _make_panel(center_v, HO.make_style(Color(0.18, 0.04, 0.16, 0.94), COL_MAGENTA, 12, 2, 12, 4, 4)); _cores_pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_cores_pill = _make_panel(center_v, HO.make_style(Color(0.04, 0.065, 0.14, 0.84), COL_BORDER, 10, 1, 14, 9, 1)); _cores_pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var cv := _make_vbox(_cores_pill, 2); cv.alignment = BoxContainer.ALIGNMENT_CENTER; var crow := _make_hbox(cv, 8); crow.alignment = BoxContainer.ALIGNMENT_CENTER
-	_cores_label = HO.make_label("CORES 6/6", 13, Color(1.0, 0.74, 0.94)); crow.add_child(_cores_label)
+	_cores_label = HO.make_label("CORES 6/6", 15, COL_TEXT); crow.add_child(_cores_label)
 	var cprow := _make_hbox(crow, 3); cprow.alignment = BoxContainer.ALIGNMENT_CENTER; cprow.size_flags_vertical = Control.SIZE_SHRINK_CENTER; _core_pips.clear()
 	for _i: int in range(MAX_CORE_PIPS):
 		var cpip := HO.make_icon("core_pip_on", 15); cpip.visible = false; cprow.add_child(cpip); _core_pips.append(cpip)
@@ -417,7 +412,10 @@ func _build_top_bar() -> void:
 	_frenzy_label = _clbl(fv, "7x DEMOLITION FRENZY  30.0s", 12, COL_GOLD)
 	var fbg := _make_rect(Vector2(240, 5), Vector2.ZERO, Color(0.14, 0.10, 0.03, 0.92), fv); fbg.custom_minimum_size = Vector2(240, 5)
 	_frenzy_fill = _make_rect(Vector2(240, 5), Vector2.ZERO, COL_GOLD, fbg)
-	var right_v := _make_vbox(hbox, 5); var rrow_top := _make_hbox(right_v, 6)
+	var right_v := _make_vbox(hbox, 5)
+	right_v.size_flags_horizontal = Control.SIZE_EXPAND | Control.SIZE_SHRINK_END
+	var rrow_top := _make_hbox(right_v, 6)
+	rrow_top.alignment = BoxContainer.ALIGNMENT_END
 	_shop_btn = Button.new(); _shop_btn.text = "SHOP\nTab / Y"; _shop_btn.icon = IF.get_icon("scrap"); _shop_btn.expand_icon = true; _shop_btn.custom_minimum_size = Vector2(116, 44); _shop_btn.focus_mode = Control.FOCUS_NONE
 	_shop_btn.add_theme_font_size_override("font_size", 11); _fc(_shop_btn, COL_CYAN); _shop_btn.add_theme_stylebox_override("normal", _sb["sh_0"]); _shop_btn.add_theme_stylebox_override("hover", _sb["sh_0h"])
 	_shop_btn.pressed.connect(shop_requested.emit); Club.dress(_shop_btn, false, true)

@@ -15,6 +15,7 @@ const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd"
 const CurrencyLedgerScript := preload("res://scripts/incremental/currency_ledger.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
+const UiUnlockDirectorScript := preload("res://scripts/ui/ui_unlock_director.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal upgrade_bought(id: String, mode: int)
@@ -462,6 +463,8 @@ func _refresh_ascension_preview(econ: EconomyStateScript, tab_has_afford: Dictio
 func _refresh_tab_buttons(econ: EconomyStateScript, ess_on: bool, tab_has_afford: Dictionary) -> void:
 	for t: String in EconomyCatalogScript.TABS:
 		var tb: Button = _tab_btns[t]
+		var tab_unlocked: bool = UiUnlockDirectorScript.is_shop_tab_unlocked(t, econ)
+		tb.visible = tab_unlocked or (t == _active_tab)
 		var lbl_txt: String = str(EconomyCatalogScript.TAB_LABELS.get(t, t))
 		var is_locked_tab: bool = (
 			(t == "ELEM" and not ess_on)

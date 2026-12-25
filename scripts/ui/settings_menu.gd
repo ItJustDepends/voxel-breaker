@@ -51,6 +51,7 @@ var _fps_opt: OptionButton
 var _bloom_chk: CheckButton
 var _ssao_chk: CheckButton
 var _shadow_opt: OptionButton
+var _density_opt: OptionButton
 var _tempo_opt: OptionButton
 var _hide_contracts_chk: CheckButton
 var _dmg_density_opt: OptionButton
@@ -277,6 +278,8 @@ func _sync_from_manager() -> void:
 		var fi: float = clampf(float(cfg.get("flash_intensity", 1.0)), 0.0, 1.0)
 		_flash_slider.value = fi
 		_flash_pct.text = "%d%%" % int(round(fi * 100.0))
+	if _density_opt != null:
+		_density_opt.selected = clampi(int(cfg.get("hud_density", 1)), 0, 3)
 	if _tempo_opt != null:
 		_tempo_opt.selected = clampi(int(cfg.get("gameplay_tempo", 1)), 0, 2)
 
@@ -559,6 +562,15 @@ func _build_gameplay_section(right: VBoxContainer) -> void:
 	_tempo_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tempo_opt.item_selected.connect(func(idx: int) -> void: _apply_setting("gameplay_tempo", idx))
 	gp_grid.add_child(_tempo_opt)
+
+	gp_grid.add_child(_make_row_label("HUD density"))
+	_density_opt = OptionButton.new()
+	for style in ["Minimal", "Standard", "Detailed", "Cinematic"]:
+		_density_opt.add_item(style)
+	_density_opt.selected = 1
+	_density_opt.tooltip_text = "Minimal shows essentials. Standard adds prompts. Detailed shows all stats. Cinematic keeps aiming and menus."
+	_density_opt.item_selected.connect(func(idx: int) -> void: _apply_setting("hud_density", idx))
+	gp_grid.add_child(_density_opt)
 
 	gp_grid.add_child(_make_row_label("Hide Contract Offers"))
 	_hide_contracts_chk = CheckButton.new()

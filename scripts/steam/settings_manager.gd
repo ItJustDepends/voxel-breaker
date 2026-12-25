@@ -48,6 +48,7 @@ var _settings: Dictionary = {
 	"look_sensitivity": LOOK_SENSITIVITY_DEFAULT,
 	"gamepad_look_speed": GAMEPAD_LOOK_SPEED_DEFAULT,
 	"invert_y": false,
+	"hud_density": 1,
 	"gameplay_tempo": GAMEPLAY_TEMPO_DEFAULT, # 0=Fast Arcade, 1=Balanced, 2=Deliberate
 	"language": "en",
 	"input_bindings": {},
@@ -202,7 +203,7 @@ func _apply_setting_key(key: String) -> void:
 		"input_bindings":
 			if rebind_manager != null and _settings["input_bindings"] is Dictionary:
 				rebind_manager.deserialize(_settings["input_bindings"] as Dictionary)
-		"look_sensitivity", "gamepad_look_speed", "invert_y", "rumble_enabled", "gameplay_tempo":
+		"look_sensitivity", "gamepad_look_speed", "invert_y", "rumble_enabled", "gameplay_tempo", "hud_density":
 			# Propagated immediately via settings_changed signal to MainController / SteamBridge
 			pass
 		_:
@@ -268,7 +269,7 @@ func _section_for_key(key: String) -> String:
 			return "audio"
 		"rumble_enabled", "look_sensitivity", "gamepad_look_speed", "invert_y", "input_bindings":
 			return "input"
-		"gameplay_tempo", "language":
+		"gameplay_tempo", "hud_density", "language":
 			return "gameplay"
 		_:
 			return "video"
@@ -287,6 +288,8 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 		"fps_cap":
 			var cap := int(value)
 			return cap if cap in FPS_CAP_OPTIONS else 0
+		"hud_density":
+			return clampi(int(value), 0, 3)
 		"shadow_quality", "gameplay_tempo":
 			return clampi(int(value), 0, 2)
 		"master_vol", "sfx_vol", "music_vol":

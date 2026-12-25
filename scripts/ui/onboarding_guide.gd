@@ -16,14 +16,15 @@ const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
 const COL_MUTED := Color(0.72, 0.82, 0.94, 1.0)
 
 const STEP_LABELS: PackedStringArray = [
-	"Serve the ball [LMB / RT]",
-	"Hit a Sweet-Spot swing",
-	"Open Shop [Tab / Y] & buy 1st Upgrade",
+	"Serve & smash voxels [LMB / RT]",
+	"Open THE DUGOUT [Tab / Y] & buy 1st Upgrade",
 	"Hire your 1st Crew Worker",
+	"Try Manager Mode [M] to watch & manage",
 ]
 
 var _wrap: MarginContainer
 var _panel: PanelContainer
+var _heading: Label
 var _step_lbls: Array[Label] = []
 var _done_flags: Array[bool] = [false, false, false, false]
 var _all_done_timer: float = -1.0
@@ -67,20 +68,22 @@ func set_input_device(device: int) -> void:
 		return
 	_input_device = device
 	_last_sig = -1
-	if _step_lbls.size() == STEP_LABELS.size():
-		for i: int in range(STEP_LABELS.size()):
-			_step_lbls[i].text = "%s %s" % ["[✓]" if _done_flags[i] else "[ ]", _step_text(i)]
+
+
+func mark_manager_mode_tried() -> void:
+	_done_flags[3] = true
+	_last_sig = -1
 
 
 func _step_text(idx: int) -> String:
 	if idx == 0:
-		return "Serve the ball [%s]" % InputGlyphsScript.get_prompt("serve", _input_device)
-	if idx == 2:
-		return "Open Shop [%s] & buy 1st Upgrade" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
+		return "Serve & smash voxels [%s]" % InputGlyphsScript.get_prompt("serve", _input_device)
+	if idx == 1:
+		return "Buy an upgrade in the Dugout [%s]" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
 	return STEP_LABELS[idx]
 
 
-func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, suppressed: bool, contract_visible: bool = false) -> void:
+func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, suppressed: bool, contract_visible: bool = false, is_manager_mode: bool = false) -> void:
 	if _wrap == null or sim == null or sim.economy == null:
 		return
 	var econ: EconomyStateScript = sim.economy
@@ -98,8 +101,12 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 	# Track 4 starter milestones + swing count auto-fade
 	if sim.phase == VoxelTypes.GamePhase.PLAYING:
 		_done_flags[0] = true
-	if sim.sweet_spot_streak > 0:
+	if not econ.levels.is_empty():
 		_done_flags[1] = true
+	if econ.get_total_crew_count() > 0:
+		_done_flags[2] = true
+	if is_manager_mode or sim.sweet_spot_streak > 0:
+		_done_flags[3] = true
 	var counted_swing: bool = false
 	if sim.swing_phase == VoxelTypes.SwingPhase.ACTIVE and _last_swing_phase != VoxelTypes.SwingPhase.ACTIVE:
 		_swing_count += 1
@@ -111,11 +118,7 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 				_swing_count += 1
 				counted_swing = true
 			if int(ev.get("grade", 0)) == VoxelTypes.HitGrade.SWEET_SPOT:
-				_done_flags[1] = true
-	if not econ.levels.is_empty():
-		_done_flags[2] = true
-	if econ.get_total_crew_count() > 0:
-		_done_flags[3] = true
+				_done_flags[3] = true
 
 	var should_show: bool = is_live and not suppressed and not _dismissed
 	_tracking_live = should_show and sim.phase == VoxelTypes.GamePhase.PLAYING
@@ -134,10 +137,11 @@ func update_from_sim(sim: GameSim, events: Array[Dictionary], is_live: bool, sup
 	)
 	if mask != _last_sig:
 		_last_sig = mask
+		var current := _done_flags.find(false)
+		_heading.text = "QUICK START   %d / 4" % (current + 1) if current >= 0 else "QUICK START COMPLETE"
 		for i: int in range(STEP_LABELS.size()):
-			var done: bool = _done_flags[i]
-			_step_lbls[i].text = ("%s %s" % ["[✓]" if done else "[ ]", _step_text(i)])
-			_step_lbls[i].add_theme_color_override("font_color", COL_GREEN if done else COL_MUTED)
+			_step_lbls[i].visible = i == current
+			_step_lbls[i].text = _step_text(i)
 		if mask == 15 and _all_done_timer < 0.0:
 			_all_done_timer = 2.5
 	if _swing_count >= AUTO_FADE_SWINGS and _all_done_timer < 0.0:
@@ -163,18 +167,21 @@ func _build_ui() -> void:
 	_panel.custom_minimum_size = Vector2(310, 0)
 	_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_panel.add_theme_stylebox_override("panel", Club.box(Color(0.036, 0.056, 0.112, 0.90), COL_GOLD, 12, 8, 1))
+	_panel.add_theme_stylebox_override("panel", Club.box(Color(0.036, 0.056, 0.112, 0.84), Color(0.45, 0.64, 0.85, 0.35), 10, 12, 1))
 	_wrap.add_child(_panel)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 4)
+	v.add_theme_constant_override("separation", 5)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_panel.add_child(v)
-	v.add_child(Club.label("FOREMAN'S QUICK START", 11, COL_GOLD))
+	_heading = Club.label("QUICK START", 12, Club.MUTED)
+	v.add_child(_heading)
 
 	_step_lbls.clear()
 	for i: int in range(STEP_LABELS.size()):
-		var lbl := Club.label("[ ] " + STEP_LABELS[i], 11, COL_MUTED)
+		var lbl := Club.label(STEP_LABELS[i], 15, Color.WHITE)
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.visible = false
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(lbl)
 		_step_lbls.append(lbl)

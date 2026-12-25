@@ -8,6 +8,7 @@ extends CanvasLayer
 
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
+const UiUnlockDirectorScript := preload("res://scripts/ui/ui_unlock_director.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
 
 signal panel_selected(panel_id: String)
@@ -23,6 +24,7 @@ const PANEL_LABELS: Dictionary = {
 }
 
 var _active_panel: String = ""
+var _last_econ: EconomyStateScript = null
 var _input_device: int = InputGlyphsScript.Device.KBM
 var _root: Control
 var _panel: PanelContainer
@@ -66,16 +68,24 @@ func set_input_device(device: int) -> void:
 
 
 func cycle_panel(dir: int) -> String:
-	var idx: int = PANEL_ORDER.find(_active_panel)
+	var pool := PackedStringArray()
+	for pid: String in PANEL_ORDER:
+		if UiUnlockDirectorScript.is_deck_panel_unlocked(pid, _last_econ) or pid == _active_panel:
+			pool.append(pid)
+	if pool.is_empty():
+		pool = PANEL_ORDER
+	var idx: int = pool.find(_active_panel)
 	if idx < 0:
 		idx = 0
-	var next_id: String = PANEL_ORDER[posmod(idx + dir, PANEL_ORDER.size())]
+	var next_id: String = pool[posmod(idx + dir, pool.size())]
 	panel_selected.emit(next_id)
 	return next_id
 
 
 func sync_state(active_panel_id: String, econ: EconomyStateScript = null, force_visible: bool = false) -> void:
 	_active_panel = active_panel_id
+	if econ != null:
+		_last_econ = econ
 	if _root == null:
 		return
 	var show_deck: bool = force_visible or not _active_panel.is_empty()
@@ -124,6 +134,7 @@ func sync_state(active_panel_id: String, econ: EconomyStateScript = null, force_
 			unlocked = false
 			hint = "Ascend 1x to unlock Mastery Trials (3D Clubhouse open anytime)"
 
+		btn.visible = UiUnlockDirectorScript.is_deck_panel_unlocked(pid, econ) or is_on
 		btn.tooltip_text = hint
 		if is_on:
 			btn.add_theme_stylebox_override("normal", _sb_on)

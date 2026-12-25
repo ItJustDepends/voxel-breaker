@@ -13,6 +13,7 @@ const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const DailySluggerScript := preload("res://scripts/incremental/daily_slugger_generator.gd")
 
+signal offline_visibility_changed
 signal inspect_ruins_requested
 signal workshop_from_summary_requested
 signal next_stage_from_summary_requested
@@ -125,85 +126,94 @@ func _ready() -> void:
 	_build_stage_intro_and_ruin_ui()
 
 
+# The newspaper holds the stage introduction. Each lower priority message
+# retains its own slot, so repeated hits never accumulate a playback backlog.
+var cinematic_hud := false
+var minimal_hud := false
+var _docked := false
+var _guide_visible := false
+var _guide_lead := 0.0
+
+
+func set_guide_visible(active: bool) -> void:
+	if active == _guide_visible:
+		return
+	_guide_visible = active
+	_guide_lead = 1.5 if active else 0.0
+	sync_priority()
+
+
+
+func set_docked(docked: bool) -> void:
+	if docked == _docked:
+		return
+	_docked = docked
+	for band in [_banner_wrap, _intro_wrap, _unlock_wrap, _callout_wrap, _summary_wrap]:
+		band.offset_right = -432.0 if docked else 0.0
+	var wrap := _toast_panel.get_parent() as Control
+	wrap.offset_left = -792 if docked else -360
+	wrap.offset_right = -450 if docked else -18
+	wrap.offset_top = -140 if docked else -98
+	wrap.offset_bottom = -60 if docked else -18
+
+
+func stage_message_active() -> bool:
+	return _offline_active or (not cinematic_hud and (_intro_active or _banner_active))
+
+
+func sync_priority() -> void:
+	var free := not _offline_active
+	_summary_wrap.visible = free and _summary_active
+	free = free and not _summary_active and not cinematic_hud
+	_intro_wrap.visible = free and _intro_active
+	_banner_wrap.visible = free and not _intro_active and _banner_active
+	free = free and not (_intro_active or _banner_active)
+	_unlock_wrap.visible = free and _unlock_active
+	_callout_wrap.visible = free and not _unlock_active and _guide_lead <= 0.0 and _callout_active and (not minimal_hud or _callout_priority >= 5)
+	_toast_panel.visible = free and not _unlock_active and _guide_lead <= 0.0 and not minimal_hud and _toast_active
+
+
 func step_timers(delta: float) -> void:
-	if _banner_timer > 0.0:
-		_banner_timer = maxf(0.0, _banner_timer - delta)
-		if not _banner_active:
-			_banner_wrap.visible = true
-			_banner_active = true
-		_banner_panel.modulate.a = 1.0 if _banner_timer > 0.55 else clampf(_banner_timer / 0.55, 0.0, 1.0)
-	elif _banner_active:
-		_banner_wrap.visible = false
-		_banner_active = false
-
-	if _offline_timer > 0.0:
+	if _offline_active:
 		_offline_timer = maxf(0.0, _offline_timer - delta)
-		if not _offline_active:
-			_offline_wrap.visible = true
-			_offline_active = true
-		_offline_panel.modulate.a = 1.0 if _offline_timer > 0.7 else clampf(_offline_timer / 0.7, 0.0, 1.0)
-	elif _offline_active:
-		_offline_wrap.visible = false
-		_offline_active = false
+		if _offline_timer <= 0.0:
+			hide_offline_banner()
+		else:
+			_offline_panel.modulate.a = minf(1.0, _offline_timer / 0.7)
+		sync_priority()
+		return
 
-	if _unlock_timer > 0.0:
-		_unlock_timer = maxf(0.0, _unlock_timer - delta)
-		if not _unlock_active:
-			_unlock_wrap.visible = true
-			_unlock_active = true
-		_unlock_panel.modulate.a = 1.0 if _unlock_timer > 0.65 else clampf(_unlock_timer / 0.65, 0.0, 1.0)
-	elif _unlock_active:
-		_unlock_wrap.visible = false
-		_unlock_active = false
-
-	if _summary_timer > 0.0:
+	# Let a newly revealed message keep its full duration on the transition frame.
+	if _summary_active:
 		_summary_timer = maxf(0.0, _summary_timer - delta)
-		if not _summary_active:
-			_summary_wrap.visible = true
-			_summary_active = true
-		_summary_panel.modulate.a = 1.0 if _summary_timer > 0.55 else clampf(_summary_timer / 0.55, 0.0, 1.0)
-	elif _summary_active:
-		_summary_wrap.visible = false
-		_summary_active = false
-
-	if _callout_timer > 0.0:
-		_callout_timer = maxf(0.0, _callout_timer - delta)
-		var elapsed: float = _callout_duration - _callout_timer
-		var s: float = 1.0
-		if elapsed < 0.12:
-			s = lerpf(0.65, 1.12, elapsed / 0.12)
-		elif elapsed < 0.24:
-			s = lerpf(1.12, 1.0, (elapsed - 0.12) / 0.12)
-		_callout_label.pivot_offset = _callout_label.size * 0.5
-		_callout_label.scale = Vector2(s, s)
-		_callout_label.modulate.a = 1.0 if _callout_timer >= 0.25 else clampf(_callout_timer / 0.25, 0.0, 1.0)
-		if not _callout_active:
-			_callout_wrap.visible = true
-			_callout_active = true
-	elif _callout_active:
-		_callout_wrap.visible = false
-		_callout_priority = 0
-		_callout_active = false
-
-	if _toast_timer > 0.0:
-		_toast_timer = maxf(0.0, _toast_timer - delta)
-		if not _toast_active:
-			_toast_panel.visible = true
-			_toast_active = true
-		_toast_panel.modulate.a = 1.0 if _toast_timer > 0.4 else clampf(_toast_timer / 0.4, 0.0, 1.0)
-	elif _toast_active and _toast_panel != null:
-		_toast_panel.visible = false
-		_toast_active = false
-
-	if _intro_timer > 0.0:
-		_intro_timer = maxf(0.0, _intro_timer - delta)
-		if not _intro_active:
-			_intro_wrap.visible = true
-			_intro_active = true
-		_intro_panel.modulate.a = 1.0 if _intro_timer > 0.45 else clampf(_intro_timer / 0.45, 0.0, 1.0)
+		_summary_active = _summary_timer > 0.0
+		_summary_panel.modulate.a = minf(1.0, _summary_timer / 0.55)
 	elif _intro_active:
-		_intro_wrap.visible = false
-		_intro_active = false
+		_intro_timer = maxf(0.0, _intro_timer - delta)
+		_intro_active = _intro_timer > 0.0
+		_intro_panel.modulate.a = minf(1.0, _intro_timer / 0.45)
+	elif _banner_active:
+		_banner_timer = maxf(0.0, _banner_timer - delta)
+		_banner_active = _banner_timer > 0.0
+		_banner_panel.modulate.a = minf(1.0, _banner_timer / 0.55)
+	elif _unlock_active:
+		_unlock_timer = maxf(0.0, _unlock_timer - delta)
+		_unlock_active = _unlock_timer > 0.0
+		_unlock_panel.modulate.a = minf(1.0, _unlock_timer / 0.65)
+	elif _guide_lead > 0.0:
+		_guide_lead = maxf(0.0, _guide_lead - delta)
+	else:
+		if _callout_active:
+			_callout_timer = maxf(0.0, _callout_timer - delta)
+			_callout_active = _callout_timer > 0.0
+			if not _callout_active:
+				_callout_priority = 0
+			_callout_label.modulate.a = minf(1.0, _callout_timer / 0.25)
+		if _toast_active:
+			_toast_timer = maxf(0.0, _toast_timer - delta)
+			_toast_active = _toast_timer > 0.0
+			_toast_panel.modulate.a = minf(1.0, _toast_timer / 0.4)
+	sync_priority()
 
 
 func hide_stage_banner(reset_stage: bool = false) -> void:
@@ -225,6 +235,7 @@ func show_achievement_toast(achievement_id: String) -> void:
 	_toast_panel.visible = true
 	_toast_panel.modulate.a = 1.0
 	_toast_active = true
+	sync_priority()
 
 
 func set_colorblind_mode(enabled: bool) -> void:
@@ -289,13 +300,22 @@ func show_offline_banner(seconds: float, scrap_earned: float, breakdown: Diction
 	_offline_panel.modulate.a = 1.0
 	_offline_wrap.visible = true
 	_offline_active = true
+	sync_priority()
+	offline_visibility_changed.emit()
+
+
+func is_offline_banner_active() -> bool:
+	return _offline_active
 
 
 func hide_offline_banner() -> void:
+	if not _offline_active:
+		return
 	_offline_timer = 0.0
 	_offline_active = false
-	if _offline_wrap != null:
-		_offline_wrap.visible = false
+	_offline_wrap.visible = false
+	sync_priority()
+	offline_visibility_changed.emit()
 
 
 func show_stage_summary(ev: Dictionary) -> void:
@@ -342,6 +362,7 @@ func show_stage_summary(ev: Dictionary) -> void:
 	_summary_panel.modulate.a = 1.0
 	_summary_wrap.visible = true
 	_summary_active = true
+	sync_priority()
 
 
 func show_stage_intro_banner(stage_name: String, stage_num: int, modifier_name: String = "", district_name: String = "", mechanic_hint: String = "") -> void:
@@ -359,10 +380,13 @@ func show_stage_intro_banner(stage_name: String, stage_num: int, modifier_name: 
 		sub_parts.append(modifier_name.to_upper())
 	sub_parts.append("[SPACE / CLICK] SKIP")
 	_intro_sub.text = "  ·  ".join(sub_parts)
+	# The flyover already identifies this stage. Do not repeat the objective card.
+	hide_stage_banner()
 	_intro_timer = 2.6
 	_intro_panel.modulate.a = 1.0
 	_intro_wrap.visible = true
 	_intro_active = true
+	sync_priority()
 
 
 func hide_stage_intro_banner() -> void:
@@ -408,7 +432,10 @@ static func format_speed_pill(snap: Dictionary) -> Dictionary:
 
 
 static func sync_speed_btn(btn: Button, speed_ctrl: Variant, econ: Variant, cache: Dictionary) -> void:
-	var sp: Dictionary = format_speed_pill(speed_ctrl.get_snapshot(econ))
+	var snap: Dictionary = speed_ctrl.get_snapshot(econ)
+	var sp: Dictionary = format_speed_pill(snap)
+	cache["speed_up"] = sp["highlight"]
+	cache["speed_unlocked"] = float(snap.get("max_unlocked", 1.0)) > 1.0
 	var st: String = str(sp["text"])
 	if st != str(cache.get("sp_t", "")):
 		cache["sp_t"] = st
@@ -469,18 +496,22 @@ func show_currency_unlock_banner(display_name: String, icon_id: String, desc: St
 	_unlock_panel.modulate.a = 1.0
 	_unlock_wrap.visible = true
 	_unlock_active = true
+	sync_priority()
 
 
 func show_stage_banner(stage_num: int, stage_title_upper: String, core_count: int) -> void:
 	if _banner_wrap == null:
 		return
 	_last_announced_cores = maxi(1, core_count)
+	if _intro_active:
+		return
 	_banner_title.text = "STAGE %d: %s" % [stage_num, stage_title_upper]
-	_banner_sub.text = "SHATTER ALL %d ARMORED CORES  ·  TAB / Y   WORKSHOP" % maxi(1, core_count)
+	_banner_sub.text = "DESTROY %d CORES" % maxi(1, core_count)
 	_banner_timer = 2.6
 	_banner_panel.modulate.a = 1.0
 	_banner_wrap.visible = true
 	_banner_active = true
+	sync_priority()
 
 
 func trigger_callout(text: String, color: Color, priority: int = 1, duration: float = 0.95) -> void:
@@ -492,10 +523,12 @@ func trigger_callout(text: String, color: Color, priority: int = 1, duration: fl
 	_callout_duration = duration
 	_callout_timer = duration
 	_callout_label.text = text
+	_callout_label.modulate.a = 1.0
 	_callout_label.add_theme_color_override("font_color", color)
 	_callout_label.pivot_offset = _callout_label.size * 0.5
 	_callout_wrap.visible = true
 	_callout_active = true
+	sync_priority()
 
 
 func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScript) -> Color:
@@ -1047,7 +1080,8 @@ func _build_banners() -> void:
 	_offline_dateline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mast_row.add_child(_offline_dateline)
 	var dis_btn := _make_summary_btn("DISMISS", COL_GOLD)
-	dis_btn.custom_minimum_size = Vector2(82, 24)
+	dis_btn.custom_minimum_size = Vector2(106, 34)
+	dis_btn.add_theme_font_size_override("font_size", 14)
 	dis_btn.pressed.connect(hide_offline_banner)
 	mast_row.add_child(dis_btn)
 	_offline_title = _make_label("CREW KEEPS DEMOLITION ROLLING!", 20, COL_TEXT)
@@ -1115,12 +1149,14 @@ func _build_banners() -> void:
 
 func _build_callout_and_toast() -> void:
 	# Dynamic Upper-Skyline Callout (clear of center building silhouette & crosshair)
-	_callout_wrap = _make_center_band(0.08, 0.16)
+	_callout_wrap = _make_center_band(0.12, 0.19)
 	_callout_wrap.visible = false
-	_callout_label = _make_label("SWEET SPOT!", 34, COL_GOLD)
-	_callout_label.add_theme_constant_override("outline_size", 8)
+	_callout_label = _make_label("SWEET SPOT!", 23, COL_GOLD)
+	_callout_label.add_theme_constant_override("outline_size", 4)
 	_callout_label.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.08, 0.95))
 	_callout_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_callout_label.custom_minimum_size.x = 660
+	_callout_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_callout_wrap.add_child(_callout_label)
 
 	# Achievement Toast (bottom-right)
@@ -1197,7 +1233,7 @@ func _build_stage_intro_and_ruin_ui() -> void:
 	_intro_wrap = _make_center_band(0.72, 0.85)
 	_intro_wrap.visible = false
 	_intro_panel = PanelContainer.new()
-	_intro_panel.add_theme_stylebox_override("panel", _make_style(Color(0.038, 0.055, 0.112, 0.90), COL_GOLD, 12, 2, 28, 9, 6))
+	_intro_panel.add_theme_stylebox_override("panel", _make_style(Color(0.038, 0.055, 0.112, 0.85), Color(0.6, 0.75, 1, 0.35), 10, 1, 22, 10, 2))
 	_intro_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_intro_wrap.add_child(_intro_panel)
 	var iv := VBoxContainer.new()
