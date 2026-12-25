@@ -185,6 +185,62 @@ static func estimate_time_to_next_ascension(
 	}
 
 
+## Formats a short human-readable Buy-Until-Affordable ETA badge ("READY!", "~14s", "~2m 10s", "~1h 05m", "--").
+static func format_eta_short(eta_sec: float, can_afford: bool = false) -> String:
+	if can_afford:
+		return "READY!"
+	if is_nan(eta_sec) or is_inf(eta_sec) or eta_sec < 0.0:
+		return "--"
+	if eta_sec <= 0.5:
+		return "READY!"
+	var total: int = int(ceil(eta_sec))
+	if total < 60:
+		return "~%ds" % total
+	if total < 3600:
+		return "~%dm %02ds" % [total / 60, total % 60]
+	if total < 86400:
+		return "~%dh %02dm" % [total / 3600, (total % 3600) / 60]
+	return ">24h"
+
+
+## Read-only Ascension Preview computing exact GAIN / RETAIN / RESET values for UI cards & confirmation modal.
+static func compute_ascension_preview(econ: EconomyStateScript) -> Dictionary:
+	if econ == null:
+		return {
+			"can_ascend": false,
+			"permits_gain": 0,
+			"new_total_permits": 0,
+			"next_ascension_num": 1,
+			"starting_rookies": 1,
+			"starting_cannons": 0,
+			"starting_scrap": 200.0,
+			"veteran_blitz_mult": 1.35,
+			"retained_summary": "Core Shards, Permits, Relics, Gear, Evolutions, Prestige Tree, Synergies & Presets",
+			"reset_summary": "Current Scrap, Hired Crew & Stage/Plot Tier (back to Stage 1)",
+		}
+	var pending: int = econ.calc_pending_permits()
+	var next_asc: int = econ.total_ascensions + 1
+	var starter_lv: int = econ.get_level("asc_starter_squad")
+	var start_rookies: int = starter_lv + mini(next_asc, 3)
+	var start_cannons: int = mini(2, starter_lv) + (1 if next_asc >= 2 else 0)
+	var start_scrap: float = floor(200.0 * pow(float(next_asc), 1.45))
+	var blitz_mult: float = 1.0 + 0.35 * float(mini(next_asc, 4))
+	return {
+		"can_ascend": pending > 0,
+		"permits_gain": pending,
+		"new_total_permits": econ.total_permits_earned + pending,
+		"next_ascension_num": next_asc,
+		"starting_rookies": start_rookies,
+		"starting_cannons": start_cannons,
+		"starting_scrap": start_scrap,
+		"veteran_blitz_mult": blitz_mult,
+		"retained_summary": "Core Shards (%d), Permits, Relics (%d), Gear, Evolutions, Prestige Tree, Synergies & Presets" % [
+			econ.core_shards, econ.relics
+		],
+		"reset_summary": "Current Scrap, Hired Crew (replaced by Starting Crew) & Stage/Plot Tier (back to Stage 1)",
+	}
+
+
 # --- Pure Analytical Output Evaluators ---
 
 static func _resolve_scrap_rate(econ: EconomyStateScript, override_rate: float) -> float:

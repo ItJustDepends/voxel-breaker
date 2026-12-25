@@ -72,6 +72,7 @@ var _dugout_hq: DugoutHQ
 var _last_grid: VoxelGrid
 var _finisher_armed := false
 var _finisher_target := Vector3.ZERO
+var _flash_intensity := 1.0
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
 
@@ -265,6 +266,14 @@ func screen_to_strike_plane(screen_pos: Vector2) -> Vector2: _ensure_built(); re
 func warm_up_shaders() -> void: _ensure_built(); _chunk_view.warm_up(); _player_rig.warm_up(); _debris_vfx.warm_up()
 
 
+func set_background_throttled(throttled: bool) -> void:
+	_ensure_built(); _biome_atmo.set_background_paused(throttled)
+
+
+func apply_settings(cfg: Dictionary) -> void:
+	apply_graphics_settings(cfg)
+
+
 func apply_graphics_settings(cfg: Dictionary) -> void:
 	_ensure_built()
 	_env.glow_enabled = bool(cfg.get("bloom_enabled", true)); _env.ssao_enabled = bool(cfg.get("ssao_enabled", true))
@@ -273,6 +282,9 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 	_key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if sq == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if sq == 1 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
 	_key_light.shadow_blur = 0.30 if sq == 0 else (0.45 if sq == 1 else 0.60); _apply_shadow_distance_for_tier()
 	_debris_vfx.set_quality_tier(sq); _rubble_sim.set_quality_cap(1024 if sq == 0 else (2048 if sq == 1 else 3072))
+	var dd: float = clampf(float(cfg.get("debris_density", _debris_vfx.get_debris_density())), 0.25, 1.0)
+	var fi: float = clampf(float(cfg.get("flash_intensity", _flash_intensity)), 0.0, 1.0)
+	_flash_intensity = fi; _debris_vfx.set_vfx_scales(dd, fi)
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
 	if cfg.has("cosmetic_trail_id"): set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))
@@ -314,7 +326,8 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 	match ev_type:
 		"brick_hit":
 			var mid: int = int(ev.get("mat_id", 1)); var md: VoxelTypes.MaterialDef = VoxelPalettes.get_material(mid); var am: int = int(ev.get("audio_mat", VoxelPalettes.get_audio_mat(mid)))
-			_chunk_view.add_hit_flash(pos, 1.0); vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE, am)
+			if _flash_intensity > 0.001: _chunk_view.add_hit_flash(pos, _flash_intensity)
+			vfx.spawn_brick_hit(pos, md.color if md != null else Color.WHITE, am)
 			aud.play_brick_hit(md.kind if md != null else VoxelTypes.BrickKind.STANDARD, pos, am); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
 		"brick_break":
 			var kind: int = int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)); var mid: int = int(ev.get("mat_id", 1)); var am: int = int(ev.get("audio_mat", VoxelPalettes.get_audio_mat(mid)))
@@ -374,7 +387,9 @@ func _handle_element_event(ev: Dictionary, ev_type: String, caps: PackedInt32Arr
 			aud.play_element_fx(3, "arc", ap, 1.0, j)
 		"lightning_flyby":
 			var tp: Vector3 = ev.get("to", z); var it: float = float(ev.get("intensity", 1.0))
-			vfx.spawn_lightning_flyby(ev.get("from", z), tp, it); _chunk_view.add_hit_flash(tp, 0.55); aud.play_lightning_flyby(it, tp)
+			vfx.spawn_lightning_flyby(ev.get("from", z), tp, it)
+			if _flash_intensity > 0.001: _chunk_view.add_hit_flash(tp, 0.55 * _flash_intensity)
+			aud.play_lightning_flyby(it, tp)
 		"reaction":
 			var rn: String = str(ev.get("reaction", "OVERLOAD"))
 			vfx.spawn_reaction_burst(rn, pos, float(ev.get("radius", 2.6))); aud.play_element_fx(int(ev.get("element", 1)), rn.to_lower(), pos, 1.4, 3)

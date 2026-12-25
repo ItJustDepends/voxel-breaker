@@ -38,6 +38,8 @@ var _player_guard_pos: Vector3 = Vector3(0.0, 1.5, 2.0)
 var _rubble_sim: VoxelRubbleSimScript = null
 var _max_lights_allowed: int = MAX_BLAST_LIGHTS
 var _quality_scale: float = 1.0
+var _debris_density: float = 1.0
+var _flash_intensity: float = 1.0
 
 # 7 GPU particle systems (zero runtime node allocs, cast_shadow OFF)
 var _smoke_gpu: GPUParticles3D
@@ -151,6 +153,19 @@ func set_power_visual_tier(tier: int) -> void:
 
 func get_power_visual_tier() -> int:
 	return _power_visual_tier
+
+
+func set_vfx_scales(debris_scale: float, flash_scale: float) -> void:
+	_debris_density = clampf(debris_scale, 0.25, 1.0)
+	_flash_intensity = clampf(flash_scale, 0.0, 1.0)
+
+
+func get_debris_density() -> float:
+	return _debris_density
+
+
+func get_flash_intensity() -> float:
+	return _flash_intensity
 
 
 func set_quality_tier(tier: int) -> void:
@@ -1230,8 +1245,9 @@ func spawn_lightning_arc(from_pos: Vector3, to_pos: Vector3, color: Color = Colo
 
 func spawn_blast_light(pos: Vector3, color: Color, range_val: float, peak_energy: float, duration: float) -> void:
 	_ensure_initialized()
-	if _max_lights_allowed <= 0:
+	if _max_lights_allowed <= 0 or _flash_intensity <= 0.001:
 		return
+	var scaled_peak: float = peak_energy * _flash_intensity
 	var idx: int = _light_cursor % _max_lights_allowed
 	_light_cursor = (_light_cursor + 1) % _max_lights_allowed
 
@@ -1243,12 +1259,12 @@ func spawn_blast_light(pos: Vector3, color: Color, range_val: float, peak_energy
 	omni.position = pos
 	omni.light_color = color
 	omni.omni_range = maxf(4.0, range_val)
-	omni.light_energy = peak_energy
+	omni.light_energy = scaled_peak
 	omni.visible = true
 
 	_light_age[idx] = 0.0
 	_light_inv_dur[idx] = 1.0 / maxf(0.05, duration)
-	_light_peak[idx] = peak_energy
+	_light_peak[idx] = scaled_peak
 
 
 func spawn_golden_burst(pos: Vector3) -> void:
@@ -1942,6 +1958,9 @@ func _write_arc_transform(idx: int, thick_mult: float) -> void:
 
 
 func _spawn_flash_core(pos: Vector3, max_scale: float, duration: float, color: Color) -> void:
+	if _flash_intensity <= 0.001:
+		return
+	var scaled_col := Color(color.r * _flash_intensity, color.g * _flash_intensity, color.b * _flash_intensity, color.a)
 	var idx: int
 	if _flash_active < MAX_FLASH_CORES:
 		idx = _flash_active
@@ -1952,8 +1971,8 @@ func _spawn_flash_core(pos: Vector3, max_scale: float, duration: float, color: C
 	_flash_max_sc[idx] = maxf(0.5, max_scale)
 	_flash_age[idx] = 0.0
 	_flash_inv_dur[idx] = 1.0 / maxf(0.05, duration)
-	_flash_color[idx] = color
-	_flash_mm.set_instance_color(idx, color)
+	_flash_color[idx] = scaled_col
+	_flash_mm.set_instance_color(idx, scaled_col)
 	_flash_mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY * 0.35, pos))
 	_flash_mm.visible_instance_count = _flash_active
 
@@ -2007,6 +2026,8 @@ func _tick_shockwaves(dt: float) -> void:
 
 
 func _spawn_shockwave(pos: Vector3, normal: Vector3, max_radius: float, duration: float, color: Color) -> void:
+	if _flash_intensity <= 0.001:
+		return
 	var idx: int = _ring_cursor
 	_ring_cursor = (_ring_cursor + 1) % MAX_SHOCKWAVES
 	if _ring_active[idx] == 0:
@@ -2023,7 +2044,8 @@ func _spawn_shockwave(pos: Vector3, normal: Vector3, max_radius: float, duration
 	ring.scale = Vector3(0.28, 1.0, 0.28)
 	ring.visible = true
 
-	_ring_mats[idx].albedo_color = color
+	var scaled_c := Color(color.r, color.g, color.b, color.a * _flash_intensity)
+	_ring_mats[idx].albedo_color = scaled_c
 	_ring_age[idx] = 0.0
 	_ring_inv_dur[idx] = 1.0 / maxf(0.02, duration)
 	_ring_max_radius[idx] = max_radius
@@ -2125,4 +2147,4 @@ func _can_spawn_smoke(pos: Vector3) -> bool:
 
 
 func _scaled_count(base: int) -> int:
-	return maxi(1, int(round(float(base) * _quality_scale)))
+	return maxi(1, int(round(float(base) * _quality_scale * _debris_density)))

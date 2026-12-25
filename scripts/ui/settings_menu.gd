@@ -21,6 +21,9 @@ signal quit_requested
 signal hide_contract_offers_toggled(hidden: bool)
 signal damage_density_changed(density: int)
 signal camera_shake_changed(scale: float)
+signal debris_density_changed(val: float)
+signal flash_intensity_changed(val: float)
+signal background_perf_toggled(enabled: bool)
 signal colorblind_toggled(enabled: bool)
 signal cinematics_toggled(enabled: bool)
 signal cosmetic_trail_selected(trail_id: String)
@@ -55,6 +58,11 @@ var _colorblind_chk: CheckButton
 var _cinematics_chk: CheckButton
 var _shake_slider: HSlider
 var _shake_pct: Label
+var _debris_slider: HSlider
+var _debris_pct: Label
+var _flash_slider: HSlider
+var _flash_pct: Label
+var _bg_perf_chk: CheckButton
 var _trail_btns: Dictionary = {} # trail_id -> Button
 var _save_io_input: LineEdit
 var _save_io_status: Label
@@ -259,6 +267,16 @@ func _sync_from_manager() -> void:
 	_bloom_chk.button_pressed = bool(cfg.get("bloom_enabled", true))
 	_ssao_chk.button_pressed = bool(cfg.get("ssao_enabled", true))
 	_shadow_opt.selected = clampi(int(cfg.get("shadow_quality", 2)), 0, 2)
+	if _bg_perf_chk != null:
+		_bg_perf_chk.button_pressed = bool(cfg.get("background_perf_mode", true))
+	if _debris_slider != null:
+		var dd: float = clampf(float(cfg.get("debris_density", 1.0)), 0.25, 1.0)
+		_debris_slider.value = dd
+		_debris_pct.text = "%d%%" % int(round(dd * 100.0))
+	if _flash_slider != null:
+		var fi: float = clampf(float(cfg.get("flash_intensity", 1.0)), 0.0, 1.0)
+		_flash_slider.value = fi
+		_flash_pct.text = "%d%%" % int(round(fi * 100.0))
 	if _tempo_opt != null:
 		_tempo_opt.selected = clampi(int(cfg.get("gameplay_tempo", 1)), 0, 2)
 
@@ -384,11 +402,11 @@ func _build_ui() -> void:
 
 
 func _build_display_section(left: VBoxContainer) -> void:
-	var gfx_v := _make_section(left, "upg_expand", "DISPLAY & GRAPHICS")
+	var gfx_v := _make_section(left, "upg_expand", "DISPLAY & PERFORMANCE")
 	var gfx_grid := GridContainer.new()
 	gfx_grid.columns = 2
-	gfx_grid.add_theme_constant_override("h_separation", 20)
-	gfx_grid.add_theme_constant_override("v_separation", 6)
+	gfx_grid.add_theme_constant_override("h_separation", 18)
+	gfx_grid.add_theme_constant_override("v_separation", 4)
 	gfx_v.add_child(gfx_grid)
 
 	gfx_grid.add_child(_make_row_label("Window Mode"))
@@ -440,62 +458,97 @@ func _build_display_section(left: VBoxContainer) -> void:
 	_shadow_opt.item_selected.connect(func(idx: int) -> void: _apply_setting("shadow_quality", idx))
 	gfx_grid.add_child(_shadow_opt)
 
-	gfx_grid.add_child(_make_row_label("Camera Shake"))
-	var shake_row := HBoxContainer.new()
-	shake_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	shake_row.add_theme_constant_override("separation", 8)
-	gfx_grid.add_child(shake_row)
-	_shake_slider = HSlider.new()
-	_shake_slider.min_value = 0.0
-	_shake_slider.max_value = 1.0
-	_shake_slider.step = 0.05
-	_shake_slider.value = 1.0
-	_shake_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_shake_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	gfx_grid.add_child(_make_row_label("Background Perf (15 FPS)"))
+	_bg_perf_chk = CheckButton.new()
+	_bg_perf_chk.button_pressed = true
+	_bg_perf_chk.toggled.connect(func(on: bool) -> void:
+		_apply_setting("background_perf_mode", on)
+		if not _syncing_ui:
+			background_perf_toggled.emit(on)
+	)
+	gfx_grid.add_child(_bg_perf_chk)
+
+	var vfx_v := _make_section(left, "ball_fire", "VFX & CLARITY")
+	var vfx_grid := GridContainer.new()
+	vfx_grid.columns = 2
+	vfx_grid.add_theme_constant_override("h_separation", 18)
+	vfx_grid.add_theme_constant_override("v_separation", 4)
+	vfx_v.add_child(vfx_grid)
+
+	vfx_grid.add_child(_make_row_label("Debris Density"))
+	var deb_row := _make_pct_slider_row(0.25, 1.0, 0.05, 1.0)
+	_debris_slider = deb_row["slider"]
+	_debris_pct = deb_row["pct"]
+	_debris_slider.value_changed.connect(func(val: float) -> void:
+		_debris_pct.text = "%d%%" % int(round(val * 100.0))
+		_apply_setting("debris_density", val)
+		if not _syncing_ui:
+			debris_density_changed.emit(val)
+	)
+	vfx_grid.add_child(deb_row["row"])
+
+	vfx_grid.add_child(_make_row_label("Impact Flashes"))
+	var fl_row := _make_pct_slider_row(0.0, 1.0, 0.05, 1.0)
+	_flash_slider = fl_row["slider"]
+	_flash_pct = fl_row["pct"]
+	_flash_slider.value_changed.connect(func(val: float) -> void:
+		_flash_pct.text = "%d%%" % int(round(val * 100.0))
+		_apply_setting("flash_intensity", val)
+		if not _syncing_ui:
+			flash_intensity_changed.emit(val)
+	)
+	vfx_grid.add_child(fl_row["row"])
+
+	vfx_grid.add_child(_make_row_label("Screen Shake"))
+	var sh_row := _make_pct_slider_row(0.0, 1.0, 0.05, 1.0)
+	_shake_slider = sh_row["slider"]
+	_shake_pct = sh_row["pct"]
 	_shake_slider.value_changed.connect(func(val: float) -> void:
 		_shake_pct.text = "%d%%" % int(round(val * 100.0))
 		if not _syncing_ui:
 			camera_shake_changed.emit(val)
 	)
-	shake_row.add_child(_shake_slider)
-	_shake_pct = _make_label("100%", 13, COL_TEXT)
-	_shake_pct.custom_minimum_size = Vector2(44, 0)
-	_shake_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	shake_row.add_child(_shake_pct)
+	vfx_grid.add_child(sh_row["row"])
 
-	gfx_grid.add_child(_make_row_label("Destruction Cinematics"))
-	_cinematics_chk = CheckButton.new()
-	_cinematics_chk.button_pressed = true
-	_cinematics_chk.toggled.connect(func(on: bool) -> void:
+	vfx_grid.add_child(_make_row_label("Damage Numbers"))
+	_dmg_density_opt = OptionButton.new()
+	_dmg_density_opt.add_item("Off", 0)
+	_dmg_density_opt.add_item("Compact", 1)
+	_dmg_density_opt.add_item("Full", 2)
+	_dmg_density_opt.selected = 2
+	_dmg_density_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dmg_density_opt.item_selected.connect(func(idx: int) -> void:
 		if not _syncing_ui:
-			cinematics_toggled.emit(on)
+			damage_density_changed.emit(clampi(idx, 0, 2))
 	)
-	gfx_grid.add_child(_cinematics_chk)
+	vfx_grid.add_child(_dmg_density_opt)
 
-	_lang_lbl = _make_row_label(tr("UI_LANGUAGE"))
-	gfx_grid.add_child(_lang_lbl)
-	_lang_opt = OptionButton.new()
-	for i: int in range(ReleaseConfigScript.SUPPORTED_LOCALES.size()):
-		var loc: String = ReleaseConfigScript.SUPPORTED_LOCALES[i]
-		_lang_opt.add_item(ReleaseConfigScript.get_locale_label(loc), i)
-	_lang_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lang_opt.item_selected.connect(func(idx: int) -> void:
-		if _syncing_ui:
-			return
-		var mgr := _get_manager()
-		if mgr != null and idx >= 0 and idx < ReleaseConfigScript.SUPPORTED_LOCALES.size():
-			mgr.set_language(ReleaseConfigScript.SUPPORTED_LOCALES[idx], true)
-			_refresh_localized_texts()
-	)
-	gfx_grid.add_child(_lang_opt)
+
+func _make_pct_slider_row(min_v: float, max_v: float, step_v: float, init_v: float) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 8)
+	var sl := HSlider.new()
+	sl.min_value = min_v
+	sl.max_value = max_v
+	sl.step = step_v
+	sl.value = init_v
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(sl)
+	var pct := _make_label("%d%%" % int(round(init_v * 100.0)), 13, COL_TEXT)
+	pct.custom_minimum_size = Vector2(44, 0)
+	pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(pct)
+	return {"row": row, "slider": sl, "pct": pct}
 
 
 func _build_gameplay_section(right: VBoxContainer) -> void:
 	var gp_v := _make_section(right, "tempo", "GAMEPLAY & TEMPO")
 	var gp_grid := GridContainer.new()
 	gp_grid.columns = 2
-	gp_grid.add_theme_constant_override("h_separation", 20)
-	gp_grid.add_theme_constant_override("v_separation", 6)
+	gp_grid.add_theme_constant_override("h_separation", 18)
+	gp_grid.add_theme_constant_override("v_separation", 4)
 	gp_v.add_child(gp_grid)
 
 	gp_grid.add_child(_make_row_label("Gameplay Tempo [F1-F3]"))
@@ -516,19 +569,6 @@ func _build_gameplay_section(right: VBoxContainer) -> void:
 	)
 	gp_grid.add_child(_hide_contracts_chk)
 
-	gp_grid.add_child(_make_row_label("Damage Numbers"))
-	_dmg_density_opt = OptionButton.new()
-	_dmg_density_opt.add_item("Off", 0)
-	_dmg_density_opt.add_item("Compact", 1)
-	_dmg_density_opt.add_item("Full", 2)
-	_dmg_density_opt.selected = 2
-	_dmg_density_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_dmg_density_opt.item_selected.connect(func(idx: int) -> void:
-		if not _syncing_ui:
-			damage_density_changed.emit(clampi(idx, 0, 2))
-	)
-	gp_grid.add_child(_dmg_density_opt)
-
 	gp_grid.add_child(_make_row_label("Colorblind Glyphs"))
 	_colorblind_chk = CheckButton.new()
 	_colorblind_chk.button_pressed = false
@@ -537,6 +577,32 @@ func _build_gameplay_section(right: VBoxContainer) -> void:
 			colorblind_toggled.emit(on)
 	)
 	gp_grid.add_child(_colorblind_chk)
+
+	gp_grid.add_child(_make_row_label("Destruction Cinematics"))
+	_cinematics_chk = CheckButton.new()
+	_cinematics_chk.button_pressed = true
+	_cinematics_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui:
+			cinematics_toggled.emit(on)
+	)
+	gp_grid.add_child(_cinematics_chk)
+
+	_lang_lbl = _make_row_label(tr("UI_LANGUAGE"))
+	gp_grid.add_child(_lang_lbl)
+	_lang_opt = OptionButton.new()
+	for i: int in range(ReleaseConfigScript.SUPPORTED_LOCALES.size()):
+		var loc: String = ReleaseConfigScript.SUPPORTED_LOCALES[i]
+		_lang_opt.add_item(ReleaseConfigScript.get_locale_label(loc), i)
+	_lang_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lang_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui:
+			return
+		var mgr := _get_manager()
+		if mgr != null and idx >= 0 and idx < ReleaseConfigScript.SUPPORTED_LOCALES.size():
+			mgr.set_language(ReleaseConfigScript.SUPPORTED_LOCALES[idx], true)
+			_refresh_localized_texts()
+	)
+	gp_grid.add_child(_lang_opt)
 
 
 func _build_audio_section(right: VBoxContainer) -> void:
@@ -633,7 +699,7 @@ func _style_settings_controls(body: Control) -> void:
 	for node: Node in body.find_children("*", "Control", true, false):
 		if node is BaseButton or node is HSlider:
 			node.add_theme_stylebox_override("focus", Club.focus_ring())
-			node.custom_minimum_size.y = 32
+			node.custom_minimum_size.y = 26
 		if node is CheckButton:
 			var toggle := node as CheckButton
 			toggle.text = "On" if toggle.button_pressed else "Off"

@@ -1593,6 +1593,88 @@ func _run_all() -> void:
 		% [str(codex19_ok), str(syn_disc_hud_ok), str(syn_rep_world_only_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 20: Batting Cage Sandbox Seam, VFX/BG-Perf Sliders & QoL Suite
+	# ==========================================================================
+	# 1) SettingsManager VFX sliders (debris_density, flash_intensity) & Background Perf throttle
+	settings_mgr.call("set_setting", "debris_density", 0.5, false)
+	settings_mgr.call("set_setting", "flash_intensity", 0.0, false)
+	settings_mgr.call("set_setting", "background_perf_mode", true, false)
+	main.arena.apply_settings(settings_mgr.call("get_settings"))
+	main.arena.set_background_throttled(true)
+	var vfx_m20_ok: bool = (
+		is_equal_approx(vfx14.get_debris_density(), 0.5)
+		and is_equal_approx(vfx14.get_flash_intensity(), 0.0)
+		and main.arena.get_biome_atmosphere().is_background_paused()
+	)
+	main.arena.set_background_throttled(false)
+	settings_mgr.call("set_setting", "debris_density", 1.0, false)
+	settings_mgr.call("set_setting", "flash_intensity", 1.0, false)
+	main.arena.apply_settings(settings_mgr.call("get_settings"))
+	_check(
+		vfx_m20_ok and not main.arena.get_biome_atmosphere().is_background_paused(),
+		"M20 VFX Sliders & Background Perf Mode: debris=0.5 flash=0.0 bgPaused=true->false (0 leaks)"
+	)
+
+	# 2) BattingCagePanel & Main Mode Seam (Museum launch -> A vs B -> Reset -> Clean Exit to Career)
+	main.museum_panel.batting_cage_requested.emit()
+	await process_frame
+	var cage_panel: CanvasLayer = main.panel_deck.batting_cage_panel
+	var cage_enter_ok: bool = (
+		cage_panel != null
+		and main.sim.batting_cage.active
+		and cage_panel.is_cage_active()
+	)
+	if cage_panel != null:
+		main.sim.batting_cage.dps = 120.0
+		main.sim.batting_cage.voxels_per_sec = 40.0
+		cage_panel.capture_baseline_requested.emit()
+		cage_panel.reset_structure_requested.emit()
+		main.sim.batting_cage.dps = 180.0
+		main.sim.batting_cage.voxels_per_sec = 60.0
+		await process_frame
+		cage_panel.exit_cage_requested.emit()
+		await process_frame
+	var cage_exit_ok: bool = (
+		not main.sim.batting_cage.active
+		and main.mode_ctrl.is_career_mode()
+		and (cage_panel == null or not cage_panel.is_cage_active())
+	)
+	_check(
+		cage_enter_ok and cage_exit_ok,
+		"M20 BattingCagePanel & Main Mode Seam: launch=%s exitToCareer=%s (0 leaks)"
+		% [str(cage_enter_ok), str(cage_exit_ok)]
+	)
+
+	# 3) QoL UI Signals & Display (ShopDrawer PIN/+Q, Prestige Queue, Museum Presets, HUD Pinned Tracker, SettingsMenu VFX)
+	main.shop_drawer.upgrade_pin_toggled.emit("upg_ball_dmg")
+	main.sim.phase = VoxelTypes.GamePhase.PLAYING
+	main.hud.update_from_sim(main.sim, [])
+	var pin_ui_ok: bool = main.sim.economy.is_upgrade_pinned("upg_ball_dmg")
+	main.shop_drawer.upgrade_pin_toggled.emit("upg_ball_dmg")
+	main.hud.update_from_sim(main.sim, [])
+
+	main.shop_drawer.upgrade_queue_added.emit("crew_rookie_batter")
+	var q_ui_ok: bool = main.sim.auto_foreman.purchase_queue.has("crew_rookie_batter")
+	main.prestige_panel.foreman_queue_cleared.emit()
+	q_ui_ok = q_ui_ok and main.sim.auto_foreman.purchase_queue.is_empty()
+
+	main.museum_panel.preset_save_requested.emit(0)
+	main.museum_panel.preset_load_requested.emit(0)
+	var preset_ui_ok: bool = (main.sim.economy.get_build_presets().size() == 3)
+
+	main.settings_menu.debris_density_changed.emit(0.75)
+	main.settings_menu.flash_intensity_changed.emit(0.5)
+	var set_ui_ok: bool = (is_equal_approx(vfx14.get_debris_density(), 0.75) and is_equal_approx(vfx14.get_flash_intensity(), 0.5))
+	main.settings_menu.debris_density_changed.emit(1.0)
+	main.settings_menu.flash_intensity_changed.emit(1.0)
+	await process_frame
+	_check(
+		pin_ui_ok and q_ui_ok and preset_ui_ok and set_ui_ok,
+		"M20 QoL UI Wiring: pinHUD=%s queue=%s presets=%s settingsVFX=%s (0 leaks)"
+		% [str(pin_ui_ok), str(q_ui_ok), str(preset_ui_ok), str(set_ui_ok)]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

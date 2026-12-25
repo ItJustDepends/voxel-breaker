@@ -11,6 +11,7 @@ const BUY_MODE_ONE: int = 1
 const BUY_MODE_NEXT_MILESTONE: int = -2
 const VALID_PRIORITIES: PackedStringArray = ["balanced", "crew", "balls", "elemental", "expansion"]
 const VALID_CREW_PREFS: PackedStringArray = ["all", "batters", "cannons", "drones", "specialists"]
+const MAX_QUEUE_LEN: int = 8
 
 const CREW_GROUP_MAP: Dictionary = {
 	"batters": ["crew_rookie_batter", "crew_pro_slugger"],
@@ -27,6 +28,7 @@ var preferred_crew: String = "all"
 var auto_stage_advance: bool = true
 var auto_refinery_enabled: bool = false
 var refinery_scrap_threshold: float = 500000.0
+var purchase_queue: Array[String] = []
 
 var _tick_accum: float = 0.0
 
@@ -41,6 +43,7 @@ static func default_config() -> Dictionary:
 		"auto_stage_advance": true,
 		"auto_refinery_enabled": false,
 		"refinery_scrap_threshold": 500000.0,
+		"purchase_queue": [],
 	}
 
 
@@ -64,7 +67,45 @@ static func sanitize_config(raw: Dictionary) -> Dictionary:
 	if is_nan(rthresh) or is_inf(rthresh):
 		rthresh = 500000.0
 	cfg["refinery_scrap_threshold"] = maxf(1000.0, rthresh)
+	var clean_q: Array[String] = []
+	var raw_q: Variant = raw.get("purchase_queue", [])
+	if raw_q is Array:
+		for item: Variant in (raw_q as Array):
+			if clean_q.size() >= MAX_QUEUE_LEN:
+				break
+			var uid: String = str(item).strip_edges()
+			if _is_queueable_upgrade(uid):
+				clean_q.append(uid)
+	cfg["purchase_queue"] = clean_q
 	return cfg
+
+
+static func _is_queueable_upgrade(id: String) -> bool:
+	if id.is_empty():
+		return false
+	var entry: Dictionary = EconomyCatalogScript.get_entry(id)
+	if entry.is_empty() or bool(entry.get("is_refinery", false)):
+		return false
+	return str(entry.get("tab", "")) != "ASCEND"
+
+
+func enqueue_upgrade(id: String) -> bool:
+	var uid: String = id.strip_edges()
+	if purchase_queue.size() >= MAX_QUEUE_LEN or not _is_queueable_upgrade(uid):
+		return false
+	purchase_queue.append(uid)
+	return true
+
+
+func dequeue_at(idx: int) -> bool:
+	if idx < 0 or idx >= purchase_queue.size():
+		return false
+	purchase_queue.remove_at(idx)
+	return true
+
+
+func clear_queue() -> void:
+	purchase_queue.clear()
 
 
 func is_unlocked(econ: Variant) -> bool:
@@ -100,6 +141,32 @@ func step(econ: Variant, dt: float) -> Array[Dictionary]:
 
 
 func _try_auto_buy_best(econ: Variant) -> Dictionary:
+	# Honor explicit player Purchase Queue first (holds Scrap until head is affordable)
+	while not purchase_queue.is_empty():
+		var head_id: String = purchase_queue[0]
+		var entry: Dictionary = EconomyCatalogScript.get_entry(head_id)
+		var max_lv: int = int(entry.get("max_level", 0)) if not entry.is_empty() else 0
+		if not _is_queueable_upgrade(head_id) or (max_lv > 0 and econ.get_level(head_id) >= max_lv):
+			purchase_queue.remove_at(0)
+			continue
+		var q_quote: Dictionary = econ.get_buy_quote(head_id, BUY_MODE_ONE)
+		if not bool(q_quote.get("can_afford", false)) or not _within_reserve(econ, q_quote.get("costs", {})):
+			return {}
+		var q_res: Dictionary = econ.try_buy(head_id, BUY_MODE_ONE)
+		if not bool(q_res.get("ok", false)):
+			return {}
+		purchase_queue.remove_at(0)
+		return {
+			"type": "foreman_auto_buy",
+			"id": head_id,
+			"name": str(entry.get("name", head_id)),
+			"bought": int(q_res.get("bought", 1)),
+			"new_level": int(q_res.get("new_level", 0)),
+			"currency": str(q_res.get("currency", "scrap")),
+			"cost": float(q_res.get("cost", 0.0)),
+			"from_queue": true,
+		}
+
 	var best_id: String = ""
 	var best_name: String = ""
 	var best_mode: int = BUY_MODE_ONE
@@ -225,6 +292,7 @@ func to_dict() -> Dictionary:
 		"auto_stage_advance": auto_stage_advance,
 		"auto_refinery_enabled": auto_refinery_enabled,
 		"refinery_scrap_threshold": refinery_scrap_threshold,
+		"purchase_queue": purchase_queue.duplicate(),
 	})
 
 
@@ -238,4 +306,7 @@ func from_dict(d: Dictionary) -> void:
 	auto_stage_advance = bool(cfg["auto_stage_advance"])
 	auto_refinery_enabled = bool(cfg["auto_refinery_enabled"])
 	refinery_scrap_threshold = float(cfg["refinery_scrap_threshold"])
+	purchase_queue.clear()
+	for qid: Variant in (cfg["purchase_queue"] as Array):
+		purchase_queue.append(str(qid))
 	_tick_accum = 0.0

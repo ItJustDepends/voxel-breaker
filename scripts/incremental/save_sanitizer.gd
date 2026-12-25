@@ -414,6 +414,8 @@ static func _sanitize_meta_sections(
 		"characters_unlocked": chars_unlocked,
 		"active_character_id": active_char,
 		"trials_completed": _sanitize_trials_completed(raw_econ.get("trials_completed", src.get("trials_completed", []))),
+		"pinned_upgrades": _sanitize_pinned_upgrades(raw_econ.get("pinned_upgrades", src.get("pinned_upgrades", []))),
+		"build_presets": _sanitize_build_presets(raw_econ.get("build_presets", src.get("build_presets", []))),
 	}
 
 
@@ -463,6 +465,8 @@ static func _build_clean_econ(
 		"characters_unlocked": meta["characters_unlocked"],
 		"active_character_id": meta["active_character_id"],
 		"trials_completed": meta["trials_completed"],
+		"pinned_upgrades": meta["pinned_upgrades"],
+		"build_presets": meta["build_presets"],
 		"levels": meta["levels"],
 	}
 
@@ -503,6 +507,8 @@ static func _build_clean_payload(
 		"characters_unlocked": (meta["characters_unlocked"] as Array[String]).duplicate(),
 		"active_character_id": meta["active_character_id"],
 		"trials_completed": (meta["trials_completed"] as Array[String]).duplicate(),
+		"pinned_upgrades": (meta["pinned_upgrades"] as Array[String]).duplicate(),
+		"build_presets": (meta["build_presets"] as Array).duplicate(true),
 		"settings": meta["settings"],
 		"economy": clean_econ,
 	}
@@ -730,7 +736,83 @@ static func _sanitize_foreman_config(val: Variant) -> Dictionary:
 		"auto_stage_advance": bool(src.get("auto_stage_advance", true)),
 		"auto_refinery_enabled": bool(src.get("auto_refinery_enabled", false)),
 		"refinery_scrap_threshold": thresh,
+		"purchase_queue": _sanitize_queue_list(src.get("purchase_queue", [])),
 	}
+
+
+static func _is_valid_queue_id(uid: String) -> bool:
+	if uid.is_empty():
+		return false
+	var entry: Dictionary = EconomyCatalogScript.get_entry(uid)
+	return not entry.is_empty() and not bool(entry.get("is_refinery", false)) and str(entry.get("tab", "")) != "ASCEND"
+
+
+static func _sanitize_queue_list(raw_q: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if not (raw_q is Array):
+		return out
+	for item: Variant in (raw_q as Array):
+		if out.size() >= 8 or item == null:
+			break
+		var uid: String = str(item).strip_edges()
+		if _is_valid_queue_id(uid):
+			out.append(uid)
+	return out
+
+
+static func _sanitize_pinned_upgrades(val: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if not (val is Array):
+		return out
+	for item: Variant in (val as Array):
+		if out.size() >= 2 or item == null:
+			break
+		var uid: String = str(item).strip_edges()
+		if _is_valid_queue_id(uid) and not out.has(uid):
+			out.append(uid)
+	return out
+
+
+static func _sanitize_build_presets(val: Variant) -> Array:
+	var out: Array = []
+	if not (val is Array):
+		return out
+	for item: Variant in (val as Array):
+		if out.size() >= 3:
+			break
+		if not (item is Dictionary) or (item as Dictionary).is_empty():
+			out.append({})
+			continue
+		var p: Dictionary = item as Dictionary
+		var cid: String = str(p.get("character_id", "slugger")).strip_edges().to_lower()
+		if not VALID_CHARACTER_IDS.has(cid):
+			cid = "slugger"
+		var prio: String = str(p.get("foreman_priority", "balanced")).strip_edges().to_lower()
+		if not VALID_FOREMAN_PRIORITIES.has(prio):
+			prio = "balanced"
+		var gear_clean: Dictionary = {}
+		if p.get("equipped_gear") is Dictionary:
+			for gk: Variant in (p["equipped_gear"] as Dictionary).keys():
+				var sk: String = str(gk).strip_edges().to_lower()
+				var iid: String = str((p["equipped_gear"] as Dictionary)[gk]).strip_edges().to_lower()
+				if VALID_EQUIPMENT_SLOTS.has(sk) and EQUIPMENT_ITEM_SLOTS.has(iid) and str(EQUIPMENT_ITEM_SLOTS[iid]) == sk:
+					gear_clean[sk] = iid
+		var evo_clean: Dictionary = {}
+		if p.get("active_evolutions") is Dictionary:
+			for ek: Variant in (p["active_evolutions"] as Dictionary).keys():
+				var eid: String = str((p["active_evolutions"] as Dictionary)[ek]).strip_edges().to_lower()
+				if EVOLUTION_ID_ELEMENTS.has(eid):
+					evo_clean[str(int(EVOLUTION_ID_ELEMENTS[eid]))] = eid
+		out.append({
+			"label": str(p.get("label", "Preset %d" % (out.size() + 1))).strip_edges().left(24),
+			"character_id": cid,
+			"equipped_gear": gear_clean,
+			"active_evolutions": evo_clean,
+			"foreman_priority": prio,
+			"foreman_reserve_pct": _sanitize_clamped_float(p.get("foreman_reserve_pct", 0.20), 0.0, 0.80, 0.20),
+			"foreman_queue": _sanitize_queue_list(p.get("foreman_queue", [])),
+		})
+	return out
 
 
 static func _sanitize_equipment_owned(val: Variant) -> Array[String]:

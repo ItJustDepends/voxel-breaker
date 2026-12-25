@@ -6,6 +6,7 @@ extends CanvasLayer
 ## Sub-tab 1: Programmable Auto-Foreman rules console. Crisp at 1280x800; every fn <= 150 lines.
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
@@ -15,6 +16,8 @@ const Club := preload("res://scripts/ui/clubhouse.gd")
 signal prestige_node_buy_requested(node_id: String)
 signal prestige_respec_requested
 signal foreman_config_changed(cfg: Dictionary)
+signal foreman_queue_removed(idx: int)
+signal foreman_queue_cleared
 signal closed
 
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
@@ -57,6 +60,10 @@ var _fm_adv_chk: CheckButton
 var _fm_ref_chk: CheckButton
 var _fm_ref_thresh_opt: OptionButton
 var _fm_status_lbl: Label
+var _fm_queue_hdr_lbl: Label
+var _fm_queue_box: GridContainer
+var _fm_queue_clear_btn: Button
+var _last_queue_sig: String = "__init__"
 
 var _sb_card_locked: StyleBoxFlat
 var _sb_card_avail: StyleBoxFlat
@@ -235,7 +242,42 @@ func _refresh_foreman_controls(econ: EconomyStateScript) -> void:
 		else ("STATUS: STANDBY — Toggle Enable to automate purchases" if unlocked else "STATUS: LOCKED — Ascend 1x or unlock Auto-Foreman")
 	)
 	_fm_status_lbl.add_theme_color_override("font_color", COL_GREEN if (unlocked and bool(cfg["enabled"])) else COL_MUTED)
+	_refresh_foreman_queue(cfg.get("purchase_queue", []))
 	_syncing_foreman = false
+
+
+func _refresh_foreman_queue(queue_v: Variant) -> void:
+	if _fm_queue_hdr_lbl == null or _fm_queue_box == null:
+		return
+	var q: Array = queue_v as Array if queue_v is Array else []
+	var sig: String = "|".join(PackedStringArray(q.map(func(x: Variant) -> String: return str(x))))
+	_fm_queue_hdr_lbl.text = "PURCHASE QUEUE (%d / 8)  ·  Foreman holds Scrap for head target" % q.size()
+	if _fm_queue_clear_btn != null:
+		_fm_queue_clear_btn.disabled = q.is_empty()
+	if sig == _last_queue_sig:
+		return
+	_last_queue_sig = sig
+	for ch: Node in _fm_queue_box.get_children():
+		ch.queue_free()
+	if q.is_empty():
+		_fm_queue_box.add_child(Club.label("Queue empty — click [+Q] on any Shop card to prioritize it.", 11, COL_MUTED))
+		return
+	for i: int in range(mini(q.size(), 8)):
+		var uid: String = str(q[i])
+		var entry: Dictionary = EconomyCatalogScript.get_entry(uid)
+		var nm: String = str(entry.get("name", uid))
+		var row := HBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 6)
+		var lbl := Club.label("%d. %s" % [i + 1, nm], 12, COL_GOLD if i == 0 else Club.PAPER)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var rm := Club.button("×", Vector2(28, 22), 11)
+		rm.focus_mode = Control.FOCUS_NONE
+		var idx_copy: int = i
+		rm.pressed.connect(func() -> void: foreman_queue_removed.emit(idx_copy))
+		row.add_child(rm)
+		_fm_queue_box.add_child(row)
 
 
 func _emit_foreman_config() -> void:
@@ -407,7 +449,7 @@ func _build_foreman_page(parent: VBoxContainer) -> void:
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 24)
-	grid.add_theme_constant_override("v_separation", 10)
+	grid.add_theme_constant_override("v_separation", 6)
 	box.add_child(grid)
 
 	grid.add_child(Club.label("Enable Programmable Foreman", 14, Club.PAPER))
@@ -479,3 +521,26 @@ func _build_foreman_page(parent: VBoxContainer) -> void:
 
 	_fm_status_lbl = Club.label("STATUS: STANDBY", 13, COL_MUTED)
 	fp.add_child(_fm_status_lbl)
+
+	var q_panel := PanelContainer.new()
+	q_panel.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.LINE, 12, 8, 1))
+	fp.add_child(q_panel)
+	var qv := VBoxContainer.new()
+	qv.add_theme_constant_override("separation", 6)
+	q_panel.add_child(qv)
+	var qhdr := HBoxContainer.new()
+	qhdr.add_theme_constant_override("separation", 8)
+	qv.add_child(qhdr)
+	_fm_queue_hdr_lbl = Club.label("PURCHASE QUEUE (0 / 8)", 12, COL_GOLD)
+	_fm_queue_hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	qhdr.add_child(_fm_queue_hdr_lbl)
+	_fm_queue_clear_btn = Club.button("Clear Queue", Vector2(106, 26), 11)
+	_fm_queue_clear_btn.focus_mode = Control.FOCUS_NONE
+	_fm_queue_clear_btn.disabled = true
+	_fm_queue_clear_btn.pressed.connect(func() -> void: foreman_queue_cleared.emit())
+	qhdr.add_child(_fm_queue_clear_btn)
+	_fm_queue_box = GridContainer.new()
+	_fm_queue_box.columns = 2
+	_fm_queue_box.add_theme_constant_override("h_separation", 14)
+	_fm_queue_box.add_theme_constant_override("v_separation", 4)
+	qv.add_child(_fm_queue_box)

@@ -22,6 +22,9 @@ signal unequip_slot_requested(slot: String)
 signal play_sample_vox_requested
 signal play_custom_vox_path_requested(path: String)
 signal open_stage_editor_requested
+signal batting_cage_requested
+signal preset_save_requested(slot_idx: int)
+signal preset_load_requested(slot_idx: int)
 signal character_unlock_requested(char_id: String)
 signal character_select_requested(char_id: String)
 signal closed
@@ -53,6 +56,7 @@ var _pages: Array[Control] = []
 
 # Sub-tab 0: Equipment refs
 var _slot_rows: Dictionary = {} # slot -> {"active_lbl": Label, "desc_lbl": Label, "unequip_btn": Button, "item_btns": Dictionary}
+var _preset_slots: Array[Dictionary] = [] # [{"lbl": Label, "save_btn": Button, "load_btn": Button}]
 
 # Sub-tab 1: Museum refs
 var _museum_pct_lbl: Label
@@ -156,6 +160,18 @@ func refresh(econ: EconomyStateScript, workshop_entries: Array[Dictionary] = [])
 
 
 func _refresh_equipment(econ: EconomyStateScript) -> void:
+	var presets_v: Variant = econ.get("build_presets") if "build_presets" in econ else []
+	var presets: Array = presets_v as Array if presets_v is Array else []
+	for i: int in range(_preset_slots.size()):
+		var p_ref: Dictionary = _preset_slots[i]
+		var plbl: Label = p_ref["lbl"]
+		var lbtn: Button = p_ref["load_btn"]
+		var pdata: Dictionary = presets[i] as Dictionary if (i < presets.size() and presets[i] is Dictionary) else {}
+		var has_saved: bool = not pdata.is_empty() and bool(pdata.get("saved", not str(pdata.get("character_id", "")).is_empty()))
+		var tag: String = str(pdata.get("label", "P%d" % (i + 1))) if has_saved else ("P%d (Empty)" % (i + 1))
+		plbl.text = tag
+		plbl.add_theme_color_override("font_color", COL_GOLD if has_saved else COL_MUTED)
+		lbtn.disabled = not has_saved
 	for slot: String in EquipmentSystemScript.SLOTS:
 		if not _slot_rows.has(slot):
 			continue
@@ -320,6 +336,10 @@ func _build_header(parent: VBoxContainer) -> void:
 	tv.add_child(Club.label("ROSTER, EQUIPMENT, MUSEUM  &  .VOX WORKSHOP", 18, Club.GOLD))
 	_pct_lbl = Club.label("MUSEUM COMPLETION: 0.0%", 12, COL_CYAN)
 	tv.add_child(_pct_lbl)
+	var cage_btn := Club.button("BATTING CAGE", Vector2(142, 34), 13, true)
+	cage_btn.focus_mode = Control.FOCUS_NONE
+	cage_btn.pressed.connect(func() -> void: batting_cage_requested.emit())
+	hdr.add_child(cage_btn)
 	var close_btn := Club.button("Close [F9]", Vector2(106, 34), 13)
 	close_btn.focus_mode = Control.FOCUS_NONE
 	close_btn.pressed.connect(close_panel)
@@ -341,8 +361,37 @@ func _build_header(parent: VBoxContainer) -> void:
 
 func _build_equipment_page(parent: VBoxContainer) -> Control:
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
+	box.add_theme_constant_override("separation", 5)
 	parent.add_child(box)
+
+	var preset_bar := PanelContainer.new()
+	preset_bar.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.GOLD, 10, 6, 1))
+	box.add_child(preset_bar)
+	var prow := HBoxContainer.new()
+	prow.add_theme_constant_override("separation", 10)
+	preset_bar.add_child(prow)
+	prow.add_child(Club.label("BUILD PRESETS", 12, Club.GOLD))
+	_preset_slots.clear()
+	for idx: int in range(3):
+		var slot_hb := HBoxContainer.new()
+		slot_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot_hb.add_theme_constant_override("separation", 4)
+		prow.add_child(slot_hb)
+		var plbl := Club.label("P%d (Empty)" % (idx + 1), 11, COL_MUTED)
+		plbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot_hb.add_child(plbl)
+		var sbtn := Club.button("Save", Vector2(54, 24), 11)
+		sbtn.focus_mode = Control.FOCUS_NONE
+		var s_idx: int = idx
+		sbtn.pressed.connect(func() -> void: preset_save_requested.emit(s_idx))
+		slot_hb.add_child(sbtn)
+		var lbtn := Club.button("Load", Vector2(54, 24), 11)
+		lbtn.focus_mode = Control.FOCUS_NONE
+		lbtn.disabled = true
+		lbtn.pressed.connect(func() -> void: preset_load_requested.emit(s_idx))
+		slot_hb.add_child(lbtn)
+		_preset_slots.append({"lbl": plbl, "save_btn": sbtn, "load_btn": lbtn})
+
 	_slot_rows.clear()
 	for slot: String in EquipmentSystemScript.SLOTS:
 		var card := PanelContainer.new()

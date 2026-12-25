@@ -16,6 +16,10 @@ const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CollectionTrackerScript := preload("res://scripts/incremental/collection_tracker.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+
+const MAX_PINNED_UPGRADES: int = 2
+const MAX_BUILD_PRESETS: int = 3
 
 const VALID_BOSS_IDS: PackedStringArray = [
 	"iron_cathedral",
@@ -63,6 +67,10 @@ var active_character_id: String = "slugger"
 # M12: Ascension Mastery Trials (Permanent Perk Badges)
 var trials_completed: Array[String] = []
 
+# M20: Pinned Upgrades Tracker & 3-Slot Build Presets
+var pinned_upgrades: Array[String] = []
+var build_presets: Array[Dictionary] = []
+
 
 func _init() -> void:
 	collection = CollectionTrackerScript.new()
@@ -85,6 +93,8 @@ func reset_all() -> void:
 	characters_unlocked = [CharacterSystemScript.DEFAULT_CHARACTER_ID]
 	active_character_id = CharacterSystemScript.DEFAULT_CHARACTER_ID
 	trials_completed.clear()
+	pinned_upgrades.clear()
+	build_presets.clear()
 	if collection != null:
 		collection.reset()
 
@@ -521,6 +531,8 @@ func write_to_dict(out: Dictionary) -> void:
 	out["characters_unlocked"] = characters_unlocked.duplicate()
 	out["active_character_id"] = active_character_id
 	out["trials_completed"] = trials_completed.duplicate()
+	out["pinned_upgrades"] = pinned_upgrades.duplicate()
+	out["build_presets"] = build_presets.duplicate(true)
 
 
 func load_from_dict(d: Dictionary) -> void:
@@ -529,6 +541,103 @@ func load_from_dict(d: Dictionary) -> void:
 	_load_m7_m8_meta(d)
 	_load_m10_characters(d)
 	_load_m12_trials(d)
+	_load_m20_qol(d)
+
+
+func toggle_pin_upgrade(id: String) -> bool:
+	var uid: String = id.strip_edges()
+	var idx: int = pinned_upgrades.find(uid)
+	if idx >= 0:
+		pinned_upgrades.remove_at(idx)
+		return false
+	var entry: Dictionary = EconomyCatalogScript.get_entry(uid)
+	if entry.is_empty() or bool(entry.get("is_refinery", false)) or str(entry.get("tab", "")) == "ASCEND":
+		return false
+	if pinned_upgrades.size() >= MAX_PINNED_UPGRADES:
+		pinned_upgrades.remove_at(0)
+	pinned_upgrades.append(uid)
+	return true
+
+
+func is_upgrade_pinned(id: String) -> bool:
+	return pinned_upgrades.has(id.strip_edges())
+
+
+func get_pinned_upgrades() -> Array[String]:
+	return pinned_upgrades.duplicate()
+
+
+func save_build_preset(slot_idx: int, econ: Variant, label: String = "") -> Dictionary:
+	if slot_idx < 0 or slot_idx >= MAX_BUILD_PRESETS or econ == null:
+		return {}
+	while build_presets.size() < MAX_BUILD_PRESETS:
+		build_presets.append({})
+	var clean_lbl: String = label.strip_edges().left(24)
+	if clean_lbl.is_empty():
+		clean_lbl = "Preset %d (%s)" % [slot_idx + 1, active_character_id.capitalize()]
+	var fc: Dictionary = AutoForemanScript.sanitize_config(foreman_config)
+	var preset: Dictionary = {
+		"label": clean_lbl,
+		"character_id": active_character_id,
+		"equipped_gear": equipped_gear.duplicate(true),
+		"active_evolutions": active_evolutions.duplicate(true),
+		"foreman_priority": str(fc["priority"]),
+		"foreman_reserve_pct": float(fc["min_reserve_pct"]),
+		"foreman_queue": (fc["purchase_queue"] as Array).duplicate(),
+	}
+	build_presets[slot_idx] = preset
+	return preset.duplicate(true)
+
+
+func apply_build_preset(slot_idx: int, econ: Variant) -> bool:
+	if slot_idx < 0 or slot_idx >= build_presets.size() or econ == null:
+		return false
+	var p: Dictionary = build_presets[slot_idx]
+	if p.is_empty():
+		return false
+	var cid: String = str(p.get("character_id", "")).strip_edges().to_lower()
+	if CharacterSystemScript.is_valid_id(cid) and characters_unlocked.has(cid):
+		active_character_id = cid
+	var gear_v: Variant = p.get("equipped_gear", {})
+	if gear_v is Dictionary:
+		equipped_gear.clear()
+		for slot_k: Variant in (gear_v as Dictionary).keys():
+			var iid: String = str((gear_v as Dictionary)[slot_k]).strip_edges()
+			if equipment_owned.has(iid):
+				equip_item(iid)
+	var evo_v: Variant = p.get("active_evolutions", {})
+	if evo_v is Dictionary:
+		for ek: Variant in (evo_v as Dictionary).keys():
+			var eid: String = str((evo_v as Dictionary)[ek]).strip_edges()
+			if is_evolution_unlocked(eid):
+				select_evolution(eid)
+	var next_fc: Dictionary = AutoForemanScript.sanitize_config(foreman_config)
+	next_fc["priority"] = str(p.get("foreman_priority", next_fc["priority"]))
+	next_fc["min_reserve_pct"] = float(p.get("foreman_reserve_pct", next_fc["min_reserve_pct"]))
+	if p.has("foreman_queue") and p["foreman_queue"] is Array:
+		next_fc["purchase_queue"] = (p["foreman_queue"] as Array).duplicate()
+	foreman_config = AutoForemanScript.sanitize_config(next_fc)
+	econ.recompute_stats()
+	return true
+
+
+func _load_m20_qol(d: Dictionary) -> void:
+	pinned_upgrades.clear()
+	var pu_v: Variant = d.get("pinned_upgrades", [])
+	if pu_v is Array:
+		for item: Variant in (pu_v as Array):
+			if pinned_upgrades.size() >= MAX_PINNED_UPGRADES:
+				break
+			var uid: String = str(item).strip_edges()
+			if not pinned_upgrades.has(uid) and AutoForemanScript._is_queueable_upgrade(uid):
+				pinned_upgrades.append(uid)
+	build_presets.clear()
+	var bp_v: Variant = d.get("build_presets", [])
+	if bp_v is Array:
+		var arr: Array = bp_v as Array
+		for i: int in range(mini(arr.size(), MAX_BUILD_PRESETS)):
+			var raw_p: Variant = arr[i]
+			build_presets.append((raw_p as Dictionary).duplicate(true) if raw_p is Dictionary else {})
 
 
 func _load_m12_trials(d: Dictionary) -> void:

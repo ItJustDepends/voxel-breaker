@@ -10,6 +10,7 @@ const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
+const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 
 const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
 const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
@@ -498,6 +499,98 @@ func _handle_milestone_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 
 static func frenzy_name(t: int) -> String:
 	return ["7x DEMOLITION FRENZY", "+15 BALL STORM", "CRATER JACKPOT", "50x SLUGGER FEVER"][t] if t >= 0 and t <= 3 else "GOLDEN FRENZY"
+
+
+static func build_pinned_tracker(parent: Control) -> Dictionary:
+	var wrap := PanelContainer.new()
+	wrap.name = "PinnedUpgradesWrap"
+	wrap.anchor_left = 1.0
+	wrap.anchor_right = 1.0
+	wrap.offset_left = -268
+	wrap.offset_top = 114
+	wrap.offset_right = -14
+	wrap.offset_bottom = 204
+	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wrap.visible = false
+	wrap.add_theme_stylebox_override("panel", _make_style(Color(0.042, 0.056, 0.105, 0.90), COL_GOLD, 9, 1, 9, 6, 3))
+	parent.add_child(wrap)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 5)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wrap.add_child(v)
+	var rows: Array[Dictionary] = []
+	for _i: int in range(2):
+		var rv := VBoxContainer.new()
+		rv.add_theme_constant_override("separation", 2)
+		rv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rv.visible = false
+		v.add_child(rv)
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 6)
+		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rv.add_child(top)
+		var nl := Label.new()
+		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		nl.add_theme_font_size_override("font_size", 10)
+		nl.add_theme_color_override("font_color", COL_TEXT)
+		nl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top.add_child(nl)
+		var el := Label.new()
+		el.add_theme_font_size_override("font_size", 10)
+		el.add_theme_color_override("font_color", COL_GOLD)
+		el.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top.add_child(el)
+		var bg := ColorRect.new()
+		bg.custom_minimum_size = Vector2(236, 4)
+		bg.color = Color(0.12, 0.16, 0.24, 0.92)
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rv.add_child(bg)
+		var fill := ColorRect.new()
+		fill.size = Vector2(0, 4)
+		fill.color = COL_CYAN
+		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bg.add_child(fill)
+		rows.append({"box": rv, "name": nl, "eta": el, "fill": fill})
+	return {"wrap": wrap, "rows": rows}
+
+
+static func sync_pinned_tracker(refs: Dictionary, econ: Variant, show_allowed: bool) -> void:
+	if refs.is_empty():
+		return
+	var wrap: Control = refs["wrap"]
+	if not show_allowed or econ == null:
+		if wrap.visible:
+			wrap.visible = false
+		return
+	var pinned: Array[String] = econ.get_pinned_upgrades()
+	if pinned.is_empty():
+		if wrap.visible:
+			wrap.visible = false
+		return
+	wrap.visible = true
+	var rows: Array = refs["rows"]
+	var scrap_now: float = float(econ.scrap)
+	for i: int in range(rows.size()):
+		var row: Dictionary = rows[i]
+		var box: Control = row["box"]
+		if i < pinned.size():
+			var uid: String = pinned[i]
+			var pv: Dictionary = UpgradePreviewScript.compute_upgrade_preview(econ, uid, 1)
+			var cost: float = maxf(1.0, float(pv.get("cost", 1.0)))
+			var can_aff: bool = bool(pv.get("can_afford", scrap_now >= cost))
+			var pct: float = 1.0 if can_aff else clampf(scrap_now / cost, 0.0, 1.0)
+			var eta_s: String = UpgradePreviewScript.format_eta_short(float(pv.get("eta_sec", -1.0)), can_aff)
+			box.visible = true
+			(row["name"] as Label).text = "%s (%d%%)" % [str(pv.get("name", uid)).to_upper(), int(roundf(pct * 100.0))]
+			var elbl: Label = row["eta"]
+			elbl.text = eta_s
+			elbl.add_theme_color_override("font_color", COL_GREEN if can_aff else COL_GOLD)
+			var fill: ColorRect = row["fill"]
+			fill.size.x = 236.0 * pct
+			fill.color = COL_GREEN if can_aff else COL_CYAN
+		else:
+			box.visible = false
 
 
 static func build_hud_styles() -> Dictionary:

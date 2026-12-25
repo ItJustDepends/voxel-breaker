@@ -57,6 +57,7 @@ var _weather_base_grav: Vector3 = Vector3(0.35, -0.55, 0.25)
 var _env_mm: MultiMesh
 var _env_mmi: MultiMeshInstance3D
 var _is_headless: bool = false
+var _bg_paused: bool = false
 var _current_biome: int = -1
 var _time: float = 0.0
 
@@ -88,6 +89,16 @@ func get_current_biome() -> int:
 
 func get_env_motion_count() -> int:
 	return _env_mm.visible_instance_count if _env_mm != null else 0
+
+
+func set_background_paused(paused: bool) -> void:
+	_bg_paused = paused
+	if _weather_gpu != null:
+		_weather_gpu.emitting = not paused
+
+
+func is_background_paused() -> bool:
+	return _bg_paused
 
 
 func apply_biome(biome_id: int) -> void:
@@ -126,7 +137,7 @@ func apply_biome(biome_id: int) -> void:
 
 
 func tick(dt: float) -> void:
-	if dt <= 0.0:
+	if dt <= 0.0 or _bg_paused:
 		return
 	_time += dt
 

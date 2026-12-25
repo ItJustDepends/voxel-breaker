@@ -21,6 +21,7 @@ enum Mode {
 	MASTERY_TRIAL = 4,
 	CLUBHOUSE_SANDBOX = 5,
 	EDITOR_TEST = 6,
+	BATTING_CAGE = 7,
 }
 
 const MODE_NAMES: PackedStringArray = [
@@ -31,6 +32,7 @@ const MODE_NAMES: PackedStringArray = [
 	"MASTERY_TRIAL",
 	"CLUBHOUSE_SANDBOX",
 	"EDITOR_TEST",
+	"BATTING_CAGE",
 ]
 
 var active_mode: int = Mode.CAREER
@@ -227,6 +229,24 @@ func enter_editor_test(
 	return res
 
 
+func enter_batting_cage(sim: GameSimScript, stage_idx: int = 0) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "null_sim"}
+	_prepare_enter_temporary(sim, Mode.BATTING_CAGE)
+	_install_sandbox_economy(sim)
+	var res: Dictionary = sim.batting_cage.start(sim, stage_idx)
+	if not bool(res.get("ok", false)):
+		exit_to_career(sim)
+		return res
+	sim.set_temporary_mode(Mode.BATTING_CAGE)
+	_mode_meta = {
+		"stage_idx": int(res.get("stage_idx", stage_idx)),
+		"stage_name": str(res.get("stage_name", "")),
+		"is_boss": bool(res.get("is_boss", false)),
+	}
+	return res
+
+
 func enter_temporary_mode(sim: GameSimScript, mode_id: int, meta: Dictionary = {}) -> bool:
 	## General entry point for isolated modes (MASTERY_TRIAL, CLUBHOUSE_SANDBOX, EDITOR_TEST).
 	if sim == null or mode_id <= Mode.CAREER or mode_id >= MODE_NAMES.size():
@@ -256,6 +276,8 @@ func exit_to_career(sim: GameSimScript) -> bool:
 		sim.trials.clear()
 	if sim.dps_dummy != null:
 		sim.dps_dummy.reset_stats()
+	if sim.batting_cage != null:
+		sim.batting_cage.stop()
 
 	active_mode = Mode.CAREER
 	sim.set_temporary_mode(Mode.CAREER)

@@ -30,6 +30,7 @@ const DemolitionFinisherSystemScript := preload("res://scripts/sim/demolition_fi
 const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
 const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
+const BattingCageStateScript := preload("res://scripts/sim/batting_cage_state.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -69,6 +70,7 @@ var opportunities: GoldenOpportunitySystemScript
 var synergies: ProjectileSynergySystemScript
 var trials: MasteryTrialStateScript
 var dps_dummy: DpsDummySimScript
+var batting_cage: BattingCageStateScript
 var active_modifier_id: String = ""
 var last_away_report: Dictionary = {}
 var sim_tick: int = 0
@@ -204,6 +206,7 @@ func _init() -> void:
 	synergies = ProjectileSynergySystemScript.new()
 	trials = MasteryTrialStateScript.new()
 	dps_dummy = DpsDummySimScript.new()
+	batting_cage = BattingCageStateScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
 	_turret_sys = TurretHazardSystemScript.new()
 	_intercept = InterceptPredictorScript.new()
@@ -603,6 +606,7 @@ func step(dt: float) -> Array[Dictionary]:
 	var events: Array[Dictionary] = []
 	if dt <= 0.0:
 		return events
+	if batting_cage != null and batting_cage.active: dt *= batting_cage.slow_mo_scale
 	if not _pending_events.is_empty():
 		events.append_array(_pending_events)
 		_pending_events.clear()
@@ -691,6 +695,7 @@ func step(dt: float) -> Array[Dictionary]:
 		_intercept.clear_projection(self)
 	if trials.active:
 		trials.step(self, dt, events)
+	if batting_cage != null and batting_cage.active: batting_cage.step(self, dt, events)
 	return events
 
 

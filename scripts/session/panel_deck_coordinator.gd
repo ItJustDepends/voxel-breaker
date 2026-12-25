@@ -11,6 +11,8 @@ const EvolutionPanelScript := preload("res://scripts/ui/evolution_panel.gd")
 const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.gd")
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
 const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
+const BattingCagePanelScript := preload("res://scripts/ui/batting_cage_panel.gd")
+const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
 const StageEditorUiScript := preload("res://scripts/ui/stage_editor_ui.gd")
 const StageEditorSessionScript := preload("res://scripts/sim/stage_editor_session.gd")
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
@@ -33,6 +35,7 @@ var evolution_panel: EvolutionPanelScript
 var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
 var trials_panel: TrialsPanelScript
+var batting_cage_panel: BattingCagePanelScript
 var stage_editor_ui: StageEditorUiScript
 var stage_editor_session: StageEditorSessionScript
 var command_deck: CommandDeckBarScript
@@ -53,6 +56,7 @@ func mount_panels(parent: Node) -> void:
 	prestige_panel = _mount_script_node(parent, "PrestigeTreePanel", PrestigeTreePanelScript) as PrestigeTreePanelScript
 	museum_panel = _mount_script_node(parent, "MuseumPanel", MuseumPanelScript) as MuseumPanelScript
 	trials_panel = _mount_script_node(parent, "TrialsPanel", TrialsPanelScript) as TrialsPanelScript
+	batting_cage_panel = _mount_script_node(parent, "BattingCagePanel", BattingCagePanelScript) as BattingCagePanelScript
 	stage_editor_ui = _mount_script_node(parent, "StageEditorUi", StageEditorUiScript) as StageEditorUiScript
 	command_deck = _mount_script_node(parent, "CommandDeckBar", CommandDeckBarScript) as CommandDeckBarScript
 
@@ -188,6 +192,99 @@ func connect_all_signals(
 		var cb_ach := Callable(main_node, "_on_achievement_unlocked")
 		if not steam_node.achievement_unlocked.is_connected(cb_ach):
 			steam_node.achievement_unlocked.connect(cb_ach)
+	_connect_m20_signals(main_node, sim, settings_node)
+
+
+func _connect_m20_signals(main_node: Node, sim: GameSim, settings_node: SettingsManagerScript) -> void:
+	if shop_drawer != null:
+		shop_drawer.upgrade_pin_toggled.connect(func(uid: String) -> void:
+			if sim != null and sim.economy != null:
+				sim.economy.toggle_pin_upgrade(uid); refresh_shop_drawer(sim); main_node.call("_save_incremental_state")
+		)
+		shop_drawer.upgrade_queue_added.connect(func(uid: String) -> void:
+			if sim != null and sim.economy != null and sim.auto_foreman != null and sim.auto_foreman.enqueue_upgrade(uid):
+				sim.economy.foreman_config = sim.auto_foreman.to_dict()
+				refresh_shop_drawer(sim)
+				if prestige_panel != null: prestige_panel.refresh(sim.economy)
+				main_node.call("_save_incremental_state")
+		)
+	if prestige_panel != null:
+		prestige_panel.foreman_queue_removed.connect(func(idx: int) -> void:
+			if sim != null and sim.economy != null and sim.auto_foreman != null and sim.auto_foreman.dequeue_at(idx):
+				sim.economy.foreman_config = sim.auto_foreman.to_dict()
+				prestige_panel.refresh(sim.economy); main_node.call("_save_incremental_state")
+		)
+		prestige_panel.foreman_queue_cleared.connect(func() -> void:
+			if sim != null and sim.economy != null and sim.auto_foreman != null:
+				sim.auto_foreman.clear_queue(); sim.economy.foreman_config = sim.auto_foreman.to_dict()
+				prestige_panel.refresh(sim.economy); main_node.call("_save_incremental_state")
+		)
+	if museum_panel != null:
+		museum_panel.batting_cage_requested.connect(Callable(main_node, "_on_batting_cage_requested"))
+		museum_panel.preset_save_requested.connect(func(slot_idx: int) -> void:
+			if sim != null and sim.economy != null:
+				sim.economy.save_build_preset(slot_idx); museum_panel.refresh(sim.economy); main_node.call("_save_incremental_state")
+		)
+		museum_panel.preset_load_requested.connect(func(slot_idx: int) -> void:
+			if _apply_preset_live(sim, slot_idx):
+				museum_panel.refresh(sim.economy); refresh_shop_drawer(sim)
+				if prestige_panel != null: prestige_panel.refresh(sim.economy)
+				main_node.call("_save_incremental_state")
+		)
+	if settings_menu != null and settings_node != null:
+		settings_menu.debris_density_changed.connect(func(v: float) -> void: settings_node.set_setting("debris_density", v, true))
+		settings_menu.flash_intensity_changed.connect(func(v: float) -> void: settings_node.set_setting("flash_intensity", v, true))
+		settings_menu.background_perf_toggled.connect(func(on: bool) -> void: settings_node.set_setting("background_perf_mode", on, true))
+	if batting_cage_panel != null:
+		batting_cage_panel.stage_selected.connect(func(idx: int) -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.spawn_stage(sim, idx); main_node.call("_reset_view_from_sim", false)
+		)
+		batting_cage_panel.reset_structure_requested.connect(func() -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.reset_structure(sim); main_node.call("_reset_view_from_sim", false)
+		)
+		batting_cage_panel.exit_cage_requested.connect(Callable(main_node, "exit_temporary_mode"))
+		batting_cage_panel.unlimited_balls_toggled.connect(func(on: bool) -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.set_unlimited_balls(on)
+		)
+		batting_cage_panel.element_selected.connect(func(el: int) -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.set_forced_element(sim, el)
+		)
+		batting_cage_panel.slow_mo_selected.connect(func(sc: float) -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.set_slow_mo(sc)
+		)
+		batting_cage_panel.preset_load_requested.connect(func(slot_idx: int) -> void:
+			_apply_preset_live(sim, slot_idx)
+		)
+		batting_cage_panel.capture_baseline_requested.connect(func() -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.capture_baseline_a(sim)
+		)
+		batting_cage_panel.clear_baseline_requested.connect(func() -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.clear_baseline_a()
+		)
+
+
+func _apply_preset_live(sim: GameSim, slot_idx: int) -> bool:
+	if sim == null or sim.economy == null or not sim.economy.apply_build_preset(slot_idx):
+		return false
+	sim.select_character(sim.economy.active_character_id)
+	if sim.auto_foreman != null:
+		sim.auto_foreman.from_dict(sim.economy.foreman_config)
+	if sim.workers != null:
+		sim.workers.sync_from_economy(sim.economy, sim._court_min(), sim._court_max())
+	return true
+
+
+func sync_batting_cage(sim: GameSim, mode_ctrl: GameModeControllerScript) -> void:
+	if batting_cage_panel == null or sim == null or mode_ctrl == null:
+		return
+	var in_cage: bool = (mode_ctrl.active_mode == GameModeControllerScript.Mode.BATTING_CAGE) and sim.batting_cage != null and sim.batting_cage.active
+	if in_cage != batting_cage_panel.is_cage_active():
+		var stages: Array[Dictionary] = []
+		if in_cage:
+			stages = sim.batting_cage.get_available_stages(sim.economy)
+		batting_cage_panel.set_cage_active(in_cage, stages)
+	if in_cage:
+		batting_cage_panel.sync_from_snapshot(sim.batting_cage.get_snapshot(), sim.batting_cage.get_comparison())
 
 
 func is_shop_open() -> bool: return shop_drawer != null and shop_drawer.is_open()

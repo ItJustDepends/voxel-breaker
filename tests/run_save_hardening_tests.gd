@@ -100,6 +100,7 @@ func _run_all() -> void:
 	_test_o_milestone10_characters_save_hardening()
 	_test_p_milestone12_void_and_trials_save_hardening()
 	_test_q_milestone19_synergies_save_hardening()
+	_test_r_milestone20_qol_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2450,6 +2451,92 @@ func _test_q_milestone19_synergies_save_hardening() -> void:
 		and sim_pre.economy.collection.synergy_counts.is_empty()
 		and is_equal_approx(sim_pre.economy.collection.get_synergy_scrap_mult(), 1.0),
 		"(q3) Pre-M19 save missing synergy fields loads cleanly with empty defaults & 1.0x mult"
+	)
+
+
+# ==============================================================================
+# (r) Milestone 20 Pinned Upgrades, Build Presets & Foreman Queue Persistence
+# ==============================================================================
+func _test_r_milestone20_qol_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# (r1) Round-trip of pinned_upgrades, build_presets & foreman_config.purchase_queue
+	var sim_r := MockSim.new()
+	sim_r.economy.grant_equipment("eq_bat_demo_order")
+	sim_r.economy.equip_item("eq_bat_demo_order")
+	sim_r.economy.toggle_pin_upgrade("upg_ball_dmg")
+	sim_r.economy.toggle_pin_upgrade("crew_rookie_batter")
+	sim_r.economy.foreman_config["purchase_queue"] = ["crew_pitching_cannon", "upg_ball_dmg"]
+	sim_r.economy.save_build_preset(0, "Boss Crusher")
+	SaveManagerScript.save_game(sim_r, null)
+
+	var sim_r2 := MockSim.new()
+	var load_r: Dictionary = SaveManagerScript.load_game(sim_r2, null)
+	var q_loaded: Array = sim_r2.economy.foreman_config.get("purchase_queue", []) as Array
+	var presets_r2: Array[Dictionary] = sim_r2.economy.get_build_presets()
+	_assert(
+		bool(load_r.get("loaded", false))
+		and sim_r2.economy.get_pinned_upgrades().size() == 2
+		and sim_r2.economy.is_upgrade_pinned("upg_ball_dmg")
+		and q_loaded.size() == 2 and str(q_loaded[0]) == "crew_pitching_cannon"
+		and presets_r2.size() == 3 and str(presets_r2[0].get("label", "")) == "Boss Crusher",
+		"(r1) M20 pinned_upgrades, build_presets & foreman purchase_queue round-trip cleanly"
+	)
+
+	# (r2) Toxic inputs (>2 pins, >8 queue, invalid IDs, unowned gear in presets, bad slots) sanitized cleanly
+	var tox_e: Dictionary = sim_r.economy.to_dict()
+	tox_e["pinned_upgrades"] = ["upg_ball_dmg", "FAKE_UPG", "crew_rookie_batter", "crew_pitching_cannon", "upg_ball_dmg"]
+	var tox_fc: Dictionary = tox_e.get("foreman_config", {}) as Dictionary
+	var huge_q: Array = ["FAKE_ID", "ref_scrap_to_shards"]
+	for _i: int in range(12):
+		huge_q.append("upg_ball_dmg")
+	tox_fc["purchase_queue"] = huge_q
+	tox_e["foreman_config"] = tox_fc
+	tox_e["build_presets"] = [
+		{"label": "A", "character_id": "not_a_char", "equipped_gear": {"bat": "eq_bat_rebar_club", "fake_slot": "x"}, "active_evolutions": {}, "foreman": {}},
+		{"label": "B"},
+		{"label": "C"},
+		{"label": "OVERFLOW_SLOT_4"},
+	]
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_e})
+	)
+	var san_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var san_pins: Array = san_e.get("pinned_upgrades", []) as Array
+	var san_q: Array = (san_e.get("foreman_config", {}) as Dictionary).get("purchase_queue", []) as Array
+	var san_presets: Array = san_e.get("build_presets", []) as Array
+	_assert(
+		bool(tox_val.get("valid", false))
+		and san_pins.size() <= 2 and not san_pins.has("FAKE_UPG")
+		and san_q.size() <= 8 and not san_q.has("FAKE_ID") and not san_q.has("ref_scrap_to_shards")
+		and san_presets.size() == 3,
+		"(r2) M20 Toxic pins(<=2), queue(<=8, no invalid/refinery) & presets(==3) sanitized cleanly"
+	)
+
+	# (r3) Pre-M20 save lacking pinned_upgrades, build_presets & purchase_queue loads cleanly
+	var pre_e: Dictionary = sim_r.economy.to_dict()
+	pre_e.erase("pinned_upgrades")
+	pre_e.erase("build_presets")
+	var pre_fc: Dictionary = pre_e.get("foreman_config", {}) as Dictionary
+	pre_fc.erase("purchase_queue")
+	pre_e["foreman_config"] = pre_fc
+	var pre_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 2,
+		"material_tier": 1,
+		"high_score": 500,
+		"economy": pre_e,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_payload, now_i), "", true))
+	var sim_pre := MockSim.new()
+	var res_pre: Dictionary = SaveManagerScript.load_game(sim_pre, null)
+	_assert(
+		bool(res_pre.get("loaded", false))
+		and sim_pre.economy.get_pinned_upgrades().is_empty()
+		and (sim_pre.economy.foreman_config.get("purchase_queue", []) as Array).is_empty(),
+		"(r3) Pre-M20 save missing pinned_upgrades, build_presets & purchase_queue loads with clean empty defaults"
 	)
 
 

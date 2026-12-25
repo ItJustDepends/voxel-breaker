@@ -1173,3 +1173,11 @@ func from_dict(d: Dictionary) -> void:
 	rally_fever = 1.0
 	evaluate_currency_unlocks()
 	recompute_stats()
+
+
+func toggle_pin_upgrade(id: String) -> bool: return meta.toggle_pin_upgrade(id)
+func is_upgrade_pinned(id: String) -> bool: return meta.is_upgrade_pinned(id)
+func get_pinned_upgrades() -> Array[String]: return meta.get_pinned_upgrades()
+func save_build_preset(slot_idx: int, label: String = "") -> Dictionary: return meta.save_build_preset(slot_idx, self, label)
+func apply_build_preset(slot_idx: int) -> bool: return meta.apply_build_preset(slot_idx, self)
+func get_build_presets() -> Array[Dictionary]: return meta.build_presets.duplicate(true)

@@ -19,6 +19,13 @@ const GAMEPAD_LOOK_SPEED_MIN: float = 0.8
 const GAMEPAD_LOOK_SPEED_MAX: float = 6.0
 const GAMEPAD_LOOK_SPEED_DEFAULT: float = 2.6
 const GAMEPLAY_TEMPO_DEFAULT: int = 1         # 0=Fast Arcade, 1=Balanced, 2=Deliberate
+const DEBRIS_DENSITY_MIN: float = 0.25
+const DEBRIS_DENSITY_MAX: float = 1.0
+const BG_THROTTLED_FPS: int = 15
+
+static var _bg_throttled: bool = false
+static var _bg_perf_enabled: bool = true
+static var _saved_fps_cap: int = 0
 
 var _is_headless: bool = false
 var _confirm_player: AudioStreamPlayer
@@ -31,6 +38,9 @@ var _settings: Dictionary = {
 	"bloom_enabled": true,
 	"ssao_enabled": true,
 	"shadow_quality": 2,                      # 0=Low, 1=Med, 2=High
+	"debris_density": 1.0,                    # 0.25..1.0
+	"flash_intensity": 1.0,                   # 0.0..1.0
+	"background_perf_mode": true,             # 15 FPS when unfocused
 	"master_vol": 0.85,                       # 0.0..1.0
 	"sfx_vol": 0.85,                          # 0.0..1.0
 	"music_vol": 0.65,                        # 0.0..1.0
@@ -112,7 +122,12 @@ func apply_all_settings() -> void:
 	ensure_music_bus()
 	_apply_window_mode()
 	_apply_vsync()
-	Engine.max_fps = int(_settings.get("fps_cap", 0))
+	_saved_fps_cap = int(_settings.get("fps_cap", 0))
+	_bg_perf_enabled = bool(_settings.get("background_perf_mode", true))
+	if not _bg_perf_enabled and _bg_throttled:
+		_bg_throttled = false
+	if not _bg_throttled:
+		Engine.max_fps = _saved_fps_cap
 	_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
 	_apply_bus_volume("SFX", float(_settings.get("sfx_vol", 0.85)))
 	_apply_bus_volume("Music", float(_settings.get("music_vol", 0.65)))
@@ -144,6 +159,22 @@ func save_input_bindings() -> void:
 	save_settings()
 
 
+static func set_background_throttled(throttled: bool) -> void:
+	var is_hl: bool = (DisplayServer.get_name() == "headless")
+	if throttled and _bg_perf_enabled:
+		_bg_throttled = true
+		if not is_hl:
+			Engine.max_fps = BG_THROTTLED_FPS
+	else:
+		_bg_throttled = false
+		if not is_hl:
+			Engine.max_fps = _saved_fps_cap
+
+
+static func is_background_throttled() -> bool:
+	return _bg_throttled
+
+
 func _apply_setting_key(key: String) -> void:
 	match key:
 		"window_mode":
@@ -151,7 +182,13 @@ func _apply_setting_key(key: String) -> void:
 		"vsync":
 			_apply_vsync()
 		"fps_cap":
-			Engine.max_fps = int(_settings.get("fps_cap", 0))
+			_saved_fps_cap = int(_settings.get("fps_cap", 0))
+			if not _bg_throttled:
+				Engine.max_fps = _saved_fps_cap
+		"background_perf_mode":
+			_bg_perf_enabled = bool(_settings.get("background_perf_mode", true))
+			if not _bg_perf_enabled and _bg_throttled:
+				set_background_throttled(false)
 		"master_vol":
 			_apply_bus_volume("Master", float(_settings.get("master_vol", 0.85)))
 		"sfx_vol":
@@ -241,8 +278,12 @@ func _sanitize_value(key: String, value: Variant) -> Variant:
 	match key:
 		"window_mode":
 			return clampi(int(value), 0, 2)
-		"vsync", "bloom_enabled", "ssao_enabled", "rumble_enabled", "invert_y", "reduce_menu_motion":
+		"vsync", "bloom_enabled", "ssao_enabled", "rumble_enabled", "invert_y", "reduce_menu_motion", "background_perf_mode":
 			return bool(value)
+		"debris_density":
+			return clampf(float(value), DEBRIS_DENSITY_MIN, DEBRIS_DENSITY_MAX)
+		"flash_intensity":
+			return clampf(float(value), 0.0, 1.0)
 		"fps_cap":
 			var cap := int(value)
 			return cap if cap in FPS_CAP_OPTIONS else 0

@@ -52,7 +52,7 @@ var _xh_cbg: Panel; var _xh_cfill: ColorRect; var _xh_clbl: Label
 var _xh_ht := 0.0; var _xh_ha := false; var _xh_blm := 0.0; var _tex := {}; var _sb := {}; var _c := {}
 var _cached_stage_upper := "ARENA"; var _tooltip_accum := 0.0; var _pulse_time := 0.0; var _upgrade_ready := false
 var _shop_open_state := false; var _cores_flash_timer := 0.0; var _cores_flashing := false
-var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false
+var _focus_blocked := false; var _cb_mode := false; var _photo_mode := false; var _temp_mode := false; var _pin_refs := {}
 
 
 func _ready() -> void:
@@ -105,6 +105,7 @@ func set_colorblind_mode(on: bool) -> void:
 	_cb_mode = on; _c["el"] = -1; if _overlays != null: _overlays.set_colorblind_mode(on)
 func set_daily_status(on: bool, d: String = "") -> void:
 	if _overlays != null: _overlays.set_daily_status(on, d)
+func set_temporary_mode(is_temp: bool) -> void: _temp_mode = is_temp
 func set_photo_mode(on: bool, st: String = "") -> void:
 	_photo_mode = on; _c["hud_vis"] = -1; _c["xh_vis"] = -1
 	if _top_bar != null: _top_bar.visible = not on
@@ -240,6 +241,7 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 	if _onboarding != null:
 		var c_vis: bool = _contract_card != null and _contract_card._card_wrap != null and _contract_card._card_wrap.visible
 		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, c_vis)
+	HN.sync_pinned_tracker(_pin_refs, econ, is_live and not _temp_mode and not _photo_mode and not _shop_open_state)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
 		_overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), is_live, _photo_mode or _focus_blocked or _shop_open_state)
@@ -332,6 +334,7 @@ func _build_ui() -> void:
 	_contract_card.contract_skip_requested.connect(contract_skip_requested.emit)
 	_root.add_child(_contract_card)
 	_onboarding = OG.new(); _onboarding.name = "OnboardingGuide"; _root.add_child(_onboarding)
+	_pin_refs = HN.build_pinned_tracker(_root)
 	_overlays = HO.new(); _overlays.name = "HudOverlays"
 	for sig: String in ["play_requested", "daily_challenge_requested", "exit_daily_requested", "photo_screenshot_requested", "photo_exit_requested", "next_stage_requested", "restart_requested", "settings_requested"]:
 		_overlays.connect(sig, Callable(self, "emit_signal").bind(sig))

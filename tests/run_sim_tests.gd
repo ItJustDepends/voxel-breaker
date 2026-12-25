@@ -64,6 +64,8 @@ const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
 const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
+const BattingCageStateScript := preload("res://scripts/sim/batting_cage_state.gd")
+const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -110,6 +112,7 @@ func _init() -> void:
 	_test_milestone17_spectacle_momentum_opportunities_and_telemetry()
 	_test_milestone18_adaptive_assist_grace_and_loaner()
 	_test_milestone19_projectile_synergies_and_codex()
+	_test_milestone20_batting_cage_foreman_queue_and_qol()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5052,6 +5055,150 @@ func _test_milestone19_projectile_synergies_and_codex() -> void:
 		and codex_ok,
 		"M19 Projectile Synergies & Codex: cat=6 TF->HA(%darcs) SD(imp/det %dvox/+%.0fSCR) MT=%s CS=%s CB(%dsubs/%dblasts) codex=6/6(+12%%)"
 		% [ha_arcs, sd_vox, sd_scrap, str(mt_ok), str(cs_ok), cb_subs, cb_blasts]
+	)
+
+
+# ==============================================================================
+# Milestone 20: The Batting Cage, Auto-Foreman Queue & QoL Power Suite
+# ==============================================================================
+func _test_milestone20_batting_cage_foreman_queue_and_qol() -> void:
+	# 1) BattingCageState: stages, unlimited balls (10), locked element gating, slow-mo & A vs B delta
+	var sim_bc := GameSim.new()
+	sim_bc.economy.highest_stage_cleared = 9
+	var avail: Array[Dictionary] = BattingCageStateScript.get_available_stages(sim_bc.economy)
+	var avail_ok: bool = (avail.size() == 10 and bool(avail[9].get("is_boss", false)))
+
+	var start_r: Dictionary = sim_bc.batting_cage.start(sim_bc, 0)
+	for _t: int in range(120):
+		sim_bc.step(DT)
+	var unlim_cnt: int = sim_bc._count_active_balls()
+	var unlim_ok: bool = (bool(start_r.get("ok", false)) and sim_bc.batting_cage.active and unlim_cnt >= 10)
+
+	# Locked element gating (Poison/Void blocked until unlocked; Fire allowed)
+	var blk_p: int = sim_bc.batting_cage.set_forced_element(sim_bc, BalanceConfigScript.ELEM_POISON)
+	var blk_v: int = sim_bc.batting_cage.set_forced_element(sim_bc, BalanceConfigScript.ELEM_VOID)
+	var ok_f: int = sim_bc.batting_cage.set_forced_element(sim_bc, VoxelTypes.Element.FIRE)
+	sim_bc.economy.levels["elem_poison_unlock"] = 1
+	sim_bc.economy.recompute_stats()
+	var ok_p: int = sim_bc.batting_cage.set_forced_element(sim_bc, BalanceConfigScript.ELEM_POISON)
+	var elem_gate_ok: bool = (blk_p == -1 and blk_v == -1 and ok_f == VoxelTypes.Element.FIRE and ok_p == BalanceConfigScript.ELEM_POISON)
+
+	# Slow-mo scaling & A vs B comparison surviving reset_structure()
+	var sm_half: float = sim_bc.batting_cage.set_slow_mo(0.5)
+	var sm_qtr: float = sim_bc.batting_cage.set_slow_mo(0.25)
+	var sm_one: float = sim_bc.batting_cage.set_slow_mo(1.0)
+	sim_bc.batting_cage.dps = 100.0
+	sim_bc.batting_cage.voxels_per_sec = 50.0
+	sim_bc.batting_cage.peak_dps = 150.0
+	sim_bc.batting_cage.capture_baseline_a(sim_bc)
+	sim_bc.batting_cage.reset_structure(sim_bc)
+	var base_kept: bool = not sim_bc.batting_cage.baseline_a.is_empty()
+	sim_bc.batting_cage.dps = 150.0
+	sim_bc.batting_cage.voxels_per_sec = 75.0
+	sim_bc.batting_cage.peak_dps = 225.0
+	var cmp: Dictionary = sim_bc.batting_cage.get_comparison()
+	var cmp_ok: bool = (
+		base_kept
+		and bool(cmp.get("has_baseline", false))
+		and absf(float(cmp.get("dps_delta_pct", 0.0)) - 50.0) < 0.1
+		and absf(float(cmp.get("vps_delta_pct", 0.0)) - 50.0) < 0.1
+	)
+	sim_bc.batting_cage.stop()
+	_assert(
+		avail_ok and unlim_ok and elem_gate_ok and is_equal_approx(sm_half, 0.5) and is_equal_approx(sm_qtr, 0.25) and is_equal_approx(sm_one, 1.0) and cmp_ok,
+		"M20 BattingCageState: stages=%d unlimBalls=%d elemGate=%s slowMo=0.5/0.25/1.0 cmpDelta=+%.1f%%"
+		% [avail.size(), unlim_cnt, str(elem_gate_ok), float(cmp.get("dps_delta_pct", 0.0))]
+	)
+
+	# 2) AutoForeman Purchase Queue (<= 8, holds Scrap for head, buys & pops with from_queue=true)
+	var econ_q := EconomyStateScript.new()
+	econ_q.demolition_permits = 20
+	econ_q.ledger.grant_raw("permits", 20.0, "test")
+	econ_q.try_buy_prestige_node("pt_auto_foreman")
+	var fm := AutoForemanScript.new()
+	fm.enabled = true
+	fm.min_reserve_pct = 0.0
+	var enq1: bool = fm.enqueue_upgrade("crew_pitching_cannon")
+	var enq2: bool = fm.enqueue_upgrade("crew_rookie_batter")
+	# Give 1000 SCR (enough for rookie_batter=150, NOT enough for pitching_cannon=3000) -> must HOLD!
+	econ_q.scrap = 1000.0
+	var hold_evs: Array[Dictionary] = fm.step(econ_q, 10.0)
+	var held_ok: bool = (hold_evs.is_empty() and econ_q.get_level("crew_rookie_batter") == 0 and fm.purchase_queue.size() == 2)
+	# Give 10000 SCR -> buys pitching_cannon from_queue & pops head
+	econ_q.scrap = 10000.0
+	var buy_evs: Array[Dictionary] = fm.step(econ_q, 10.0)
+	var buy_res: Dictionary = buy_evs[0] if not buy_evs.is_empty() else {}
+	var q_buy_ok: bool = (
+		bool(buy_res.get("from_queue", false))
+		and str(buy_res.get("id", "")) == "crew_pitching_cannon"
+		and fm.purchase_queue.size() == 1
+		and fm.purchase_queue[0] == "crew_rookie_batter"
+	)
+	for _k: int in range(12):
+		fm.enqueue_upgrade("upg_ball_dmg")
+	var q_cap_ok: bool = (fm.purchase_queue.size() == AutoForemanScript.MAX_QUEUE_LEN)
+	fm.dequeue_at(0)
+	fm.clear_queue()
+	_assert(
+		enq1 and enq2 and held_ok and q_buy_ok and q_cap_ok and fm.purchase_queue.is_empty(),
+		"M20 AutoForeman Purchase Queue: hold=%s buyFromQueue=%s cap8=%s clear=true"
+		% [str(held_ok), str(q_buy_ok), str(q_cap_ok)]
+	)
+
+	# 3) Pinned Upgrades (<= 2 FIFO), 3-Slot Build Presets & UpgradePreview ETA / Ascension Preview
+	var econ_p := EconomyStateScript.new()
+	econ_p.toggle_pin_upgrade("upg_ball_dmg")
+	econ_p.toggle_pin_upgrade("crew_rookie_batter")
+	econ_p.toggle_pin_upgrade("crew_pitching_cannon") # FIFO evicts upg_ball_dmg
+	var pins: Array[String] = econ_p.get_pinned_upgrades()
+	var pins_ok: bool = (pins.size() == 2 and not econ_p.is_upgrade_pinned("upg_ball_dmg") and econ_p.is_upgrade_pinned("crew_pitching_cannon"))
+	econ_p.toggle_pin_upgrade("crew_rookie_batter")
+	pins_ok = pins_ok and econ_p.get_pinned_upgrades().size() == 1
+
+	# Build presets: save & apply owned gear, reject unowned gear
+	econ_p.grant_equipment("eq_bat_demo_order")
+	econ_p.equip_item("eq_bat_demo_order")
+	econ_p.foreman_config["priority"] = "elemental"
+	var p_saved: Dictionary = econ_p.save_build_preset(0, "Fire Build")
+	econ_p.unequip_slot("bat")
+	econ_p.foreman_config["priority"] = "balanced"
+	var p_applied: bool = econ_p.apply_build_preset(0)
+	var preset_ok: bool = (
+		not p_saved.is_empty()
+		and p_applied
+		and econ_p.get_equipped_item("bat") == "eq_bat_demo_order"
+		and str(econ_p.foreman_config.get("priority", "")) == "elemental"
+	)
+	# Inject unowned bat into preset slot 1 -> must NOT equip unowned item
+	econ_p.meta.build_presets[1] = {"label": "Fake", "character_id": "ace", "equipped_gear": {"bat": "eq_bat_rebar_club"}, "active_evolutions": {}, "foreman": {}}
+	econ_p.unequip_slot("bat")
+	econ_p.apply_build_preset(1)
+	var unowned_blk_ok: bool = (econ_p.get_equipped_item("bat").is_empty() and econ_p.active_character_id == "slugger")
+
+	# UpgradePreview ETA formatting & Ascension Preview
+	var eta_ok: bool = (
+		UpgradePreviewScript.format_eta_short(0.0, true) == "READY!"
+		and UpgradePreviewScript.format_eta_short(14.0, false) == "~14s"
+		and UpgradePreviewScript.format_eta_short(130.0, false) == "~2m 10s"
+	)
+	econ_p.highest_stage_cleared = 5
+	econ_p.lifetime_scrap = 1.5e8
+	econ_p.run_scrap = 1.5e8
+	var asc_prev: Dictionary = UpgradePreviewScript.compute_ascension_preview(econ_p)
+	var asc_prev_ok: bool = (
+		bool(asc_prev.get("can_ascend", false))
+		and int(asc_prev.get("permits_gain", 0)) >= 1
+		and int(asc_prev.get("starting_rookies", 0)) >= 1
+		and float(asc_prev.get("starting_scrap", 0.0)) >= 200.0
+		and float(asc_prev.get("veteran_blitz_mult", 1.0)) >= 1.34
+		and not str(asc_prev.get("retained_summary", "")).is_empty()
+		and not str(asc_prev.get("reset_summary", "")).is_empty()
+		and CurrencyLedgerScript.IDS.size() == 5
+	)
+	_assert(
+		pins_ok and preset_ok and unowned_blk_ok and eta_ok and asc_prev_ok,
+		"M20 QoL Suite: pinsFIFO=%s presets=%s unownedBlk=%s eta=%s ascPreview(permits=%d blitz=%.2fx)=%s"
+		% [str(pins_ok), str(preset_ok), str(unowned_blk_ok), str(eta_ok), int(asc_prev.get("permits_gain", 0)), float(asc_prev.get("veteran_blitz_mult", 1.0)), str(asc_prev_ok)]
 	)
 
 

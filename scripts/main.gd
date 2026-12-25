@@ -146,6 +146,10 @@ func _mount_scene(node_name: String, scene_path: String) -> Node:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and persistence != null:
 		persistence.on_app_close(sim, _get_steam_bridge(), _is_headless)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		var out: bool = (what == NOTIFICATION_APPLICATION_FOCUS_OUT)
+		SettingsManagerScript.set_background_throttled(out)
+		if arena != null: arena.set_background_throttled(out)
 
 
 func _exit_tree() -> void:
@@ -308,6 +312,7 @@ func _process(delta: float) -> void:
 	if hud != null:
 		hud.update_from_sim(sim, _pending_events)
 		hud.update_floating_popups(get_viewport().get_camera_3d(), render_dt)
+	panel_deck.sync_batting_cage(sim, mode_ctrl)
 	if not _pending_events.is_empty(): _pending_events.clear()
 
 
@@ -391,7 +396,7 @@ func _reset_view_from_sim(lock_input: bool) -> void:
 	_last_phase = sim.phase
 	_update_mouse_capture()
 	if arena != null: arena.setup_from_sim(sim); sim.grid_rebuilt = false
-	if hud != null: hud.update_from_sim(sim, [])
+	if hud != null: hud.set_temporary_mode(not mode_ctrl.is_career_mode()); hud.update_from_sim(sim, [])
 	PanelDeckCoordinatorScript.check_demo_cap_banner(sim, hud)
 	panel_deck.refresh_shop_drawer(sim)
 
@@ -617,6 +622,9 @@ func _on_trial_exit_requested() -> void:
 
 
 func _on_clubhouse_3d_requested() -> void: _set_clubhouse_3d_mode(true)
+func _on_batting_cage_requested() -> void:
+	if sim == null or mode_ctrl == null: return
+	_set_paused(false); _cancel_charge_input(); panel_deck.close_all_panels_silent(sim, _paused); mode_ctrl.enter_batting_cage(sim, 0); _reset_view_from_sim(false)
 func _on_open_stage_editor_requested() -> void:
 	_cancel_charge_input(); panel_deck.open_stage_editor(sim, arena, hud, _paused); _update_mouse_capture()
 func _on_ed_test() -> void:
@@ -677,11 +685,9 @@ func _on_cinematics_toggled(e: bool) -> void:
 	if panel_deck.set_cinematics(sim, arena, e): _save_incremental_state()
 func _on_cosmetic_trail_selected(tid: String) -> void:
 	if panel_deck.set_cosmetic_trail(sim, arena, tid): _save_incremental_state()
-func _on_save_export_requested() -> void:
-	panel_deck.handle_save_export(sim, persistence, _is_headless)
+func _on_save_export_requested() -> void: panel_deck.handle_save_export(sim, persistence, _is_headless)
 func _on_save_import_confirmed(encoded: String) -> void:
-	if panel_deck.handle_save_import(sim, hud, arena, persistence, _get_steam_bridge(), encoded):
-		_reset_view_from_sim(false)
+	if panel_deck.handle_save_import(sim, hud, arena, persistence, _get_steam_bridge(), encoded): _reset_view_from_sim(false)
 
 
 func _on_settings_changed(cfg: Dictionary) -> void:
@@ -702,15 +708,15 @@ func _switch_tempo_live(preset: int) -> void:
 	if hud != null and sim.tempo != null: hud.show_tempo_toast(sim.tempo.code, sim.tempo.label, sim.tempo_preset)
 
 
-func _on_achievement_unlocked(achievement_id: String) -> void:
-	if hud != null: hud.show_achievement_toast(achievement_id)
+func _on_achievement_unlocked(id: String) -> void:
+	if hud != null: hud.show_achievement_toast(id)
 func _save_incremental_state() -> void:
 	if persistence != null: persistence.save_career(sim, _get_steam_bridge(), false, _is_headless)
-func _is_live_play_phase(phase: int) -> bool:
-	return phase == VoxelTypes.GamePhase.SERVE or phase == VoxelTypes.GamePhase.PLAYING or phase == VoxelTypes.GamePhase.EXPANDING
-func _is_action_just_pressed_event(event: InputEvent, action_name: String) -> bool:
-	if not InputMap.has_action(action_name): return false
-	return (event.is_action_pressed(action_name, false) and Input.is_action_just_pressed(action_name)) if event is InputEventJoypadMotion else event.is_action_pressed(action_name, false)
+func _is_live_play_phase(p: int) -> bool:
+	return p == VoxelTypes.GamePhase.SERVE or p == VoxelTypes.GamePhase.PLAYING or p == VoxelTypes.GamePhase.EXPANDING
+func _is_action_just_pressed_event(ev: InputEvent, act: String) -> bool:
+	if not InputMap.has_action(act): return false
+	return (ev.is_action_pressed(act, false) and Input.is_action_just_pressed(act)) if ev is InputEventJoypadMotion else ev.is_action_pressed(act, false)
 func _get_settings_manager() -> SettingsManagerScript:
 	if not is_instance_valid(_settings_mgr): _settings_mgr = get_node_or_null("/root/SettingsManager") as SettingsManagerScript
 	return _settings_mgr
@@ -718,16 +724,11 @@ func _get_steam_bridge() -> SteamBridgeScript:
 	if not is_instance_valid(_steam_bridge): _steam_bridge = get_node_or_null("/root/SteamBridge") as SteamBridgeScript
 	return _steam_bridge
 func _steam_load_high_score() -> int:
-	var s := _get_steam_bridge()
-	return s.load_high_score() if s != null else 0
-func _sync_high_score(score: int, submit_leaderboard: bool) -> void:
-	PanelDeckCoordinatorScript.sync_high_score(sim, _get_steam_bridge(), score, submit_leaderboard)
-func _steam_unlock(ach_id: String) -> void:
-	var s := _get_steam_bridge()
-	if s != null: s.unlock_achievement(ach_id)
-func _steam_rumble(weak: float, strong: float, duration: float, priority: int = 1) -> void:
-	var s := _get_steam_bridge()
-	if s != null: s.trigger_rumble(weak, strong, duration, priority)
-func _steam_blast_rumble(intensity: float) -> void:
-	var s := _get_steam_bridge()
-	if s != null: s.trigger_blast_rumble(intensity)
+	var s := _get_steam_bridge(); return s.load_high_score() if s != null else 0
+func _sync_high_score(sc: int, lb: bool) -> void: PanelDeckCoordinatorScript.sync_high_score(sim, _get_steam_bridge(), sc, lb)
+func _steam_unlock(id: String) -> void:
+	var s := _get_steam_bridge(); if s != null: s.unlock_achievement(id)
+func _steam_rumble(w: float, st: float, d: float, p: int = 1) -> void:
+	var s := _get_steam_bridge(); if s != null: s.trigger_rumble(w, st, d, p)
+func _steam_blast_rumble(i: float) -> void:
+	var s := _get_steam_bridge(); if s != null: s.trigger_blast_rumble(i)

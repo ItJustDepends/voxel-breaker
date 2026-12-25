@@ -17,6 +17,8 @@ const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 
 signal upgrade_bought(id: String, mode: int)
+signal upgrade_pin_toggled(id: String)
+signal upgrade_queue_added(id: String)
 signal ascend_requested
 signal farm_tier_toggled(farm: bool)
 signal evolution_panel_requested
@@ -103,6 +105,9 @@ var _sb_card_normal: StyleBoxFlat
 var _sb_card_afford: StyleBoxFlat
 var _sb_card_locked: StyleBoxFlat
 var _sb_card_max: StyleBoxFlat
+var _sb_card_pinned: StyleBoxFlat
+var _sb_mini_on: StyleBoxFlat
+var _sb_mini_off: StyleBoxFlat
 var _sb_btn_buy_ok: StyleBoxFlat
 var _sb_btn_buy_hover: StyleBoxFlat
 var _sb_btn_buy_no: StyleBoxFlat
@@ -294,7 +299,9 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 
 		var panel: PanelContainer = card_ref["panel"]
 		var lv_lbl: Label = card_ref["lv_lbl"]
+		var eta_lbl: Label = card_ref.get("eta_lbl", null)
 		var buy_btn: Button = card_ref["buy_btn"]
+		var pin_btn: Button = card_ref.get("pin_btn", null)
 		var ms_fill: ColorRect = card_ref.get("ms_fill", null)
 		var ms_lbl: Label = card_ref.get("ms_lbl", null)
 
@@ -309,6 +316,24 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 			var mi: Dictionary = EconomyStateScript.milestone_info(owned)
 			ms_fill.size.x = 128.0 * float(mi["ratio"])
 			ms_lbl.text = "%d/%d -> 2x" % [owned, int(mi["next"])]
+
+		if eta_lbl != null:
+			if maxed or not unlocked:
+				eta_lbl.visible = false
+			else:
+				var pv: Dictionary = UpgradePreviewScript.compute_upgrade_preview(econ, id, _buy_mode)
+				var eta_s: float = float(pv.get("eta_affordable_sec", -1.0))
+				var eta_txt: String = UpgradePreviewScript.format_eta_short(eta_s, can_afford)
+				eta_lbl.text = eta_txt
+				eta_lbl.visible = true
+				eta_lbl.add_theme_color_override("font_color", COL_GREEN if can_afford else (COL_CYAN if eta_s > 0.0 else COL_MUTED))
+
+		var pinned_v: Variant = econ.get("pinned_upgrades") if "pinned_upgrades" in econ else []
+		var is_pinned: bool = (pinned_v is Array) and (pinned_v as Array).has(id)
+		if pin_btn != null:
+			pin_btn.text = "PIN*" if is_pinned else "PIN"
+			pin_btn.add_theme_stylebox_override("normal", _sb_mini_on if is_pinned else _sb_mini_off)
+			pin_btn.add_theme_color_override("font_color", COL_GOLD if is_pinned else COL_MUTED)
 
 		var price_txt: String = _format_cost_map(cost_map)
 
@@ -327,14 +352,14 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
 			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
 		elif can_afford:
-			panel.add_theme_stylebox_override("panel", _sb_card_afford)
+			panel.add_theme_stylebox_override("panel", _sb_card_pinned if is_pinned else _sb_card_afford)
 			lv_lbl.add_theme_color_override("font_color", COL_GREEN)
 			buy_btn.text = ("Refine  ·  %s" % price_txt) if is_ref else ("Buy %d  ·  %s" % [count, price_txt])
 			buy_btn.disabled = false
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_ok)
 			buy_btn.add_theme_stylebox_override("hover", _sb_btn_buy_hover)
 		else:
-			panel.add_theme_stylebox_override("panel", _sb_card_normal)
+			panel.add_theme_stylebox_override("panel", _sb_card_pinned if is_pinned else _sb_card_normal)
 			lv_lbl.add_theme_color_override("font_color", COL_CYAN if owned > 0 else COL_MUTED)
 			buy_btn.text = ("Refine  ·  %s" % price_txt) if is_ref else ("Buy %d  ·  %s" % [count, price_txt])
 			buy_btn.disabled = true
@@ -360,9 +385,18 @@ func _refresh_ascension_preview(econ: EconomyStateScript, tab_has_afford: Dictio
 	_asc_status_lbl.text = "LIFETIME: %s / %s NEXT PERMIT   ·   ASCENSIONS: %d" % [
 		BigNumScript.fmt(basis), BigNumScript.fmt(next_threshold), econ.total_ascensions
 	]
+	var asc_prev: Dictionary = UpgradePreviewScript.compute_ascension_preview(econ)
 	var cur_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned) - 1.0) * 100.0))
-	var next_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(econ.total_permits_earned + pending) - 1.0) * 100.0))
-	_asc_bonus_lbl.text = "PERMANENT PERMIT BONUS: +%d%% -> +%d%% GLOBAL SCRAP" % [cur_bonus_pct, next_bonus_pct]
+	var next_bonus_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(int(asc_prev["new_total_permits"])) - 1.0) * 100.0))
+	_asc_bonus_lbl.text = (
+		"GAIN: +%d%% -> +%d%% SCRAP  ·  START: %d BAT/%d CAN + %s SCR  ·  BLITZ %.2fx\n"
+		+ "RETAIN: Shards, Relics, Gear, Evos, Prestige, Synergies & Presets  ·  RESET: Scrap & Stage"
+	) % [
+		cur_bonus_pct, next_bonus_pct,
+		int(asc_prev["starting_rookies"]), int(asc_prev["starting_cannons"]),
+		BigNumScript.fmt(float(asc_prev["starting_scrap"])),
+		float(asc_prev["veteran_blitz_mult"]),
+	]
 	if pending > 0:
 		_asc_btn.text = "ASCEND FOR +%d PERMIT%s! (NEXT AT %s)" % [
 			pending, "S" if pending > 1 else "", BigNumScript.fmt(next_threshold)
@@ -530,26 +564,32 @@ func _on_ascend_pressed() -> void:
 	if _last_econ == null or _asc_confirm_overlay == null:
 		ascend_requested.emit()
 		return
-	var pending: int = _last_econ.calc_pending_permits()
+	var asc_prev: Dictionary = UpgradePreviewScript.compute_ascension_preview(_last_econ)
+	var pending: int = int(asc_prev["permits_gain"])
 	if pending <= 0:
 		return
 	var cur_perm: int = _last_econ.total_permits_earned
-	var new_perm: int = cur_perm + pending
+	var new_perm: int = int(asc_prev["new_total_permits"])
 	var cur_scrap_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(cur_perm) - 1.0) * 100.0))
 	var new_scrap_pct: int = int(round((EconomyStateScript.permit_scrap_bonus_mult(new_perm) - 1.0) * 100.0))
 	var cur_dmg_pct: int = cur_perm * 15 if cur_perm <= EconomyStateScript.PERMIT_SOFTCAP else int(round((15.0 + 0.75 * log(1.0 + float(cur_perm - EconomyStateScript.PERMIT_SOFTCAP))) * 100.0))
 	var new_dmg_pct: int = new_perm * 15 if new_perm <= EconomyStateScript.PERMIT_SOFTCAP else int(round((15.0 + 0.75 * log(1.0 + float(new_perm - EconomyStateScript.PERMIT_SOFTCAP))) * 100.0))
 	_asc_confirm_body.text = (
-		"You will earn +%d Demolition Permit%s (Total: %d).\n\n"
-		+ "Permanent Scrap Multiplier: +%d%% -> +%d%%\n"
-		+ "Permanent Damage Multiplier: +%d%% -> +%d%%\n\n"
-		+ "RETAINED: Core Shards (%d), Permits, Obsidian Relics (%d), Ascension Blueprints & Personal Records.\n"
-		+ "RESET: Current Scrap, Hired Crew & Plot Tier (back to Stage 1)."
+		"GAIN (Run #%d):\n"
+		+ "  · +%d Demolition Permit%s (Total: %d)  |  Scrap +%d%% -> +%d%%  |  Dmg +%d%% -> +%d%%\n"
+		+ "  · Starting Crew: %d Rookie Batter(s), %d Pitching Cannon(s) + %s Starting Scrap\n"
+		+ "  · Veteran Blitz: %.2fx early-stage damage boost\n\n"
+		+ "RETAIN:\n  · %s\n\n"
+		+ "RESET:\n  · %s"
 	) % [
+		int(asc_prev["next_ascension_num"]),
 		pending, "s" if pending > 1 else "", new_perm,
-		cur_scrap_pct, new_scrap_pct,
-		cur_dmg_pct, new_dmg_pct,
-		_last_econ.core_shards, _last_econ.relics,
+		cur_scrap_pct, new_scrap_pct, cur_dmg_pct, new_dmg_pct,
+		int(asc_prev["starting_rookies"]), int(asc_prev["starting_cannons"]),
+		BigNumScript.fmt(float(asc_prev["starting_scrap"])),
+		float(asc_prev["veteran_blitz_mult"]),
+		str(asc_prev["retained_summary"]),
+		str(asc_prev["reset_summary"]),
 	]
 	_asc_confirm_overlay.visible = true
 	if _asc_confirm_ok_btn != null:
@@ -648,6 +688,9 @@ func _build_cached_styles() -> void:
 	_sb_card_afford = _make_style(COL_CARD_AFFORD, COL_GREEN, 9, 2, 9, 7, 4)
 	_sb_card_locked = _make_style(COL_CARD_LOCKED, Color(0.20, 0.25, 0.35, 0.45), 9, 1, 9, 7, 0)
 	_sb_card_max = _make_style(COL_CARD_MAX, COL_GOLD, 9, 1, 9, 7, 2)
+	_sb_card_pinned = _make_style(Color(0.085, 0.135, 0.195, 0.98), COL_GOLD, 9, 2, 9, 7, 4)
+	_sb_mini_on = _make_style(Color(0.26, 0.19, 0.04, 0.96), COL_GOLD, 6, 1, 4, 2, 0)
+	_sb_mini_off = _make_style(Color(0.06, 0.08, 0.14, 0.90), COL_BORDER, 6, 1, 4, 2, 0)
 
 	_sb_btn_buy_ok = _make_style(Color(0.08, 0.34, 0.19, 0.98), COL_GREEN, 7, 2, 6, 4, 3)
 	_sb_btn_buy_hover = _make_style(Color(0.14, 0.48, 0.27, 1.0), Color.WHITE, 7, 2, 6, 4, 4)
@@ -1129,6 +1172,10 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 	var lv_lbl := _make_label("x0", 13, COL_MUTED)
 	title_row.add_child(lv_lbl)
 
+	var eta_lbl := _make_label("", 11, COL_CYAN)
+	eta_lbl.visible = false
+	title_row.add_child(eta_lbl)
+
 	var desc_lbl := _make_label(str(entry.get("desc", "")), 14, Club.MUTED)
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_v.add_child(desc_lbl)
@@ -1177,15 +1224,50 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 	buy_btn.button_down.connect(_on_buy_down.bind(id))
 	buy_btn.button_up.connect(_on_buy_up)
 	buy_btn.mouse_exited.connect(_on_buy_up)
-	stack.add_child(buy_btn)
+	var action_row := HBoxContainer.new()
+	action_row.add_theme_constant_override("separation", 5)
+	stack.add_child(action_row)
+	buy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	action_row.add_child(buy_btn)
 
+	var mini_btns: Dictionary = _build_card_pin_queue_btns(action_row, id, is_ref, str(entry.get("tab", "")))
 	_cards[id] = {
 		"panel": card,
 		"lv_lbl": lv_lbl,
+		"eta_lbl": eta_lbl,
 		"buy_btn": buy_btn,
+		"pin_btn": mini_btns["pin_btn"],
+		"q_btn": mini_btns["q_btn"],
 		"ms_fill": ms_fill,
 		"ms_lbl": ms_lbl,
 	}
+
+
+func _build_card_pin_queue_btns(action_row: HBoxContainer, id: String, is_ref: bool, tab_key: String) -> Dictionary:
+	if is_ref or tab_key == "ASCEND":
+		return {"pin_btn": null, "q_btn": null}
+	var pin_btn := Button.new()
+	pin_btn.text = "PIN"
+	pin_btn.tooltip_text = "Pin upgrade to HUD tracker (max 2)"
+	pin_btn.custom_minimum_size = Vector2(44, 38)
+	pin_btn.focus_mode = Control.FOCUS_NONE
+	pin_btn.add_theme_font_size_override("font_size", 10)
+	pin_btn.add_theme_color_override("font_color", COL_MUTED)
+	pin_btn.add_theme_stylebox_override("normal", _sb_mini_off)
+	pin_btn.pressed.connect(func() -> void: upgrade_pin_toggled.emit(id))
+	action_row.add_child(pin_btn)
+
+	var q_btn := Button.new()
+	q_btn.text = "+Q"
+	q_btn.tooltip_text = "Append to Auto-Foreman Purchase Queue"
+	q_btn.custom_minimum_size = Vector2(38, 38)
+	q_btn.focus_mode = Control.FOCUS_NONE
+	q_btn.add_theme_font_size_override("font_size", 10)
+	q_btn.add_theme_color_override("font_color", COL_CYAN)
+	q_btn.add_theme_stylebox_override("normal", _sb_mini_off)
+	q_btn.pressed.connect(func() -> void: upgrade_queue_added.emit(id))
+	action_row.add_child(q_btn)
+	return {"pin_btn": pin_btn, "q_btn": q_btn}
 
 
 func _make_icon(icon_id: String, sz: int) -> TextureRect:

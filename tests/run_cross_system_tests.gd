@@ -18,6 +18,7 @@ extends SceneTree
 ## 11. Milestone 13 In-Game Stage Editor Test Isolation
 
 const GameSimScript := preload("res://scripts/sim/game_sim.gd")
+const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const SaveManagerScript := preload("res://scripts/incremental/save_manager.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 const GameModeControllerScript := preload("res://scripts/session/game_mode_controller.gd")
@@ -66,6 +67,7 @@ func _run_all() -> void:
 	_test_9_mastery_trial_isolation_and_perk_commit(bridge)
 	_test_10_clubhouse_3d_sandbox_isolation(bridge)
 	_test_11_stage_editor_test_isolation(bridge)
+	_test_12_batting_cage_career_isolation(bridge)
 
 	bridge.clear_test_cloud_store()
 	bridge.queue_free()
@@ -765,4 +767,62 @@ func _test_11_stage_editor_test_isolation(bridge: SteamBridgeScript) -> void:
 		and sim_cloud.stage_number == career_stage
 		and is_equal_approx(sim_cloud.economy.scrap, career_scrap),
 		"Scenario 11 (M13 Stage Editor Test Isolation): editor .vox demolished, autosave/direct/close blocked; Career disk & cloud 100%% untouched"
+	)
+
+
+# ==============================================================================
+# 12. Milestone 20 Batting Cage Career Isolation
+# ==============================================================================
+func _test_12_batting_cage_career_isolation(bridge: SteamBridgeScript) -> void:
+	_reset_isolated_storage(bridge)
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new(mode_ctrl)
+	var sim := GameSimScript.new()
+	_seed_rich_career(sim, 3, 1)
+	sim.economy.grant_equipment("eq_boots_aftershock")
+	sim.equip_item("eq_boots_aftershock")
+	sim.economy.collection.record_synergy("THERMAL_FRACTURE")
+	var career_stage: int = sim.stage_number
+	var career_scrap: float = sim.economy.scrap
+	var career_syn_cnt: int = sim.economy.collection.synergies_discovered.size()
+	persist.save_career(sim, bridge, true, false)
+
+	var enter_res: Dictionary = mode_ctrl.enter_batting_cage(sim, 0)
+	var entered_ok: bool = (
+		bool(enter_res.get("ok", false))
+		and mode_ctrl.get_mode() == GameModeControllerScript.Mode.BATTING_CAGE
+		and sim.batting_cage.active
+		and not mode_ctrl.can_persist_career()
+	)
+	sim.batting_cage.set_unlimited_balls(true)
+	sim.batting_cage.set_slow_mo(0.5)
+	for _t: int in range(30):
+		sim.step(DT)
+	# Attempt sandbox mutations (synergy trigger, gear unequip, scrap corruption)
+	var syn_evs: Array[Dictionary] = []
+	var b0 := sim.balls[0]
+	b0.active = true; b0.overcharged = true
+	sim.synergies.process_impact(sim, b0, Vector3i(32, 8, 40), sim.grid.cell_to_world_center(Vector3i(32, 8, 40)), BalanceConfigScript.ELEM_VOID, "void_singularity", syn_evs, sim._ingestor)
+	sim.unequip_slot("boots")
+	sim.economy.scrap = 13.0
+	var autosave_blocked: bool = not persist.tick_autosave(sim, bridge, 25.0, false, false)
+	var direct_save_blocked: bool = not SaveManagerScript.save_game(sim, bridge)
+	persist.on_app_close(sim, bridge, false)
+
+	var exited_ok: bool = mode_ctrl.exit_to_career(sim)
+	var post_save_ok: bool = persist.save_career(sim, bridge, true, false)
+	var sim_disk := GameSimScript.new()
+	SaveManagerScript.load_game(sim_disk, null, false)
+	_assert(
+		entered_ok and autosave_blocked and direct_save_blocked and exited_ok and post_save_ok
+		and mode_ctrl.is_career_mode()
+		and not sim.batting_cage.active
+		and is_equal_approx(sim.batting_cage.slow_mo_scale, 1.0)
+		and sim.stage_number == career_stage
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim.economy.get_equipped_item("boots") == "eq_boots_aftershock"
+		and sim.economy.collection.synergies_discovered.size() == career_syn_cnt
+		and is_equal_approx(sim_disk.economy.scrap, career_scrap)
+		and sim_disk.stage_number == career_stage,
+		"Scenario 12 (M20 Batting Cage Career Isolation): slow-mo/unlim/synergy/gear sandboxed; Career save, gear & synergies 100%% untouched"
 	)
