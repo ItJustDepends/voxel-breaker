@@ -73,6 +73,7 @@ var _last_grid: VoxelGrid
 var _finisher_armed := false
 var _finisher_target := Vector3.ZERO
 var _flash_intensity := 1.0
+var _reduced_motion := false
 var _tier_cache := PackedInt32Array([-1, -1, -1, -1, -1])
 
 
@@ -285,6 +286,7 @@ func apply_graphics_settings(cfg: Dictionary) -> void:
 	var dd: float = clampf(float(cfg.get("debris_density", _debris_vfx.get_debris_density())), 0.25, 1.0)
 	var fi: float = clampf(float(cfg.get("flash_intensity", _flash_intensity)), 0.0, 1.0)
 	_flash_intensity = fi; _debris_vfx.set_vfx_scales(dd, fi)
+	if cfg.has("reduced_motion"): _reduced_motion = bool(cfg["reduced_motion"]); _debris_vfx.set_reduced_motion(_reduced_motion)
 	if cfg.has("camera_shake_scale"): set_camera_shake_scale(float(cfg["camera_shake_scale"]))
 	if cfg.has("cinematics_enabled"): set_cinematics_enabled(bool(cfg["cinematics_enabled"]))
 	if cfg.has("cosmetic_trail_id"): set_cosmetic_trail(str(cfg["cosmetic_trail_id"]))
@@ -334,12 +336,14 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 			vfx.spawn_brick_break(pos, ev.get("color", Color.WHITE), kind, am); aud.queue_voxel_break(pos, am, str(ev.get("source", "ball")), int(ev.get("combo", sim.combo)))
 			_ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.55)
 			if kind == VoxelTypes.BrickKind.CORE: cam.add_trauma(0.30); cam.add_fov_punch(1.35); cam.apply_lateral_kick(pos, 0.12)
+			_dugout_hq.apply_m21_impact_feel(ev, ev_type, sim, is_farm, _reduced_motion, vfx, cam, _cinematics)
 			_forward_rubble_list(ev, pos, 8.4); _xray_view.mark_dirty()
 		"explosion":
 			var rad: float = float(ev.get("radius", 2.2))
 			vfx.spawn_explosion(pos, rad, int(ev.get("element", 0))); _forward_rubble_list(ev, pos, 14.5 + rad * 1.4)
 			aud.play_explosion_ext(pos, int(ev.get("chain_depth", 0)), int(ev.get("destroyed_count", 24)))
-			cam.add_trauma(clampf(0.18 + rad * 0.04, 0.18, 0.38)); cam.add_fov_punch(1.15); cam.apply_lateral_kick(pos, 0.12); _xray_view.mark_dirty()
+			cam.add_trauma(clampf(0.18 + rad * 0.04, 0.18, 0.38)); cam.add_fov_punch(1.15); cam.apply_lateral_kick(pos, 0.12)
+			_dugout_hq.apply_m21_impact_feel(ev, ev_type, sim, is_farm, _reduced_motion, vfx, cam, _cinematics); _xray_view.mark_dirty()
 		"evolution_impact":
 			var evo_id: String = str(ev.get("evo_id", "")); var tier: int = int(ev.get("tier", 1))
 			if caps[3] < 3:
@@ -363,10 +367,11 @@ func _handle_impact_event(sim: GameSim, ev: Dictionary, ev_type: String, is_farm
 			var grade: int = int(ev.get("grade", VoxelTypes.HitGrade.GOOD)); var meteor: bool = bool(ev.get("meteor", false))
 			vfx.spawn_bat_hit(pos, grade, meteor, int(ev.get("element", 0))); aud.play_bat_hit(grade, meteor, sim.sweet_spot_streak); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 1.0)
 			_corridor_view.play_archetype_bat_hit(int(ev.get("archetype", _player_rig.get_weapon_archetype())), pos, vfx, aud)
-			if meteor: _player_rig.trigger_hero_hit_pose(true, vfx); cam.add_trauma(0.44); cam.add_fov_punch(1.85); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.14); _cinematics.trigger_hitstop(0.04, is_farm)
-			elif grade == VoxelTypes.HitGrade.SWEET_SPOT: _player_rig.trigger_hero_hit_pose(false, vfx); cam.add_trauma(0.32); cam.add_fov_punch(1.45); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.1); _cinematics.trigger_hitstop(0.026, is_farm)
+			if meteor: _player_rig.trigger_hero_hit_pose(true, vfx); cam.add_trauma(0.44); cam.add_fov_punch(1.85); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.14)
+			elif grade == VoxelTypes.HitGrade.SWEET_SPOT: _player_rig.trigger_hero_hit_pose(false, vfx); cam.add_trauma(0.32); cam.add_fov_punch(1.45); cam.apply_lateral_kick(pos + Vector3(0, 0, -3), 0.1)
 			elif grade == VoxelTypes.HitGrade.BUNT: cam.add_trauma(0.08)
 			else: cam.add_trauma(0.16); cam.add_fov_punch(0.85)
+			_dugout_hq.apply_m21_impact_feel(ev, ev_type, sim, is_farm, _reduced_motion, vfx, cam, _cinematics)
 		"wall_bounce": vfx.spawn_wall_bounce(pos, ev.get("normal", Vector3.UP)); aud.play_wall_bounce(); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.38)
 		"forecourt_hop": vfx.spawn_boot_dust(pos, Vector3.ZERO, 4, false); aud.play_wall_bounce(); _ball_swarm.bump_squash(int(ev.get("ball_id", 0)), 0.45)
 		"bumper_hit": vfx.spawn_brick_hit(pos, Color(1, 0.92, 0.28)); aud.play_bumper(pos)
@@ -496,10 +501,9 @@ func _handle_falling_events(sim: GameSim, fall_evs: Array[Dictionary]) -> void:
 			if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty(): _rubble_sim.spawn_from_voxel_list(rp, d.get("rubble_colors", d.get("colors", PackedColorArray())), pos, 8.2)
 			else: _rubble_sim.spawn_burst(pos, d.get("color", Color(0.56, 0.52, 0.46)), mini(cnt, 48), 8.2, 1.8, false)
 			if bool(d.get("crushes_structure", false)) and sim != null: sim.apply_collapse_crush_impact(pos, cnt); _xray_view.mark_dirty()
-			_audio.play_collapse(pos, cnt, VoxelTypes.AudioMaterial.STONE, sp); _audio.play_rubble_settle(pos); _cam_ctrl.add_trauma(0.28)
-		elif t == "collapse_creak": _audio.play_structure_creak(pos); _audio.play_crowd_gasp(pos)
-		elif t == "collapse_topple_dust": _debris_vfx.emit_collapse_dust_cloud(pos, float(d.get("spread_x", 2.8)), Color(0.64, 0.60, 0.54), mini(14, maxi(6, cnt / 10)))
-		elif t == "collapse_dust": _debris_vfx.spawn_collapse_dust(pos, 4, 1.6)
+			_audio.play_collapse(pos, cnt, VoxelTypes.AudioMaterial.STONE, sp); _audio.play_rubble_settle(pos); _cam_ctrl.add_trauma(0.28); _cam_ctrl.trigger_major_impact_response(pos, clampf(float(cnt) / 140.0, 0.65, 1.35), 0.22)
+		else:
+			_dugout_hq.handle_m21_falling_event(t, d, _debris_vfx, _audio, _cam_ctrl)
 
 func _handle_rubble_bounces(bs: Array[Dictionary]) -> void:
 	for i: int in range(mini(bs.size(), 4)):

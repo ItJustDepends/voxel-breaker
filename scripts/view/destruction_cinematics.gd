@@ -14,11 +14,15 @@ const FINAL_CORE_SLOWMO_DUR: float = 0.28
 const FINISHER_SLOWMO_SCALE: float = 0.35
 const FINISHER_SLOWMO_DUR: float = 0.55
 const FARM_CINEMATIC_SCALE: float = 0.30
+const HITSTOP_ORDINARY_DUR: float = 0.028
+const HITSTOP_HEAVY_DUR: float = 0.064
+const HITSTOP_HEAT_DECAY: float = 0.55
 
 var cinematics_enabled: bool = true
 
 var _slowmo_remaining: float = 0.0
 var _hitstop_remaining: float = 0.0
+var _hitstop_heat: float = 0.0
 var _pullback_timer: float = 0.0
 var _pullback_duration: float = 1.0
 var _pullback_target: float = 0.0
@@ -40,6 +44,7 @@ func set_cinematics_enabled(enabled: bool) -> void:
 func reset() -> void:
 	_slowmo_remaining = 0.0
 	_hitstop_remaining = 0.0
+	_hitstop_heat = 0.0
 	_pullback_timer = 0.0
 	_pullback_target = 0.0
 	_pullback_current = 0.0
@@ -53,6 +58,7 @@ func reset() -> void:
 func skip_active_cinematic() -> void:
 	_slowmo_remaining = 0.0
 	_hitstop_remaining = 0.0
+	_hitstop_heat = 0.0
 	_pullback_timer = 0.0
 	_pullback_target = 0.0
 	_yaw_target = 0.0
@@ -89,14 +95,28 @@ func trigger_finisher_climax(is_farm_repeat: bool = false) -> bool:
 
 
 func trigger_hitstop(duration_sec: float = 0.032, is_farm_repeat: bool = false) -> bool:
-	if not cinematics_enabled or _slowmo_remaining > 0.0:
-		return false
-	var dur: float = clampf(duration_sec, 0.020, 0.045)
-	if is_farm_repeat:
-		dur *= FARM_CINEMATIC_SCALE
+	return trigger_tapered_hitstop(duration_sec, 1, false, is_farm_repeat, false) > 0.0
+
+
+func trigger_tapered_hitstop(
+	base_dur: float,
+	active_balls: int = 1,
+	is_automated: bool = false,
+	is_farm: bool = false,
+	reduced_motion: bool = false
+) -> float:
+	if not cinematics_enabled or _slowmo_remaining > 0.0 or is_automated or reduced_motion or active_balls >= 8:
+		return 0.0
+	var ball_scale: float = 1.0 if active_balls <= 2 else (0.55 if active_balls <= 5 else 0.25)
+	var heat_scale: float = clampf(1.0 - _hitstop_heat * 0.45, 0.25, 1.0)
+	var farm_scale: float = FARM_CINEMATIC_SCALE if is_farm else 1.0
+	var dur: float = clampf(base_dur, 0.020, 0.080) * ball_scale * heat_scale * farm_scale
+	if dur < 0.008:
+		return 0.0
+	_hitstop_heat = minf(2.0, _hitstop_heat + 0.55)
 	_hitstop_remaining = maxf(_hitstop_remaining, dur)
 	_apply_time_scale(0.08)
-	return true
+	return dur
 
 
 func trigger_collapse(voxel_count: int, is_farm_repeat: bool = false) -> bool:
@@ -118,6 +138,8 @@ func trigger_collapse(voxel_count: int, is_farm_repeat: bool = false) -> bool:
 
 func tick(real_dt: float) -> void:
 	var dt: float = clampf(real_dt, 0.0, 0.1)
+	if _hitstop_heat > 0.0:
+		_hitstop_heat = maxf(0.0, _hitstop_heat - dt / HITSTOP_HEAT_DECAY)
 
 	if _slowmo_remaining > 0.0:
 		_slowmo_remaining = maxf(0.0, _slowmo_remaining - dt)

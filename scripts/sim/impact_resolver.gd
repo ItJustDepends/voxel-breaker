@@ -343,7 +343,7 @@ static func _resolve_resonance_shatter(
 static func forward_tactical_events(phys_events: Array[Dictionary], out_events: Array[Dictionary]) -> void:
 	for ev: Dictionary in phys_events:
 		var t: String = str(ev.get("type", ""))
-		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit" or t == "rotor_hit":
+		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit" or t == "rotor_hit" or t == "window_shatter":
 			out_events.append(ev)
 
 
@@ -601,7 +601,77 @@ static func apply_voxel_hit_events(
 		})
 
 	append_crater_and_unlock_events(dmg_res, ball, hit_pos, events)
+	if not is_shielded and (broken or bool(dmg_res.get("hit", false))):
+		_shatter_nearby_windows(grid, best_cell, hit_pos, base_radius + crater_bonus, events)
 	return dmg_res
+
+
+static func _shatter_nearby_windows(
+	grid: VoxelGrid,
+	center_cell: Vector3i,
+	hit_pos: Vector3,
+	impact_radius_vox: float,
+	events: Array[Dictionary]
+) -> void:
+	if grid == null:
+		return
+	var shock_r: float = maxf(3.0, impact_radius_vox * 1.45)
+	var shock_r_sq: float = shock_r * shock_r
+	var half_box: int = clampi(int(ceil(shock_r)), 6, 8)
+	var x0: int = maxi(0, center_cell.x - half_box)
+	var x1: int = mini(grid.width - 1, center_cell.x + half_box)
+	var y0: int = maxi(1, center_cell.y - half_box)
+	var y1: int = mini(grid.height - 1, center_cell.y + half_box)
+	var z0: int = maxi(0, center_cell.z - half_box)
+	var z1: int = mini(grid.depth - 1, center_cell.z + half_box)
+	var w: int = grid.width
+	var slice: int = grid._slice_stride
+	var mats: PackedByteArray = grid.materials
+	var flgs: PackedByteArray = grid.flags
+	var gids: PackedByteArray = grid.group_id
+	var glass_id: int = VoxelPalettes.MAT_GLASS
+	var shield_mask: int = VoxelGrid.FLAG_SHIELDED
+
+	var shattered_positions := PackedVector3Array()
+	var sum_pos := Vector3.ZERO
+	for nz: int in range(z0, z1 + 1):
+		var dz: float = float(nz - center_cell.z)
+		var dz2: float = dz * dz
+		if dz2 > shock_r_sq:
+			continue
+		var z_off: int = nz * slice
+		for ny: int in range(y0, y1 + 1):
+			var dy: float = float(ny - center_cell.y)
+			var dyz2: float = dz2 + dy * dy
+			if dyz2 > shock_r_sq:
+				continue
+			var yz_off: int = z_off + ny * w
+			for nx: int in range(x0, x1 + 1):
+				var dx: float = float(nx - center_cell.x)
+				if dyz2 + dx * dx > shock_r_sq:
+					continue
+				var ci: int = yz_off + nx
+				if mats[ci] != glass_id or (flgs[ci] & shield_mask) != 0:
+					continue
+				grid._remove_cell_fast(ci, nx, ny, nz, glass_id, gids[ci])
+				var wp: Vector3 = grid.cell_to_world_center(Vector3i(nx, ny, nz))
+				shattered_positions.append(wp)
+				sum_pos += wp
+				if shattered_positions.size() >= 16:
+					break
+			if shattered_positions.size() >= 16:
+				break
+		if shattered_positions.size() >= 16:
+			break
+
+	if not shattered_positions.is_empty():
+		var centroid: Vector3 = sum_pos / float(shattered_positions.size()) if shattered_positions.size() > 0 else hit_pos
+		events.append({
+			"type": "window_shatter",
+			"pos": centroid,
+			"positions": shattered_positions,
+			"count": shattered_positions.size(),
+		})
 
 
 static func handle_split_gate_crossing(

@@ -1675,6 +1675,77 @@ func _run_all() -> void:
 		% [str(pin_ui_ok), str(q_ui_ok), str(preset_ui_ok), str(set_ui_ok)]
 	)
 
+	# ==========================================================================
+	# Milestone 21 — Release 21A (Weight): Tapering Hit-Stop, Camera Response &
+	# DebrisVfx / AudioManager Weight Cues (0 Leaks)
+	# ==========================================================================
+	# 1) Tapering Hit-Stop (DestructionCinematics)
+	var cin21 := main.arena._cinematics
+	cin21.reset()
+	var hs_ord: float = cin21.trigger_tapered_hitstop(0.028, 1, false, false, false)
+	cin21.reset()
+	var hs_perf: float = cin21.trigger_tapered_hitstop(0.064, 1, false, false, false)
+	cin21.reset()
+	var hs_b1: float = cin21.trigger_tapered_hitstop(0.028, 1, false, false, false)
+	cin21.reset()
+	var hs_b4: float = cin21.trigger_tapered_hitstop(0.028, 4, false, false, false)
+	cin21.reset()
+	var hs_b6: float = cin21.trigger_tapered_hitstop(0.028, 6, false, false, false)
+	var hs_b8: float = cin21.trigger_tapered_hitstop(0.028, 8, false, false, false)
+	var hs_auto: float = cin21.trigger_tapered_hitstop(0.028, 1, true, false, false)
+	var hs_rm: float = cin21.trigger_tapered_hitstop(0.028, 1, false, false, true)
+	cin21.reset()
+	var hs_r1: float = cin21.trigger_tapered_hitstop(0.040, 1, false, false, false)
+	var hs_r2: float = cin21.trigger_tapered_hitstop(0.040, 1, false, false, false)
+	cin21.reset()
+	var hs_ok: bool = (
+		hs_ord >= 0.020 and hs_ord <= 0.040
+		and hs_perf >= 0.050 and hs_perf <= 0.080
+		and hs_b1 > hs_b4 and hs_b4 > hs_b6 and is_equal_approx(hs_b8, 0.0)
+		and is_equal_approx(hs_auto, 0.0) and is_equal_approx(hs_rm, 0.0)
+		and hs_r2 < hs_r1
+	)
+	_check(
+		hs_ok,
+		"M21A Tapering Hit-Stop: ord=%.3fs perf=%.3fs taper(1/4/6/8)=(%.3f/%.3f/%.3f/%.3f) heat=%.3f->%.3f auto/rm=0"
+		% [hs_ord, hs_perf, hs_b1, hs_b4, hs_b6, hs_b8, hs_r1, hs_r2]
+	)
+
+	# 2) Major Impact Camera Response (150-250ms weighted kick + shake_scale==0 guard)
+	var cam21 := main.arena._cam_ctrl
+	cam21._shake_scale = 1.0
+	cam21.trigger_major_impact_response(Vector3(4.0, 6.0, -14.0), 1.0, 0.20)
+	cam21.update(main.sim, main.arena._player_rig, 1.0, 0.05)
+	var kick_len: float = cam21.get_impact_response_offset().length()
+	cam21._shake_scale = 0.0
+	cam21.trigger_major_impact_response(Vector3(4.0, 6.0, -14.0), 1.0, 0.20)
+	cam21.update(main.sim, main.arena._player_rig, 1.05, 0.05)
+	var kick_zero: float = cam21.get_impact_response_offset().length()
+	cam21._shake_scale = 1.0
+	_check(
+		kick_len > 0.001 and kick_len < 1.5 and kick_zero < 0.0001,
+		"M21A Major Impact Camera Response: kick=%.4fu zeroAtShake0=%.4fu" % [kick_len, kick_zero]
+	)
+
+	# 3) DebrisVfx & AudioManager 21A Weight Cues (0 leaks under Dummy)
+	vfx14.set_reduced_motion(false)
+	var dust_full: float = vfx14.get_dust_settle_lifetime()
+	vfx14.set_reduced_motion(true)
+	var dust_rm: float = vfx14.get_dust_settle_lifetime()
+	vfx14.set_reduced_motion(false)
+	vfx14.spawn_precollapse_loose_bricks(opp_pos, 2.0, 40)
+	vfx14.spawn_ceiling_dust_trickle(opp_pos, 1.6)
+	vfx14.spawn_window_shatter(PackedVector3Array([opp_pos, opp_pos + Vector3(0.5, 0.5, 0.0)]))
+	main.arena.audio.play_structure_creak(opp_pos, 220)
+	main.arena.audio.play_collapse_crack(opp_pos, 180)
+	main.arena.audio.play_window_shatter(opp_pos, 6)
+	await process_frame
+	_check(
+		dust_full >= 4.0 and dust_full <= 8.0 and dust_rm < dust_full,
+		"M21A DebrisVfx & AudioManager Weight Cues: dustSettle=%.2fs(rm=%.2fs) loose/ceiling/glass/groan/crack OK (0 leaks)"
+		% [dust_full, dust_rm]
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

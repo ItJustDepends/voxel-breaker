@@ -259,13 +259,13 @@ const TEMPO_PRESETS: Dictionary = {
 		"preset": VoxelTypes.TempoPreset.FAST,
 		"code": "A",
 		"label": "FAST ARCADE",
-		"outbound_base_speed": 30.0,
-		"outbound_max_speed": 42.0,
-		"return_speed_min": 17.5,
-		"return_speed_max": 24.0,
-		"return_gravity": 16.0,
+		"outbound_base_speed": 24.6,
+		"outbound_max_speed": 36.0,
+		"return_speed_min": 14.5,
+		"return_speed_max": 20.0,
+		"return_gravity": 12.6,
 		"max_return_yaw_deg": 34.0,
-		"bunt_speed": 19.0,
+		"bunt_speed": 15.8,
 		"run_speed": 13.5,
 		"dash_speed": 27.0,
 		"sweet_spot_window": 0.055,
@@ -278,13 +278,13 @@ const TEMPO_PRESETS: Dictionary = {
 		"preset": VoxelTypes.TempoPreset.BALANCED,
 		"code": "B",
 		"label": "BALANCED",
-		"outbound_base_speed": 24.0,
-		"outbound_max_speed": 34.0,
-		"return_speed_min": 13.5,
-		"return_speed_max": 19.0,
-		"return_gravity": 13.0,
+		"outbound_base_speed": 19.8,
+		"outbound_max_speed": 30.0,
+		"return_speed_min": 11.2,
+		"return_speed_max": 15.8,
+		"return_gravity": 10.2,
 		"max_return_yaw_deg": 31.0,
-		"bunt_speed": 16.5,
+		"bunt_speed": 13.8,
 		"run_speed": 12.8,
 		"dash_speed": 26.0,
 		"sweet_spot_window": 0.068,
@@ -297,13 +297,13 @@ const TEMPO_PRESETS: Dictionary = {
 		"preset": VoxelTypes.TempoPreset.DELIBERATE,
 		"code": "C",
 		"label": "DELIBERATE",
-		"outbound_base_speed": 20.0,
-		"outbound_max_speed": 28.0,
-		"return_speed_min": 10.5,
-		"return_speed_max": 15.5,
-		"return_gravity": 10.5,
+		"outbound_base_speed": 16.4,
+		"outbound_max_speed": 24.0,
+		"return_speed_min": 8.8,
+		"return_speed_max": 12.8,
+		"return_gravity": 8.4,
 		"max_return_yaw_deg": 28.0,
-		"bunt_speed": 14.0,
+		"bunt_speed": 11.6,
 		"run_speed": 12.0,
 		"dash_speed": 24.5,
 		"sweet_spot_window": 0.082,
@@ -328,8 +328,8 @@ const FORECOURT_HOP_APEX_MIN: float = 2.35
 const FORECOURT_HOP_APEX_MAX: float = 3.25
 const RETURN_TARGET_Y_MIN: float = 1.55
 const RETURN_TARGET_Y_MAX: float = 2.95
-const RETURN_SPEED_MIN: float = 13.5
-const RETURN_SPEED_MAX: float = 19.0
+const RETURN_SPEED_MIN: float = 11.2
+const RETURN_SPEED_MAX: float = 15.8
 const MAX_BALL_SPEED: float = 42.0
 const BUMPER_SPEED_MULT: float = 1.25
 const BUMPER_RETURN_BOOST_MULT: float = 1.15
@@ -348,11 +348,11 @@ const MAX_CRATERS_PER_FRAME: int = 6
 const FALLING_BODY_VOXEL_THRESHOLD: int = 36
 
 # Ball-Impact Crater Radius Ladder & Inward Penetration (Teardown Demolition)
-const CRATER_RADIUS_STANDARD: float = 2.5
-const CRATER_RADIUS_CHARGED: float = 4.0
-const CRATER_RADIUS_PERFECT: float = 5.0
-const CRATER_RADIUS_METEOR: float = 7.0
-const CRATER_RADIUS_CATACLYSM: float = 10.0
+const CRATER_RADIUS_STANDARD: float = 2.0
+const CRATER_RADIUS_CHARGED: float = 3.2
+const CRATER_RADIUS_PERFECT: float = 4.0
+const CRATER_RADIUS_METEOR: float = 6.2
+const CRATER_RADIUS_CATACLYSM: float = 9.5
 const CRATER_INWARD_PENETRATION_FRAC: float = 0.48
 const CRATER_MAX_RADIUS: float = 14.0
 

@@ -7,6 +7,7 @@ extends Node3D
 
 const ArenaCamScript := preload("res://scripts/view/arena_camera.gd")
 const RubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
+const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
 
 var _built: bool = false
 var _tier: int = 0
@@ -284,9 +285,101 @@ func handle_m17_event(
 			cam.add_trauma(0.48 if is_sing_boom else (0.14 if phase == "implode" else 0.28))
 			if is_sing_boom:
 				cam.add_fov_punch(1.75)
+		"window_shatter":
+			var wpos: Variant = ev.get("positions", PackedVector3Array())
+			var wcnt: int = int(ev.get("count", 4))
+			if wpos is PackedVector3Array and not (wpos as PackedVector3Array).is_empty():
+				vfx.spawn_window_shatter(wpos as PackedVector3Array)
+			else:
+				vfx.spawn_window_shatter(PackedVector3Array([pos]))
+			aud.play_window_shatter(pos, wcnt)
 		_:
 			return false
 	return true
+
+
+func handle_m21_falling_event(
+	t: String,
+	d: Dictionary,
+	vfx: DebrisVfx,
+	aud: AudioManager,
+	cam: ArenaCamScript
+) -> bool:
+	var pos: Vector3 = d.get("pos", Vector3.ZERO)
+	var cnt: int = int(d.get("count", 18))
+	match t:
+		"collapse_creak":
+			aud.play_structure_creak(pos, cnt)
+			aud.play_crowd_gasp(pos)
+		"collapse_joint_dust":
+			vfx.spawn_collapse_joint_dust(pos, float(d.get("spread_x", 2.4)), cnt)
+		"collapse_loose_bricks":
+			vfx.spawn_precollapse_loose_bricks(pos, float(d.get("spread_x", 2.2)), cnt)
+		"collapse_section_crack":
+			vfx.spawn_collapse_section_crack(pos, float(d.get("spread_x", 3.0)), cnt)
+			aud.play_collapse_crack(pos, cnt)
+			cam.add_trauma(0.16)
+			cam.trigger_major_impact_response(pos, 0.72, 0.18)
+		"collapse_topple_dust":
+			vfx.emit_collapse_dust_cloud(pos, float(d.get("spread_x", 2.8)), Color(0.64, 0.60, 0.54), mini(14, maxi(6, cnt / 10)))
+		"collapse_dust":
+			vfx.spawn_collapse_dust(pos, 4, 1.6)
+		_:
+			return false
+	return true
+
+
+func apply_m21_impact_feel(
+	ev: Dictionary,
+	ev_type: String,
+	sim: GameSim,
+	is_farm: bool,
+	reduced_motion: bool,
+	vfx: DebrisVfx,
+	cam: ArenaCamScript,
+	cin: CinematicsScript
+) -> void:
+	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+	var active_balls: int = _count_active_balls(sim)
+	var src: String = str(ev.get("source", "ball"))
+	var is_auto: bool = (src == "worker" or src == "cannon" or src == "auto" or bool(ev.get("automated", false)))
+	match ev_type:
+		"brick_break":
+			var am: int = int(ev.get("audio_mat", VoxelTypes.AudioMaterial.STONE))
+			if pos.y >= 3.2 and (am == VoxelTypes.AudioMaterial.STONE or am == VoxelTypes.AudioMaterial.WOOD):
+				vfx.spawn_ceiling_dust_trickle(pos, 1.4)
+			if not is_auto and int(ev.get("kind", VoxelTypes.BrickKind.STANDARD)) == VoxelTypes.BrickKind.CORE:
+				cin.trigger_tapered_hitstop(CinematicsScript.HITSTOP_ORDINARY_DUR, active_balls, false, is_farm, reduced_motion)
+				cam.trigger_major_impact_response(pos, 0.78, 0.18)
+		"explosion":
+			var rad: float = float(ev.get("radius", 2.2))
+			if rad >= 2.6:
+				cam.trigger_major_impact_response(pos, clampf(0.55 + rad * 0.12, 0.60, 1.25), 0.20)
+		"collapse", "chunk_detached":
+			var cnt: int = int(ev.get("count", ev.get("voxel_count", 16)))
+			if cnt >= 60:
+				cam.trigger_major_impact_response(pos, clampf(float(cnt) / 180.0, 0.55, 1.35), 0.22)
+		"bat_hit":
+			var grade: int = int(ev.get("grade", VoxelTypes.HitGrade.GOOD))
+			var meteor: bool = bool(ev.get("meteor", false))
+			if meteor:
+				cin.trigger_tapered_hitstop(CinematicsScript.HITSTOP_HEAVY_DUR, active_balls, is_auto, is_farm, reduced_motion)
+				cam.trigger_major_impact_response(pos + Vector3(0.0, 0.0, -3.0), 1.15, 0.22)
+			elif grade == VoxelTypes.HitGrade.SWEET_SPOT:
+				cin.trigger_tapered_hitstop(CinematicsScript.HITSTOP_HEAVY_DUR * 0.85, active_balls, is_auto, is_farm, reduced_motion)
+				cam.trigger_major_impact_response(pos + Vector3(0.0, 0.0, -3.0), 0.85, 0.18)
+			elif grade == VoxelTypes.HitGrade.GOOD:
+				cin.trigger_tapered_hitstop(CinematicsScript.HITSTOP_ORDINARY_DUR, active_balls, is_auto, is_farm, reduced_motion)
+
+
+static func _count_active_balls(sim: GameSim) -> int:
+	if sim == null or sim.balls.is_empty():
+		return 1
+	var n: int = 0
+	for b: VoxelTypes.BallState in sim.balls:
+		if b != null and b.active:
+			n += 1
+	return maxi(1, n)
 
 
 static func _box(parent: Node3D, pos: Vector3, sz: Vector3, mat: Material) -> MeshInstance3D:

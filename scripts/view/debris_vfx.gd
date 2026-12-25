@@ -155,9 +155,29 @@ func get_power_visual_tier() -> int:
 	return _power_visual_tier
 
 
+var _reduced_motion: bool = false
+
+
 func set_vfx_scales(debris_scale: float, flash_scale: float) -> void:
 	_debris_density = clampf(debris_scale, 0.25, 1.0)
 	_flash_intensity = clampf(flash_scale, 0.0, 1.0)
+	_refresh_dust_lifetime()
+
+
+func set_reduced_motion(enabled: bool) -> void:
+	_reduced_motion = enabled
+	_refresh_dust_lifetime()
+
+
+func get_dust_settle_lifetime() -> float:
+	if _reduced_motion:
+		return 3.2
+	return lerpf(4.5, 6.8, _debris_density)
+
+
+func _refresh_dust_lifetime() -> void:
+	if _smoke_gpu != null:
+		_smoke_gpu.lifetime = get_dust_settle_lifetime()
 
 
 func get_debris_density() -> float:
@@ -189,7 +209,7 @@ func _setup_gpu_particles() -> void:
 	_smoke_gpu = GPUParticles3D.new()
 	_smoke_gpu.name = "VoxelSmokePlumes"
 	_smoke_gpu.amount = 768
-	_smoke_gpu.lifetime = 4.4
+	_smoke_gpu.lifetime = get_dust_settle_lifetime()
 	_smoke_gpu.emitting = false
 	_smoke_gpu.one_shot = false
 	_smoke_gpu.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -899,6 +919,79 @@ func emit_feet_shockwave(pos: Vector3, color: Color = Color(1.0, 0.88, 0.28, 0.9
 	_spawn_shockwave(foot_p, Vector3.UP, 3.4, 0.30, color)
 	_emit_embers(foot_p, color, _scaled_count(12), 4.2, 10.5)
 	spawn_blast_light(foot_p + Vector3(0.0, 0.35, 0.0), color, 6.2, 3.2, 0.14)
+
+
+func spawn_collapse_joint_dust(pos: Vector3, spread_x: float = 2.4, count: int = 35) -> void:
+	_ensure_initialized()
+	var r: float = clampf(spread_x * 0.5, 0.8, 5.0)
+	if _can_spawn_smoke(pos):
+		var puffs: int = _scaled_count(clampi(count / 24, 3, 8))
+		for _i: int in range(puffs):
+			var p: Vector3 = pos + Vector3(_rng.randf_range(-r, r), _rng.randf_range(-0.15, 0.45), _rng.randf_range(-0.6, 0.6))
+			if not _can_spawn_smoke(p):
+				continue
+			var dir := Vector3(_rng.randf_range(-1.0, 1.0), _rng.randf_range(0.15, 0.65), _rng.randf_range(-0.7, 0.7)).normalized()
+			var sc: float = _rng.randf_range(0.65, 1.15)
+			_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), dir * _rng.randf_range(2.2, 5.2), Color(0.70, 0.66, 0.60), Color.BLACK, EMIT_FLAGS)
+	_emit_shards(pos, Color(0.56, 0.52, 0.46), _scaled_count(clampi(count / 22, 4, 10)), 2.8, 8.0)
+
+
+func spawn_collapse_section_crack(pos: Vector3, spread_x: float = 3.0, count: int = 50) -> void:
+	_ensure_initialized()
+	emit_collapse_dust_cloud(pos, clampf(spread_x * 0.9, 2.0, 6.5), Color(0.68, 0.64, 0.58), clampi(count / 14, 8, 20))
+	_emit_shards(pos, Color(0.54, 0.50, 0.44), _scaled_count(clampi(count / 12, 8, 18)), 5.0, 13.5)
+	_emit_wood_splinters(pos, Color(0.66, 0.46, 0.26), _scaled_count(clampi(count / 28, 3, 8)), 4.5, 11.5)
+	_emit_metal_sparks(pos, Vector3.UP, Color(1.0, 0.84, 0.42), _scaled_count(6), 5.0, 13.0)
+
+
+func spawn_precollapse_loose_bricks(pos: Vector3, spread_x: float = 2.0, count: int = 40) -> void:
+	_ensure_initialized()
+	var brick_n: int = clampi(count / 26, 4, 10)
+	if _reduced_motion:
+		brick_n = mini(brick_n, 4)
+	brick_n = _scaled_count(brick_n)
+	var r: float = clampf(spread_x * 0.45, 0.6, 4.2)
+	for _i: int in range(brick_n):
+		var p: Vector3 = pos + Vector3(_rng.randf_range(-r, r), _rng.randf_range(0.15, 0.95), _rng.randf_range(-0.6, 0.6))
+		var vel := Vector3(_rng.randf_range(-1.4, 1.4), _rng.randf_range(-2.6, -0.6), _rng.randf_range(-1.2, 1.2))
+		var sc: float = _rng.randf_range(0.85, 1.35)
+		_shard_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, Color(0.58, 0.54, 0.48), Color.BLACK, EMIT_FLAGS)
+	_spawn_rubble_delegated(pos + Vector3(0.0, 0.4, 0.0), Color(0.56, 0.52, 0.46), clampi(brick_n / 2, 2, 5), 2.8, r, false)
+	if _can_spawn_smoke(pos):
+		_emit_smoke_cubes(pos, Color(0.72, 0.68, 0.62), _scaled_count(3), 0.6, 1.8, 0.72)
+
+
+func spawn_ceiling_dust_trickle(pos: Vector3, spread_x: float = 1.6) -> void:
+	_ensure_initialized()
+	if not _can_spawn_smoke(pos):
+		return
+	var n: int = _scaled_count(3 if _reduced_motion else 5)
+	var r: float = clampf(spread_x * 0.42, 0.4, 3.0)
+	for _i: int in range(n):
+		var p: Vector3 = pos + Vector3(_rng.randf_range(-r, r), _rng.randf_range(-0.15, 0.20), _rng.randf_range(-0.45, 0.45))
+		if not _can_spawn_smoke(p):
+			continue
+		var vel := Vector3(_rng.randf_range(-0.45, 0.45), _rng.randf_range(-2.2, -1.1), _rng.randf_range(-0.35, 0.35))
+		var sc: float = _rng.randf_range(0.45, 0.82)
+		_smoke_gpu.emit_particle(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), p), vel, Color(0.76, 0.72, 0.66), Color.BLACK, EMIT_FLAGS)
+
+
+func spawn_window_shatter(positions: PackedVector3Array) -> void:
+	_ensure_initialized()
+	if positions.is_empty():
+		return
+	var cap: int = mini(positions.size(), 16)
+	var sum_p := Vector3.ZERO
+	var per_pane: int = _scaled_count(2 if _reduced_motion else 3)
+	var glass_col := Color(0.68, 0.92, 1.0, 0.88)
+	for i: int in range(cap):
+		var p: Vector3 = positions[i]
+		sum_p += p
+		_emit_glass_panes(p, glass_col, per_pane, 4.2, 11.5)
+	var centroid: Vector3 = sum_p / float(cap)
+	_emit_metal_sparks(centroid, Vector3.UP, Color(0.84, 0.96, 1.0), _scaled_count(mini(8, cap + 2)), 3.5, 9.5)
+	if not _reduced_motion:
+		spawn_blast_light(centroid, Color(0.72, 0.94, 1.0), 6.5, 4.2, 0.14)
 
 
 func spawn_bat_hit(pos: Vector3, grade: int, meteor: bool, element: int = VoxelTypes.Element.NONE) -> void:

@@ -26,6 +26,10 @@ var _trauma: float = 0.0
 var _fov_punch: float = 0.0
 var _cam_kick: Vector3 = Vector3.ZERO
 var _cam_kick_vel: Vector3 = Vector3.ZERO
+var _impact_resp_dir: Vector3 = Vector3.ZERO
+var _impact_resp_strength: float = 0.0
+var _impact_resp_elapsed: float = 0.0
+var _impact_resp_dur: float = 0.0
 var _cam_smooth_dist: float = CAM_DIST_NORMAL
 var _cam_spring_dist: float = CAM_DIST_NORMAL
 var _cam_initialized: bool = false
@@ -62,6 +66,10 @@ func reset_for_sim(sim: GameSim) -> void:
 	_fov_punch = 0.0
 	_cam_kick = Vector3.ZERO
 	_cam_kick_vel = Vector3.ZERO
+	_impact_resp_dir = Vector3.ZERO
+	_impact_resp_strength = 0.0
+	_impact_resp_elapsed = 0.0
+	_impact_resp_dur = 0.0
 	if sim == null or sim.phase == VoxelTypes.GamePhase.TITLE or not _cam_initialized:
 		_cam_smooth_dist = CAM_DIST_NORMAL
 		_cam_spring_dist = CAM_DIST_NORMAL
@@ -210,6 +218,29 @@ func apply_lateral_kick(source_pos: Vector3, strength: float) -> void:
 	_cam_kick_vel += lateral_dir * (clampf(strength * _shake_scale, 0.0, 0.18) * 12.0)
 
 
+func trigger_major_impact_response(world_pos: Vector3, strength: float = 1.0, duration_sec: float = 0.20) -> void:
+	if _camera == null or _shake_scale <= 0.001:
+		return
+	var cam_b: Basis = _camera.global_basis
+	var to_src: Vector3 = world_pos - _camera.global_position
+	var lat_x: float = clampf(-to_src.dot(cam_b.x) * 0.14, -1.0, 1.0)
+	if absf(lat_x) < 0.22:
+		lat_x = 0.55 if (_rng.randf() > 0.5) else -0.55
+	var lat_y: float = clampf(-0.48 - to_src.dot(cam_b.y) * 0.06, -0.85, -0.25)
+	_impact_resp_dir = (cam_b.x * lat_x + cam_b.y * lat_y).normalized()
+	_impact_resp_strength = clampf(strength, 0.15, 1.5) * _shake_scale
+	_impact_resp_elapsed = 0.0
+	_impact_resp_dur = clampf(duration_sec, 0.15, 0.25)
+
+
+func get_impact_response_offset() -> Vector3:
+	if _impact_resp_dur <= 0.0 or _impact_resp_elapsed >= _impact_resp_dur or _shake_scale <= 0.001:
+		return Vector3.ZERO
+	var u: float = clampf(_impact_resp_elapsed / _impact_resp_dur, 0.0, 1.0)
+	var env: float = sin(u * PI) * exp(-u * 2.0) * (1.0 - 0.16 * sin(u * TAU))
+	return _impact_resp_dir * (_impact_resp_strength * 0.26 * env)
+
+
 func update(
 	sim: GameSim,
 	player_rig: PlayerRig,
@@ -232,6 +263,12 @@ func update(
 		_fov_punch = maxf(0.0, _fov_punch * exp(-dt * 7.5))
 		if _fov_punch < 0.01:
 			_fov_punch = 0.0
+	if _impact_resp_dur > 0.0:
+		_impact_resp_elapsed += dt
+		if _impact_resp_elapsed >= _impact_resp_dur:
+			_impact_resp_dur = 0.0
+			_impact_resp_elapsed = 0.0
+			_impact_resp_strength = 0.0
 
 	# Critically-damped lateral-only micro-kick spring (clamped <= 0.14 u).
 	if _cam_kick.length_squared() > 1e-6 or _cam_kick_vel.length_squared() > 1e-6:
@@ -292,9 +329,11 @@ func update(
 		shake_off = (cam_basis.x * sx * 0.13 + cam_basis.y * sy * 0.10) * shake
 		roll_shake = sin(time_elapsed * 61.0) * 0.015 * shake
 
-	# Strip any accidental Z component from _cam_kick in current camera space
+	# Strip any accidental Z component from _cam_kick and impact response in current camera space
 	var kick_lateral: Vector3 = (_cam_kick - cam_basis.z * _cam_kick.dot(cam_basis.z)) * _shake_scale
-	_camera.global_position = safe_cam + shake_off + kick_lateral
+	var imp_raw: Vector3 = get_impact_response_offset()
+	var imp_lateral: Vector3 = imp_raw - cam_basis.z * imp_raw.dot(cam_basis.z)
+	_camera.global_position = safe_cam + shake_off + kick_lateral + imp_lateral
 	_camera.global_basis = cam_basis * Basis(Vector3.BACK, roll_shake)
 
 	# Proximity Bayer dither fade if camera compresses close to character

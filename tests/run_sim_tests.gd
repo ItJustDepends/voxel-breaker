@@ -66,6 +66,7 @@ const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportu
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 const BattingCageStateScript := preload("res://scripts/sim/batting_cage_state.gd")
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
+const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -113,6 +114,7 @@ func _init() -> void:
 	_test_milestone18_adaptive_assist_grace_and_loaner()
 	_test_milestone19_projectile_synergies_and_codex()
 	_test_milestone20_batting_cage_foreman_queue_and_qol()
+	_test_milestone21a_weight_velocity_windows_and_collapse()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5199,6 +5201,126 @@ func _test_milestone20_batting_cage_foreman_queue_and_qol() -> void:
 		pins_ok and preset_ok and unowned_blk_ok and eta_ok and asc_prev_ok,
 		"M20 QoL Suite: pinsFIFO=%s presets=%s unownedBlk=%s eta=%s ascPreview(permits=%d blitz=%.2fx)=%s"
 		% [str(pins_ok), str(preset_ok), str(unowned_blk_ok), str(eta_ok), int(asc_prev.get("permits_gain", 0)), float(asc_prev.get("veteran_blitz_mult", 1.0)), str(asc_prev_ok)]
+	)
+
+
+# ==============================================================================
+# Milestone 21 — Release 21A (Weight): Velocity, Crater Ladder, Windows & 4-Tier Collapse
+# ==============================================================================
+func _test_milestone21a_weight_velocity_windows_and_collapse() -> void:
+	# 1) Deliberate starter velocity (snappy player/swing preserved) & 21A crater ladder
+	var bal: Dictionary = BalanceConfigScript.TEMPO_PRESETS[VoxelTypes.TempoPreset.BALANCED]
+	var vel_ok: bool = (
+		is_equal_approx(float(bal.get("outbound_base_speed", 0.0)), 19.8)
+		and is_equal_approx(float(bal.get("run_speed", 0.0)), 12.8)
+		and is_equal_approx(float(bal.get("sweet_spot_window", 0.0)), 0.068)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_STANDARD, 2.0)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CHARGED, 3.2)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_PERFECT, 4.0)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_METEOR, 6.2)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CATACLYSM, 9.5)
+	)
+	var ladder_counts: Array[int] = []
+	var radii: Array[float] = [
+		BalanceConfigScript.CRATER_RADIUS_STANDARD,
+		BalanceConfigScript.CRATER_RADIUS_CHARGED,
+		BalanceConfigScript.CRATER_RADIUS_PERFECT,
+		BalanceConfigScript.CRATER_RADIUS_METEOR,
+		BalanceConfigScript.CRATER_RADIUS_CATACLYSM,
+	]
+	var pwrs: Array[float] = [14.0, 22.0, 30.0, 52.0, 88.0]
+	for k: int in range(radii.size()):
+		var gl := VoxelGrid.new()
+		gl.set_plot_tier(0)
+		gl.clear()
+		gl.fill_box(0, 0, 0, gl.width - 1, 0, gl.depth - 1, VoxelPalettes.MAT_BEDROCK)
+		gl.fill_box(16, 1, 16, 48, 22, 48, VoxelPalettes.MAT_BRICK_RED)
+		var cr: Dictionary = gl.carve_crater(gl.cell_to_world_center(Vector3i(32, 11, 32)), radii[k], pwrs[k], VoxelTypes.Element.NONE, 2100 + k)
+		ladder_counts.append(int(cr.get("destroyed_count", 0)))
+	var ladder_ok: bool = (
+		ladder_counts[0] >= 10
+		and ladder_counts[0] < ladder_counts[1]
+		and ladder_counts[1] < ladder_counts[2]
+		and ladder_counts[2] < ladder_counts[3]
+		and ladder_counts[3] < ladder_counts[4]
+	)
+	_assert(
+		vel_ok and ladder_ok,
+		"M21A Velocity & Crater Ladder: balOut=19.8 run=12.8 sweet=0.068 ladder=%s" % str(ladder_counts)
+	)
+
+	# 2) Sympathetic Window Shattering (ImpactResolver)
+	var g_win := VoxelGrid.new()
+	g_win.set_plot_tier(0)
+	g_win.clear()
+	g_win.fill_box(0, 0, 0, g_win.width - 1, 0, g_win.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	g_win.fill_box(28, 6, 28, 32, 10, 32, VoxelPalettes.MAT_BRICK_RED)
+	for gy: int in range(7, 11):
+		g_win.set_voxel(33, gy, 30, VoxelPalettes.MAT_GLASS) # 4 near unshielded panes inside r=4.35
+	g_win.set_voxel(27, 8, 30, VoxelPalettes.MAT_GLASS) # near shielded pane -> must survive
+	g_win.flags[g_win.idx(27, 8, 30)] |= VoxelTypes.FLAG_SHIELDED
+	g_win.set_voxel(42, 8, 30, VoxelPalettes.MAT_GLASS) # distant pane -> must survive
+	var win_evs: Array[Dictionary] = []
+	ImpactResolverScript._shatter_nearby_windows(g_win, Vector3i(30, 8, 30), g_win.cell_to_world_center(Vector3i(30, 8, 30)), 3.0, win_evs)
+	var fwd_evs: Array[Dictionary] = []
+	ImpactResolverScript.forward_tactical_events(win_evs, fwd_evs)
+	var ws_ev: Dictionary = fwd_evs[0] if not fwd_evs.is_empty() else {}
+	var ws_pos: Variant = ws_ev.get("positions", PackedVector3Array())
+	var ws_ok: bool = (
+		str(ws_ev.get("type", "")) == "window_shatter"
+		and int(ws_ev.get("count", 0)) == 4
+		and ws_pos is PackedVector3Array and (ws_pos as PackedVector3Array).size() == 4
+		and g_win.materials[g_win.idx(33, 8, 30)] == 0
+		and g_win.materials[g_win.idx(27, 8, 30)] == VoxelPalettes.MAT_GLASS
+		and g_win.materials[g_win.idx(42, 8, 30)] == VoxelPalettes.MAT_GLASS
+	)
+	_assert(
+		ws_ok,
+		"M21A Sympathetic Window Shatter: shattered=%d/4 shieldedIntact=true distantIntact=true forwarded=true"
+		% int(ws_ev.get("count", 0))
+	)
+
+	# 3) 4-Tier Physical Collapse Hierarchy (FallingBodyPool)
+	var d60: float = FallingBodyPoolScript.get_expected_collapse_duration(60)
+	var d150: float = FallingBodyPoolScript.get_expected_collapse_duration(150)
+	var d350: float = FallingBodyPoolScript.get_expected_collapse_duration(350)
+	var dur_ok: bool = (d60 >= 0.5 and d60 <= 1.8 and d150 >= 2.0 and d150 <= 4.0 and d350 >= 3.0 and d350 <= 6.0)
+	var pool21: Node3D = FallingBodyPoolScript.new()
+	var g_c21 := VoxelGrid.new()
+	g_c21.set_plot_tier(0)
+	g_c21.clear()
+	g_c21.fill_box(0, 0, 0, g_c21.width - 1, 0, g_c21.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	var c_base: Vector3 = g_c21.cell_to_world_center(Vector3i(30, 8, 30))
+	var pts21 := PackedVector3Array()
+	var cols21 := PackedColorArray()
+	for k: int in range(120):
+		pts21.append(c_base + Vector3(float(k % 4) * 0.4, float((k / 4) % 6) * 0.4, 0.0))
+		cols21.append(Color.ORANGE_RED)
+	pool21.spawn_from_collapse_event({
+		"pos": c_base, "count": 120, "dominant_mat": VoxelTypes.AudioMaterial.STONE,
+		"spread_x": 2.2, "positions": pts21, "colors": cols21, "mesh_arrays": [], "core_cells": PackedInt32Array(),
+	}, c_base)
+	var t_creak: int = -1
+	var t_joint: int = -1
+	var t_loose: int = -1
+	var t_crack: int = -1
+	for tick: int in range(450):
+		for ev: Dictionary in pool21.step(g_c21, DT):
+			var et: String = str(ev.get("type", ""))
+			if et == "collapse_creak" and t_creak < 0:
+				t_creak = tick
+			elif et == "collapse_joint_dust" and t_joint < 0:
+				t_joint = tick
+			elif et == "collapse_loose_bricks" and t_loose < 0:
+				t_loose = tick
+			elif et == "collapse_section_crack" and t_crack < 0:
+				t_crack = tick
+	pool21.free()
+	var seq_ok: bool = (t_creak >= 0 and t_joint >= 0 and t_loose >= 0 and t_crack > t_loose)
+	_assert(
+		dur_ok and seq_ok,
+		"M21A 4-Tier Collapse Hierarchy: d60=%.2fs d150=%.2fs d350=%.2fs ticks(creak=%d joint=%d loose=%d crack=%d) (0 leaks)"
+		% [d60, d150, d350, t_creak, t_joint, t_loose, t_crack]
 	)
 
 

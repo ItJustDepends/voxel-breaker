@@ -6,12 +6,12 @@ const STATE_DEAD: int = 0
 const STATE_ACTIVE: int = 1
 const STATE_SLEEPING: int = 2
 
-const GRAVITY: float = 28.0
-const RESTITUTION: float = 0.36
-const FLOOR_FRICTION: float = 0.74
-const SPIN_DAMPING: float = 0.68
-const SLEEP_SPEED_SQ: float = 0.14
-const SLEEP_TIME_REQ: float = 0.18
+const GRAVITY: float = 23.5
+const RESTITUTION: float = 0.44
+const FLOOR_FRICTION: float = 0.82
+const SPIN_DAMPING: float = 0.72
+const SLEEP_SPEED_SQ: float = 0.12
+const SLEEP_TIME_REQ: float = 0.32
 const MAX_PILE_PER_CELL: int = 10
 const PILE_Y_FACTOR: float = 0.34
 
