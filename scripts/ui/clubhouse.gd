@@ -8,6 +8,13 @@ const SKY := Color("85dafa")
 const MUTED := Color("b2c9df")
 const LINE := Color("385677")
 
+# Release 23B strict 5-color semantic hierarchy (GOLD = purchases/primary,
+# INCOME = green income/positive, INFO = blue info/nav, PRESTIGE = purple ascension, WARN = red warnings)
+const INCOME := Color("48f28f")
+const INFO := Color("68c8ff")
+const PRESTIGE := Color("b87cff")
+const WARN := Color("ff5a5f")
+
 
 static func box(fill: Color, edge: Color, pad_x := 12, pad_y := 6, width := 1) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()

@@ -1,10 +1,10 @@
 class_name CommandDeckBar
 extends CanvasLayer
 
-## Unified Top Navigation Strip for all 6 non-pausing overlay panels:
-## SHOP [Tab] | STATS [F4] | EVOLVE [F7] | PRESTIGE [F8] | MUSEUM [F9] | TRIALS [F10]
-## Shown whenever any panel is open; supports mouse clicks & Gamepad LB/RB tab cycling
-## with gentle progressive disclosure hints. Crisp at 1280x800; every fn <= 150 lines.
+## Unified Bottom-Left Navigation Strip for all 6 non-pausing overlay panels:
+## DUGOUT [Tab] | STATS [F4] | EVOLVE [F7] | PRESTIGE [F8] | CLUBHOUSE [F9] | TRIALS [F10]
+## Anchored bottom-left inside the 67% live arena zone (never overlaps top HUD or right Dugout).
+## Supports mouse clicks & Gamepad LB/RB cycling. Crisp at 1280x800; every fn <= 150 lines.
 
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
@@ -14,11 +14,11 @@ signal panel_selected(panel_id: String)
 
 const PANEL_ORDER: PackedStringArray = ["shop", "foreman", "evolve", "prestige", "museum", "trials"]
 const PANEL_LABELS: Dictionary = {
-	"shop": "SHOP [Tab]",
+	"shop": "DUGOUT [Tab]",
 	"foreman": "STATS [F4]",
 	"evolve": "EVOLVE [F7]",
 	"prestige": "PRESTIGE [F8]",
-	"museum": "MUSEUM [F9]",
+	"museum": "CLUBHOUSE [F9]",
 	"trials": "TRIALS [F10]",
 }
 
@@ -31,14 +31,16 @@ var _rb_lbl: Label
 var _btns: Dictionary = {} # panel_id -> Button
 var _sb_on: StyleBoxFlat
 var _sb_off: StyleBoxFlat
+var _sb_prestige: StyleBoxFlat
 var _sb_dim: StyleBoxFlat
 
 
 func _ready() -> void:
 	layer = 20
-	_sb_on = Club.box(Color(0.14, 0.28, 0.44, 0.98), Club.GOLD, 12, 5, 2)
-	_sb_off = Club.box(Club.NAVY, Club.LINE, 12, 5, 1)
-	_sb_dim = Club.box(Color(0.05, 0.08, 0.14, 0.86), Color(0.22, 0.28, 0.40, 0.65), 12, 5, 1)
+	_sb_on = Club.box(Color(0.28, 0.21, 0.05, 0.98), Club.GOLD, 10, 4, 2)
+	_sb_off = Club.box(Color(0.05, 0.11, 0.21, 0.96), Color(Club.INFO.r, Club.INFO.g, Club.INFO.b, 0.55), 10, 4, 1)
+	_sb_prestige = Club.box(Color(0.14, 0.08, 0.24, 0.96), Color(Club.PRESTIGE.r, Club.PRESTIGE.g, Club.PRESTIGE.b, 0.72), 10, 4, 1)
+	_sb_dim = Club.box(Color(0.04, 0.06, 0.11, 0.86), Color(0.22, 0.28, 0.40, 0.50), 10, 4, 1)
 	_build_ui()
 	_root.visible = false
 
@@ -60,7 +62,7 @@ func set_input_device(device: int) -> void:
 		_lb_lbl.text = hints[0]
 		_rb_lbl.text = hints[1]
 	if _btns.has("shop"):
-		(_btns["shop"] as Button).text = "SHOP [%s]" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
+		(_btns["shop"] as Button).text = "DUGOUT [%s]" % InputGlyphsScript.get_prompt("toggle_shop", _input_device)
 
 
 func cycle_panel(dir: int) -> String:
@@ -72,11 +74,11 @@ func cycle_panel(dir: int) -> String:
 	return next_id
 
 
-func sync_state(active_panel_id: String, econ: EconomyStateScript = null) -> void:
+func sync_state(active_panel_id: String, econ: EconomyStateScript = null, force_visible: bool = false) -> void:
 	_active_panel = active_panel_id
 	if _root == null:
 		return
-	var show_deck: bool = not _active_panel.is_empty()
+	var show_deck: bool = force_visible or not _active_panel.is_empty()
 	_root.visible = show_deck
 	if not show_deck:
 		return
@@ -126,9 +128,12 @@ func sync_state(active_panel_id: String, econ: EconomyStateScript = null) -> voi
 		if is_on:
 			btn.add_theme_stylebox_override("normal", _sb_on)
 			btn.add_theme_color_override("font_color", Club.GOLD)
+		elif unlocked and pid == "prestige":
+			btn.add_theme_stylebox_override("normal", _sb_prestige)
+			btn.add_theme_color_override("font_color", Club.PRESTIGE)
 		elif unlocked:
 			btn.add_theme_stylebox_override("normal", _sb_off)
-			btn.add_theme_color_override("font_color", Club.PAPER)
+			btn.add_theme_color_override("font_color", Club.INFO)
 		else:
 			btn.add_theme_stylebox_override("normal", _sb_dim)
 			btn.add_theme_color_override("font_color", Color(0.50, 0.58, 0.72, 0.82))
@@ -141,25 +146,28 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	var wrap := CenterContainer.new()
+	var wrap := Control.new()
 	wrap.anchor_left = 0.0
-	wrap.anchor_right = 1.0
-	wrap.anchor_top = 0.0
-	wrap.anchor_bottom = 0.0
-	wrap.offset_top = 8
-	wrap.offset_bottom = 48
+	wrap.anchor_right = 0.0
+	wrap.anchor_top = 1.0
+	wrap.anchor_bottom = 1.0
+	wrap.offset_left = 14
+	wrap.offset_right = 834
+	wrap.offset_top = -46
+	wrap.offset_bottom = -8
 	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(wrap)
 
 	_panel = PanelContainer.new()
-	_panel.add_theme_stylebox_override("panel", Club.box(Color(0.035, 0.055, 0.11, 0.96), Club.GOLD, 10, 4, 2))
+	_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_panel.add_theme_stylebox_override("panel", Club.box(Color(0.032, 0.052, 0.105, 0.96), Color(Club.INFO.r, Club.INFO.g, Club.INFO.b, 0.75), 8, 4, 2))
 	wrap.add_child(_panel)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	row.add_theme_constant_override("separation", 5)
 	_panel.add_child(row)
 
-	_lb_lbl = Club.label("[LB]", 11, Club.MUTED)
+	_lb_lbl = Club.label("[LB]", 10, Club.INFO)
 	_lb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_lb_lbl)
 
@@ -167,16 +175,17 @@ func _build_ui() -> void:
 	for pid: String in PANEL_ORDER:
 		var b := Button.new()
 		b.text = str(PANEL_LABELS.get(pid, pid.to_upper()))
-		b.custom_minimum_size = Vector2(106, 28)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(96, 26)
 		b.focus_mode = Control.FOCUS_NONE
 		b.add_theme_font_size_override("font_size", 11)
-		b.add_theme_color_override("font_color", Club.PAPER)
-		b.add_theme_stylebox_override("normal", _sb_off)
+		b.add_theme_color_override("font_color", Club.PRESTIGE if pid == "prestige" else Club.INFO)
+		b.add_theme_stylebox_override("normal", _sb_prestige if pid == "prestige" else _sb_off)
 		b.add_theme_stylebox_override("hover", _sb_on)
 		b.pressed.connect(func() -> void: panel_selected.emit(pid))
 		row.add_child(b)
 		_btns[pid] = b
 
-	_rb_lbl = Club.label("[RB]", 11, Club.MUTED)
+	_rb_lbl = Club.label("[RB]", 10, Club.INFO)
 	_rb_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_rb_lbl)

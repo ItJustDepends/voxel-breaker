@@ -427,6 +427,17 @@ static func sync_play_mode_btn(btn: Button, is_mgr: bool, cache: Dictionary) -> 
 	btn.tooltip_text = "Switch between Slugger Mode (manual batting) and Manager Mode (diorama + free cursor + relaxed auto-batting) [M]"
 
 
+static func apply_dugout_hud_layout(top_bar: Control, open: bool, is_mgr: bool, combat_nodes: Array, clone_panel: Control, clone_unlocked: bool) -> void:
+	if top_bar != null:
+		top_bar.offset_right = -432.0 if open else 0.0
+	var hide_cbt: bool = open or is_mgr
+	for n: Variant in combat_nodes:
+		if n is Control:
+			(n as Control).visible = not hide_cbt
+	if clone_panel != null:
+		clone_panel.visible = (not hide_cbt) and clone_unlocked
+
+
 static func sync_demo_phase_pill(panel: PanelContainer, lbl: Label, sim: GameSim, cache: Dictionary) -> void:
 	if sim == null or sim._ingestor == null or sim._ingestor.demo_phases == null:
 		if panel.visible:
@@ -632,11 +643,11 @@ static func frenzy_name(t: int) -> String:
 static func build_pinned_tracker(parent: Control) -> Dictionary:
 	var wrap := PanelContainer.new()
 	wrap.name = "PinnedUpgradesWrap"
-	wrap.anchor_left = 1.0
-	wrap.anchor_right = 1.0
-	wrap.offset_left = -268
+	wrap.anchor_left = 0.0
+	wrap.anchor_right = 0.0
+	wrap.offset_left = 14
 	wrap.offset_top = 114
-	wrap.offset_right = -14
+	wrap.offset_right = 268
 	wrap.offset_bottom = 204
 	wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.visible = false

@@ -322,6 +322,22 @@ func toggle_play_mode(sim: GameSim, arena: ArenaController, hud: HudController) 
 	var is_mgr: bool = manager_mode.is_manager_mode()
 	if arena != null:
 		arena.set_manager_mode(is_mgr)
+	if is_mgr:
+		if is_foreman_open(): foreman_report.close_report()
+		if is_evolution_open(): evolution_panel.close_panel()
+		if is_prestige_open(): prestige_panel.close_panel()
+		if is_museum_open(): museum_panel.close_panel()
+		if is_trials_open(): trials_panel.close_panel()
+		if shop_drawer != null:
+			shop_drawer.open_drawer(sim.economy)
+		if hud != null:
+			hud.set_shop_open_state(true)
+	else:
+		if is_shop_open():
+			shop_drawer.close_drawer()
+		if hud != null:
+			hud.set_shop_open_state(false)
+	sync_command_deck(sim, false)
 	if hud != null:
 		hud.set_manager_mode_ui(is_mgr)
 		hud.trigger_callout(
@@ -455,7 +471,8 @@ func get_active_panel_id() -> String:
 func sync_command_deck(sim: GameSim, paused: bool) -> void:
 	if command_deck == null:
 		return
-	command_deck.sync_state("" if paused else get_active_panel_id(), sim.economy if sim != null else null)
+	var force_vis: bool = is_manager_mode() and not paused and sim != null and sim.phase != VoxelTypes.GamePhase.TITLE
+	command_deck.sync_state("" if paused else get_active_panel_id(), sim.economy if sim != null else null, force_vis)
 
 
 func handle_deck_gamepad_input(event: InputEvent, paused: bool) -> bool:

@@ -87,8 +87,11 @@ func update_floating_popups(camera: Camera3D, delta: float) -> void:
 
 func set_shop_open_state(open: bool) -> void:
 	_shop_open_state = open
-	if _overlays != null: _overlays.visible = not open
 	if _shop_open_state and _xh_root != null: _xh_root.visible = false; _c["xh_vis"] = 0
+	_apply_dugout_layout()
+
+func _apply_dugout_layout() -> void:
+	HN.apply_dugout_hud_layout(_top_bar, _shop_open_state, _mgr_mode, [_weapon_panel, _elem_panel, _tempo_panel, _dash_panel], _clone_panel, int(_c.get("cl_v", 0)) == 1)
 
 func set_focus_blocked(blocked: bool) -> void:
 	_focus_blocked = blocked
@@ -111,6 +114,7 @@ func set_temporary_mode(is_temp: bool) -> void: _temp_mode = is_temp
 func set_manager_mode_ui(is_mgr: bool) -> void:
 	_mgr_mode = is_mgr; _c["xh_vis"] = -1
 	if _mode_btn != null: HN.sync_play_mode_btn(_mode_btn, is_mgr, _c)
+	_apply_dugout_layout()
 func set_photo_mode(on: bool, st: String = "") -> void:
 	_photo_mode = on; _c["hud_vis"] = -1; _c["xh_vis"] = -1
 	if _top_bar != null: _top_bar.visible = not on
@@ -217,10 +221,10 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 	var upg_b: bool = econ.has_any_affordable_upgrade() if econ != null else false
 	var upg_i: int = 1 if upg_b else 0
 	if upg_i != int(_c.get("upg", -1)):
-		_c["upg"] = upg_i; _upgrade_ready = upg_b; _shop_btn.text = "UPGRADE!\nTab / Y" if upg_b else "SHOP\nTab / Y"
+		_c["upg"] = upg_i; _upgrade_ready = upg_b; _shop_btn.text = "DUGOUT!\nTab / Y" if upg_b else "DUGOUT\nTab / Y"
 		_shop_btn.add_theme_stylebox_override("normal", _sb["sh_1"] if upg_b else _sb["sh_0"])
 		_shop_btn.add_theme_stylebox_override("hover", _sb["sh_1h"] if upg_b else _sb["sh_0h"])
-		_fc(_shop_btn, Color.WHITE if upg_b else COL_CYAN)
+		_fc(_shop_btn, COL_GOLD if upg_b else COL_CYAN)
 	var snum: int = sim.stage_number; var mtier: int = sim.material_tier
 	var s_chg: bool = (snum != int(_c.get("sn", -1)) or plot_tier != int(_c.get("pt", -1)) or mtier != int(_c.get("mt", -1)) or sim.stage_name != str(_c.get("st_n", "")))
 	if s_chg:
@@ -241,13 +245,13 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 		_c["rd"] = rem_destr; _c["sp"] = spct
 		_structure_label.text = "STRUCTURE %d%%  ·  %s VOXELS" % [spct, BigNum.fmt(float(rem_destr))]
 	_sync_frenzy_and_right(sim, econ, active_elem, active_charges)
+	if _onboarding != null:
+		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, false)
+	var ob_vis: bool = _onboarding != null and _onboarding.is_guide_visible()
 	if _contract_card != null:
 		var in_cbt: bool = phase == VoxelTypes.GamePhase.PLAYING and (sim.active_ball_count > 0 or sim.combo >= 2)
-		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state, in_cbt)
-	if _onboarding != null:
-		var c_vis: bool = _contract_card != null and _contract_card._card_wrap != null and _contract_card._card_wrap.visible
-		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, c_vis)
-	HN.sync_pinned_tracker(_pin_refs, econ, is_live and not _temp_mode and not _photo_mode and not _shop_open_state)
+		_contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, is_live, _shop_open_state, in_cbt, ob_vis)
+	HN.sync_pinned_tracker(_pin_refs, econ, is_live and not ob_vis and not _temp_mode and not _photo_mode)
 	if _phase_panel != null: HN.sync_demo_phase_pill(_phase_panel, _phase_label, sim, _c)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
@@ -288,7 +292,7 @@ func _sync_frenzy_and_right(sim: GameSim, econ: EconScript, active_elem: int, ac
 	if _clone_panel != null and econ != null:
 		var ep: Dictionary = econ.get_echo_clone_params(); var unlocked: bool = bool(ep.get("unlocked", false))
 		var ev_i: int = 1 if unlocked else 0
-		if ev_i != int(_c.get("cl_v", -1)): _c["cl_v"] = ev_i; _clone_panel.visible = unlocked
+		if ev_i != int(_c.get("cl_v", -1)): _c["cl_v"] = ev_i; _clone_panel.visible = unlocked and not _shop_open_state and not _mgr_mode
 		if unlocked:
 			var c_cd: float = sim.echo_clone_cooldown; var c_act: int = sim.active_echo_clone_count
 			var c_max: int = int(ep.get("max_clones", 1))
@@ -424,7 +428,6 @@ func _build_top_bar() -> void:
 	var wv := _make_vbox(wh, 4); _weapon_label = _clbl(wv, "SLUGGER", 11, COL_TEXT); _meteor_pips = _make_pips(wv, 3, 4, Vector2(18, 6))
 	var mbtn := HO.make_button("MENU", COL_BORDER, Vector2(72, 44), 13); mbtn.focus_mode = Control.FOCUS_NONE; mbtn.pressed.connect(settings_requested.emit); rrow_top.add_child(mbtn)
 	var drow := _make_hbox(right_v, 6); drow.alignment = BoxContainer.ALIGNMENT_END
-	var rbtn := HO.make_button("STATS [F4]", COL_GOLD, Vector2(88, 24), 10); rbtn.focus_mode = Control.FOCUS_NONE; rbtn.pressed.connect(foreman_report_requested.emit); drow.add_child(rbtn)
 	_spd_btn = HO.make_button("SPD 1.0x", COL_CYAN, Vector2(86, 24), 10); _spd_btn.focus_mode = Control.FOCUS_NONE; _spd_btn.pressed.connect(speed_cycle_requested.emit); drow.add_child(_spd_btn)
 	_mode_btn = HO.make_button("SLUGGER [M]", COL_CYAN, Vector2(96, 24), 10); _mode_btn.focus_mode = Control.FOCUS_NONE; _mode_btn.pressed.connect(play_mode_toggle_requested.emit); drow.add_child(_mode_btn)
 	var tp: Array = _make_pill(drow, "tmp_b", "tempo", "B · BALANCED", COL_GREEN); _tempo_panel = tp[0]; _tempo_label = tp[1]

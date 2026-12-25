@@ -180,7 +180,7 @@ func show_payout_banner(contract_title: String, bonus_scrap: float) -> void:
 	_payout_active = true
 
 
-func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool = false, in_active_combat: bool = false) -> void:
+func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool = false, in_active_combat: bool = false, suppressed: bool = false) -> void:
 	_ensure_built()
 	if _card_wrap == null:
 		return
@@ -217,7 +217,7 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 		for i: int in range(mini(2, offers.size())):
 			var item: Variant = offers[i]
 			offer_sig += (str((item as Dictionary).get("id", "")) if item is Dictionary else str(item)) + ","
-	var sig: String = "%s|%s|%d/%d|%s|%s|%s|%d" % [status, cid, progress, target, offer_sig, cs_label, unavail_reason, 1 if want_collapse else 0]
+	var sig: String = "%s|%s|%d/%d|%s|%s|%s|%d|%d" % [status, cid, progress, target, offer_sig, cs_label, unavail_reason, 1 if want_collapse else 0, 1 if suppressed else 0]
 	if sig == _last_sig:
 		return
 	_last_sig = sig
@@ -237,6 +237,8 @@ func update_from_snapshot(snap: Dictionary, is_live_play: bool, _shop_open: bool
 			_apply_offer_collapse_mode(false)
 			_offer_ids.clear()
 			_card_wrap.visible = false
+	if suppressed:
+		_card_wrap.visible = false
 
 
 func _apply_offer_collapse_mode(collapsed: bool) -> void:
@@ -428,25 +430,25 @@ func _build_cached_styles() -> void:
 
 
 func _build_ui() -> void:
-	# Positioned upper-left below the top Scrap/Fever bar (1280x800 safe: x=14..354, y=114..260),
-	# completely clear of the center aim crosshair (640,400), landing ring, and right Shop Drawer (x=818..1280).
+	# Positioned bottom-left above CommandDeckBar (1280x800 safe: x=14..352, y=544..746),
+	# strictly clear of top HUD, center crosshair, OnboardingGuide, CommandDeckBar & 420px Dugout sidebar.
 	_card_wrap = MarginContainer.new()
 	_card_wrap.name = "ContractCardWrap"
 	_card_wrap.anchor_left = 0.0
 	_card_wrap.anchor_right = 0.0
-	_card_wrap.anchor_top = 0.0
-	_card_wrap.anchor_bottom = 0.0
+	_card_wrap.anchor_top = 1.0
+	_card_wrap.anchor_bottom = 1.0
 	_card_wrap.offset_left = 14
-	_card_wrap.offset_top = 114
+	_card_wrap.offset_top = -256
 	_card_wrap.offset_right = 352
-	_card_wrap.offset_bottom = 290
+	_card_wrap.offset_bottom = -54
 	_card_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_card_wrap.visible = false
 	add_child(_card_wrap)
 
 	_card_panel = PanelContainer.new()
 	_card_panel.custom_minimum_size = Vector2(332, 0)
-	_card_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_card_panel.size_flags_vertical = Control.SIZE_SHRINK_END
 	_card_panel.add_theme_stylebox_override("panel", _sb_card_offer)
 	_card_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_card_wrap.add_child(_card_panel)
@@ -614,12 +616,12 @@ func _build_payout_banner() -> void:
 	_payout_wrap.name = "ContractPayoutWrap"
 	_payout_wrap.anchor_left = 0.0
 	_payout_wrap.anchor_right = 0.0
-	_payout_wrap.anchor_top = 0.0
-	_payout_wrap.anchor_bottom = 0.0
+	_payout_wrap.anchor_top = 1.0
+	_payout_wrap.anchor_bottom = 1.0
 	_payout_wrap.offset_left = 14
-	_payout_wrap.offset_top = 114
+	_payout_wrap.offset_top = -132
 	_payout_wrap.offset_right = 418
-	_payout_wrap.offset_bottom = 186
+	_payout_wrap.offset_bottom = -58
 	_payout_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_payout_wrap.visible = false
 	add_child(_payout_wrap)

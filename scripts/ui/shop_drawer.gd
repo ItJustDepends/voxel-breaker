@@ -27,22 +27,23 @@ signal prestige_panel_requested
 signal museum_panel_requested
 signal closed
 
-const DRAWER_WIDTH: float = 846.0
+const DRAWER_WIDTH: float = 420.0
 var _scroll: ScrollContainer
 var _card_ring: StyleBoxFlat
 const SLIDE_SPEED: float = 11.5
 
 const COL_BG := Club.NAVY
 const COL_CARD := Club.PANEL
-const COL_CARD_AFFORD := Color(0.060, 0.148, 0.118, 0.97)
-const COL_CARD_LOCKED := Color(0.042, 0.052, 0.088, 0.76)
-const COL_CARD_MAX := Color(0.135, 0.105, 0.045, 0.94)
+const COL_CARD_AFFORD := Color(0.055, 0.155, 0.118, 0.97)
+const COL_CARD_LOCKED := Color(0.068, 0.044, 0.068, 0.80)
+const COL_CARD_MAX := Color(0.145, 0.108, 0.045, 0.94)
 const COL_BORDER := Color(0.24, 0.42, 0.64, 0.76)
-const COL_CYAN := Color(0.22, 0.92, 1.0, 1.0)
-const COL_GOLD := Color(1.0, 0.82, 0.24, 1.0)
-const COL_GREEN := Color(0.28, 0.95, 0.56, 1.0)
-const COL_MAGENTA := Color(1.0, 0.30, 0.76, 1.0)
-const COL_RELIC := Color(1.0, 0.46, 0.18, 1.0)
+const COL_CYAN := Club.INFO
+const COL_GOLD := Club.GOLD
+const COL_GREEN := Club.INCOME
+const COL_MAGENTA := Club.PRESTIGE
+const COL_RELIC := Club.PRESTIGE
+const COL_WARN := Club.WARN
 const COL_TEXT := Color(0.96, 0.97, 1.0, 1.0)
 const COL_MUTED := Color(0.64, 0.74, 0.86, 1.0)
 
@@ -180,8 +181,12 @@ func toggle() -> void:
 		open_drawer()
 
 
-func open_drawer() -> void:
+func open_drawer(econ: EconomyStateScript = null) -> void:
+	if econ != null:
+		_last_econ = econ
 	if _open:
+		if _last_econ != null:
+			refresh(_last_econ)
 		return
 	_open = true
 	_panel.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_INHERITED
@@ -246,11 +251,11 @@ func refresh(econ: EconomyStateScript) -> void:
 
 	# Auto-Advance / Farm Tier toggle visual
 	if econ.farm_current_tier:
-		_farm_btn.text = "FARM TIER: ON"
+		_farm_btn.text = "FARM: ON"
 		_farm_btn.add_theme_stylebox_override("normal", _sb_farm_hold)
 		_farm_btn.add_theme_color_override("font_color", COL_GOLD)
 	else:
-		_farm_btn.text = "AUTO-ADVANCE: ON"
+		_farm_btn.text = "AUTO: ON"
 		_farm_btn.add_theme_stylebox_override("normal", _sb_farm_auto)
 		_farm_btn.add_theme_color_override("font_color", COL_GREEN)
 
@@ -277,6 +282,8 @@ func refresh(econ: EconomyStateScript) -> void:
 
 
 func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> void:
+	var locked_shown: Dictionary = {}
+	var visible_by_tab: Dictionary = {}
 	for entry: Dictionary in EconomyCatalogScript.get_all_entries():
 		var id: String = str(entry["id"])
 		if not _cards.has(id):
@@ -296,10 +303,21 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 		if can_afford:
 			tab_has_afford[tab_name] = true
 
-		if tab_name != _active_tab:
+		var panel: PanelContainer = card_ref["panel"]
+		var show_card: bool = unlocked or owned > 0
+		if not show_card:
+			if int(locked_shown.get(tab_name, 0)) < 1:
+				show_card = true
+				locked_shown[tab_name] = 1
+		panel.visible = show_card
+		if show_card:
+			if not visible_by_tab.has(tab_name):
+				visible_by_tab[tab_name] = [] as Array[Control]
+			(visible_by_tab[tab_name] as Array[Control]).append(panel)
+
+		if tab_name != _active_tab or not show_card:
 			continue
 
-		var panel: PanelContainer = card_ref["panel"]
 		var lv_lbl: Label = card_ref["lv_lbl"]
 		var eta_lbl: Label = card_ref.get("eta_lbl", null)
 		var buy_btn: Button = card_ref["buy_btn"]
@@ -353,29 +371,47 @@ func _refresh_cards(econ: EconomyStateScript, tab_has_afford: Dictionary) -> voi
 			lv_lbl.add_theme_color_override("font_color", COL_GOLD)
 			buy_btn.text = "MAXED"
 			buy_btn.disabled = true
+			buy_btn.add_theme_color_override("font_color", COL_GOLD)
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_max)
 			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_max)
 		elif not unlocked:
 			panel.add_theme_stylebox_override("panel", _sb_card_locked)
-			lv_lbl.add_theme_color_override("font_color", COL_MUTED)
+			lv_lbl.add_theme_color_override("font_color", COL_WARN)
 			buy_btn.text = _locked_reason(entry)
 			buy_btn.disabled = true
+			buy_btn.add_theme_color_override("font_disabled_color", COL_WARN)
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
 			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
 		elif can_afford:
 			panel.add_theme_stylebox_override("panel", _sb_card_pinned if is_pinned else _sb_card_afford)
 			lv_lbl.add_theme_color_override("font_color", COL_GREEN)
-			buy_btn.text = ("Refine  ·  %s" % price_txt) if is_ref else ("Buy %d  ·  %s" % [count, price_txt])
+			buy_btn.text = ("Refine · %s" % price_txt) if is_ref else ("Buy %d · %s" % [count, price_txt])
 			buy_btn.disabled = false
+			buy_btn.add_theme_color_override("font_color", Club.NAVY)
+			buy_btn.add_theme_color_override("font_hover_color", Club.NAVY)
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_ok)
 			buy_btn.add_theme_stylebox_override("hover", _sb_btn_buy_hover)
 		else:
 			panel.add_theme_stylebox_override("panel", _sb_card_pinned if is_pinned else _sb_card_normal)
 			lv_lbl.add_theme_color_override("font_color", COL_CYAN if owned > 0 else COL_MUTED)
-			buy_btn.text = ("Refine  ·  %s" % price_txt) if is_ref else ("Buy %d  ·  %s" % [count, price_txt])
+			buy_btn.text = ("Refine · %s" % price_txt) if is_ref else ("Buy %d · %s" % [count, price_txt])
 			buy_btn.disabled = true
+			buy_btn.add_theme_color_override("font_disabled_color", COL_MUTED)
 			buy_btn.add_theme_stylebox_override("normal", _sb_btn_buy_no)
 			buy_btn.add_theme_stylebox_override("disabled", _sb_btn_buy_no)
+
+	_wire_card_focus_neighbors(visible_by_tab)
+
+
+func _wire_card_focus_neighbors(visible_by_tab: Dictionary) -> void:
+	for tab_key: Variant in visible_by_tab.keys():
+		var list: Array[Control] = visible_by_tab[tab_key] as Array[Control]
+		for i: int in range(list.size()):
+			var cur: Control = list[i]
+			var prev_p: NodePath = list[i - 1].get_path() if i > 0 else NodePath()
+			var next_p: NodePath = list[i + 1].get_path() if i + 1 < list.size() else NodePath()
+			cur.focus_neighbor_left = prev_p
+			cur.focus_neighbor_right = next_p
 
 
 func _refresh_ascension_preview(econ: EconomyStateScript, tab_has_afford: Dictionary) -> void:
@@ -409,13 +445,13 @@ func _refresh_ascension_preview(econ: EconomyStateScript, tab_has_afford: Dictio
 		float(asc_prev["veteran_blitz_mult"]),
 	]
 	if pending > 0:
-		_asc_btn.text = "ASCEND FOR +%d PERMIT%s! (NEXT AT %s)" % [
-			pending, "S" if pending > 1 else "", BigNumScript.fmt(next_threshold)
+		_asc_btn.text = "ASCEND (+%d PRM) · Next %s" % [
+			pending, BigNumScript.fmt(next_threshold)
 		]
 		_asc_btn.disabled = false
 		_asc_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
 	else:
-		_asc_btn.text = "NEED %s MORE SCRAP (NEXT PERMIT AT %s)" % [
+		_asc_btn.text = "NEED %s MORE (Next %s)" % [
 			BigNumScript.fmt(remaining), BigNumScript.fmt(next_threshold)
 		]
 		_asc_btn.disabled = true
@@ -709,39 +745,39 @@ func _apply_slide(t: float) -> void:
 	if _panel == null:
 		return
 	var offset_x: float = lerpf(DRAWER_WIDTH + 24.0, 0.0, t)
-	_panel.offset_left = -DRAWER_WIDTH + offset_x
+	_panel.offset_left = -(DRAWER_WIDTH + 10.0) + offset_x
 	_panel.offset_right = -10.0 + offset_x
 
 
 func _build_cached_styles() -> void:
-	_sb_drawer = _make_style(COL_BG, COL_GOLD, 14, 2, 12, 12, 10)
-	_sb_card_normal = _make_style(COL_CARD, COL_BORDER, 9, 1, 9, 7, 2)
-	_sb_card_afford = _make_style(COL_CARD_AFFORD, COL_GREEN, 9, 2, 9, 7, 4)
-	_sb_card_locked = _make_style(COL_CARD_LOCKED, Color(0.20, 0.25, 0.35, 0.45), 9, 1, 9, 7, 0)
-	_sb_card_max = _make_style(COL_CARD_MAX, COL_GOLD, 9, 1, 9, 7, 2)
-	_sb_card_pinned = _make_style(Color(0.085, 0.135, 0.195, 0.98), COL_GOLD, 9, 2, 9, 7, 4)
+	_sb_drawer = _make_style(COL_BG, COL_GOLD, 12, 2, 10, 10, 10)
+	_sb_card_normal = _make_style(COL_CARD, COL_BORDER, 9, 1, 10, 8, 2)
+	_sb_card_afford = _make_style(COL_CARD_AFFORD, COL_GREEN, 9, 2, 10, 8, 4)
+	_sb_card_locked = _make_style(COL_CARD_LOCKED, Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.55), 9, 1, 10, 8, 0)
+	_sb_card_max = _make_style(COL_CARD_MAX, COL_GOLD, 9, 1, 10, 8, 2)
+	_sb_card_pinned = _make_style(Color(0.085, 0.135, 0.195, 0.98), COL_GOLD, 9, 2, 10, 8, 4)
 	_sb_mini_on = _make_style(Color(0.26, 0.19, 0.04, 0.96), COL_GOLD, 6, 1, 4, 2, 0)
 	_sb_mini_off = _make_style(Color(0.06, 0.08, 0.14, 0.90), COL_BORDER, 6, 1, 4, 2, 0)
 
-	_sb_btn_buy_ok = _make_style(Color(0.08, 0.34, 0.19, 0.98), COL_GREEN, 7, 2, 6, 4, 3)
-	_sb_btn_buy_hover = _make_style(Color(0.14, 0.48, 0.27, 1.0), Color.WHITE, 7, 2, 6, 4, 4)
-	_sb_btn_buy_no = _make_style(Color(0.08, 0.10, 0.16, 0.88), Color(0.26, 0.32, 0.44, 0.6), 7, 1, 6, 4, 0)
-	_sb_btn_buy_max = _make_style(Color(0.26, 0.19, 0.05, 0.94), COL_GOLD, 7, 1, 6, 4, 0)
+	_sb_btn_buy_ok = _make_style(COL_GOLD, Color("ffe8a3"), 7, 2, 8, 4, 3)
+	_sb_btn_buy_hover = _make_style(Color("ffe294"), Color.WHITE, 7, 2, 8, 4, 4)
+	_sb_btn_buy_no = _make_style(Color(0.08, 0.10, 0.16, 0.88), Color(0.26, 0.32, 0.44, 0.6), 7, 1, 8, 4, 0)
+	_sb_btn_buy_max = _make_style(Color(0.26, 0.19, 0.05, 0.94), COL_GOLD, 7, 1, 8, 4, 0)
 
-	_sb_tab_on = _make_style(Color("63461a"), Club.GOLD, 7, 2, 4, 5, 2)
-	_sb_tab_off = _make_style(Color(0.05, 0.07, 0.13, 0.88), Color(0.20, 0.30, 0.45, 0.55), 7, 1, 4, 5, 0)
-	_sb_tab_afford = _make_style(Color(0.06, 0.22, 0.15, 0.95), COL_GREEN, 7, 2, 4, 5, 2)
-	_sb_tab_locked = _make_style(Color(0.04, 0.05, 0.09, 0.72), Color(0.18, 0.22, 0.30, 0.42), 7, 1, 4, 5, 0)
+	_sb_tab_on = _make_style(Color(0.10, 0.22, 0.38, 0.98), COL_CYAN, 7, 2, 3, 4, 2)
+	_sb_tab_off = _make_style(Color(0.05, 0.08, 0.14, 0.88), Color(0.20, 0.32, 0.48, 0.55), 7, 1, 3, 4, 0)
+	_sb_tab_afford = _make_style(Color(0.06, 0.22, 0.15, 0.95), COL_GREEN, 7, 2, 3, 4, 2)
+	_sb_tab_locked = _make_style(Color(0.06, 0.04, 0.08, 0.72), Color(COL_WARN.r, COL_WARN.g, COL_WARN.b, 0.38), 7, 1, 3, 4, 0)
 
-	_sb_mode_on = _make_style(Color(0.12, 0.30, 0.48, 0.98), COL_CYAN, 6, 2, 8, 3, 0)
-	_sb_mode_off = _make_style(Color(0.06, 0.08, 0.14, 0.88), Color(0.22, 0.32, 0.48, 0.5), 6, 1, 8, 3, 0)
+	_sb_mode_on = _make_style(Color(0.12, 0.30, 0.48, 0.98), COL_CYAN, 6, 2, 5, 3, 0)
+	_sb_mode_off = _make_style(Color(0.06, 0.08, 0.14, 0.88), Color(0.22, 0.32, 0.48, 0.5), 6, 1, 5, 3, 0)
 
-	_sb_farm_auto = _make_style(Color(0.06, 0.22, 0.14, 0.95), COL_GREEN, 6, 1, 8, 3, 0)
-	_sb_farm_hold = _make_style(Color(0.25, 0.16, 0.05, 0.95), COL_GOLD, 6, 1, 8, 3, 0)
+	_sb_farm_auto = _make_style(Color(0.06, 0.22, 0.14, 0.95), COL_GREEN, 6, 1, 6, 3, 0)
+	_sb_farm_hold = _make_style(Color(0.25, 0.16, 0.05, 0.95), COL_GOLD, 6, 1, 6, 3, 0)
 
-	_sb_asc_card = _make_style(Color(0.15, 0.11, 0.04, 0.96), COL_GOLD, 10, 2, 12, 10, 4)
-	_sb_asc_btn_ok = _make_style(Color(0.40, 0.27, 0.04, 0.98), COL_GOLD, 8, 2, 10, 8, 3)
-	_sb_asc_btn_no = _make_style(Color(0.10, 0.10, 0.15, 0.88), Color(0.32, 0.30, 0.38, 0.6), 8, 1, 10, 8, 0)
+	_sb_asc_card = _make_style(Color(0.14, 0.08, 0.24, 0.96), Club.PRESTIGE, 10, 2, 10, 8, 4)
+	_sb_asc_btn_ok = _make_style(Color(0.32, 0.16, 0.52, 0.98), Club.PRESTIGE, 8, 2, 10, 8, 3)
+	_sb_asc_btn_no = _make_style(Color(0.10, 0.09, 0.16, 0.88), Color(0.34, 0.28, 0.44, 0.6), 8, 1, 10, 8, 0)
 
 
 func _build_ui() -> void:
@@ -757,15 +793,15 @@ func _build_ui() -> void:
 	_panel.anchor_right = 1.0
 	_panel.anchor_top = 0.0
 	_panel.anchor_bottom = 1.0
-	_panel.offset_left = -DRAWER_WIDTH
+	_panel.offset_left = -(DRAWER_WIDTH + 10.0)
 	_panel.offset_right = -10.0
-	_panel.offset_top = 112.0
-	_panel.offset_bottom = -14.0
+	_panel.offset_top = 10.0
+	_panel.offset_bottom = -10.0
 	_panel.add_theme_stylebox_override("panel", _sb_drawer)
 	_root.add_child(_panel)
 
 	var main_v := VBoxContainer.new()
-	main_v.add_theme_constant_override("separation", 7)
+	main_v.add_theme_constant_override("separation", 6)
 	_panel.add_child(main_v)
 
 	_build_header_and_currencies(main_v)
@@ -775,7 +811,8 @@ func _build_ui() -> void:
 	for child: Node in _panel.find_children("*", "Button", true, false):
 		var btn := child as Button
 		Club.dress(btn, false, true)
-		btn.add_theme_font_size_override("font_size", 14)
+		if btn.has_meta("purchase"):
+			btn.add_theme_font_size_override("font_size", 14)
 		if not btn.has_theme_stylebox_override("hover"):
 			btn.add_theme_stylebox_override("hover", Club.box(Club.PANEL, Club.GOLD, 6, 4, 2))
 
@@ -789,51 +826,18 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 	var hdr_row := HBoxContainer.new()
 	hdr_row.add_theme_constant_override("separation", 8)
 	main_v.add_child(hdr_row)
-	hdr_row.add_child(_make_icon("scrap", 26))
+	hdr_row.add_child(_make_icon("scrap", 24))
 
 	var title_v := VBoxContainer.new()
 	title_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_v.add_theme_constant_override("separation", 1)
+	title_v.add_theme_constant_override("separation", 0)
 	hdr_row.add_child(title_v)
-	title_v.add_child(_make_label("DEMOLITION WORKSHOP", 22, Club.GOLD))
-	title_v.add_child(_make_label("Live arena   •   Crew still working", 13, COL_GREEN))
-
-	var evo_btn := Button.new()
-	evo_btn.text = "EVO [F7]"
-	evo_btn.custom_minimum_size = Vector2(78, 38)
-	evo_btn.focus_mode = Control.FOCUS_NONE
-	evo_btn.add_theme_font_size_override("font_size", 11)
-	evo_btn.add_theme_color_override("font_color", COL_GOLD)
-	evo_btn.add_theme_stylebox_override("normal", _sb_asc_btn_ok)
-	evo_btn.add_theme_stylebox_override("hover", _sb_mode_on)
-	evo_btn.pressed.connect(func() -> void: evolution_panel_requested.emit())
-	hdr_row.add_child(evo_btn)
-
-	var pre_btn := Button.new()
-	pre_btn.text = "TREE [F8]"
-	pre_btn.custom_minimum_size = Vector2(82, 38)
-	pre_btn.focus_mode = Control.FOCUS_NONE
-	pre_btn.add_theme_font_size_override("font_size", 11)
-	pre_btn.add_theme_color_override("font_color", COL_CYAN)
-	pre_btn.add_theme_stylebox_override("normal", _sb_mode_off)
-	pre_btn.add_theme_stylebox_override("hover", _sb_mode_on)
-	pre_btn.pressed.connect(func() -> void: prestige_panel_requested.emit())
-	hdr_row.add_child(pre_btn)
-
-	var mus_btn := Button.new()
-	mus_btn.text = "MUSEUM [F9]"
-	mus_btn.custom_minimum_size = Vector2(96, 38)
-	mus_btn.focus_mode = Control.FOCUS_NONE
-	mus_btn.add_theme_font_size_override("font_size", 11)
-	mus_btn.add_theme_color_override("font_color", COL_GOLD)
-	mus_btn.add_theme_stylebox_override("normal", _sb_mode_off)
-	mus_btn.add_theme_stylebox_override("hover", _sb_mode_on)
-	mus_btn.pressed.connect(func() -> void: museum_panel_requested.emit())
-	hdr_row.add_child(mus_btn)
+	title_v.add_child(_make_label("THE DUGOUT", 20, Club.GOLD))
+	title_v.add_child(_make_label("Live demolition · Crew active", 12, Club.INCOME))
 
 	var close_btn := Button.new()
 	close_btn.text = "Close"
-	close_btn.custom_minimum_size = Vector2(68, 38)
+	close_btn.custom_minimum_size = Vector2(60, 34)
 	close_btn.focus_mode = Control.FOCUS_ALL
 	close_btn.add_theme_font_size_override("font_size", 11)
 	close_btn.add_theme_color_override("font_color", COL_TEXT)
@@ -885,17 +889,12 @@ func _build_header_and_currencies(main_v: VBoxContainer) -> void:
 
 func _build_controls_and_tabs(main_v: VBoxContainer) -> void:
 	var ctrl_row := HBoxContainer.new()
-	ctrl_row.add_theme_constant_override("separation", 6)
+	ctrl_row.add_theme_constant_override("separation", 4)
 	main_v.add_child(ctrl_row)
-
-	var buy_lbl := _make_label("Quantity", 14, COL_MUTED)
-	buy_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ctrl_row.add_child(buy_lbl)
 
 	var modes: Array = [
 		[EconomyStateScript.BUY_MODE_ONE, "x1"],
 		[EconomyStateScript.BUY_MODE_TEN, "x10"],
-		[EconomyStateScript.BUY_MODE_HUNDRED, "x100"],
 		[EconomyStateScript.BUY_MODE_NEXT_MILESTONE, "NEXT"],
 		[EconomyStateScript.BUY_MODE_MAX, "MAX"],
 	]
@@ -904,7 +903,7 @@ func _build_controls_and_tabs(main_v: VBoxContainer) -> void:
 		var m_txt: String = str(pair[1])
 		var mb := Button.new()
 		mb.text = m_txt
-		mb.custom_minimum_size = Vector2(54, 36)
+		mb.custom_minimum_size = Vector2(44, 30)
 		mb.focus_mode = Control.FOCUS_ALL
 		mb.add_theme_font_size_override("font_size", 11)
 		mb.pressed.connect(_select_buy_mode.bind(m_val))
@@ -916,8 +915,8 @@ func _build_controls_and_tabs(main_v: VBoxContainer) -> void:
 	ctrl_row.add_child(spacer)
 
 	_farm_btn = Button.new()
-	_farm_btn.text = "AUTO-ADVANCE: ON"
-	_farm_btn.custom_minimum_size = Vector2(192, 36)
+	_farm_btn.text = "AUTO: ON"
+	_farm_btn.custom_minimum_size = Vector2(104, 30)
 	_farm_btn.focus_mode = Control.FOCUS_ALL
 	_farm_btn.add_theme_font_size_override("font_size", 11)
 	_farm_btn.add_theme_stylebox_override("normal", _sb_farm_auto)
@@ -933,7 +932,7 @@ func _build_controls_and_tabs(main_v: VBoxContainer) -> void:
 		var tb := Button.new()
 		tb.text = str(EconomyCatalogScript.TAB_LABELS.get(tab_key, tab_key))
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		tb.custom_minimum_size = Vector2(0, 38)
+		tb.custom_minimum_size = Vector2(0, 32)
 		tb.focus_mode = Control.FOCUS_ALL
 		tb.add_theme_font_size_override("font_size", 10)
 		tb.pressed.connect(_select_tab.bind(tab_key))
@@ -990,14 +989,14 @@ func _build_scroll_catalog(main_v: VBoxContainer) -> void:
 func _build_preview_tooltip() -> void:
 	_preview_tip = PanelContainer.new()
 	_preview_tip.name = "UpgradePreviewTooltip"
-	_preview_tip.anchor_left = 0.0
-	_preview_tip.anchor_right = 0.0
+	_preview_tip.anchor_left = 1.0
+	_preview_tip.anchor_right = 1.0
 	_preview_tip.anchor_top = 0.0
 	_preview_tip.anchor_bottom = 0.0
-	_preview_tip.offset_left = 14.0
-	_preview_tip.offset_top = 304.0
-	_preview_tip.offset_right = 420.0
-	_preview_tip.offset_bottom = 524.0
+	_preview_tip.offset_left = -748.0
+	_preview_tip.offset_top = 110.0
+	_preview_tip.offset_right = -436.0
+	_preview_tip.offset_bottom = 350.0
 	_preview_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_preview_tip.add_theme_stylebox_override("panel", _make_style(Color(0.032, 0.048, 0.098, 0.96), COL_CYAN, 10, 2, 12, 9, 6))
 	_preview_tip.visible = false
@@ -1117,17 +1116,20 @@ func _build_ascension_card(parent: VBoxContainer) -> void:
 	hdr_row.add_child(_make_icon("permit", 22))
 	hdr_row.add_child(_make_label("GOLDEN BLUEPRINT ASCENSION", 15, COL_GOLD))
 
-	_asc_status_lbl = _make_label("LIFETIME SCRAP: 0   ·   ASCENSIONS: 0", 11, COL_TEXT)
+	_asc_status_lbl = _make_label("LIFETIME SCRAP: 0 · ASCENSIONS: 0", 11, COL_TEXT)
 	_asc_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_asc_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	av.add_child(_asc_status_lbl)
 
-	_asc_bonus_lbl = _make_label("PERMANENT PERMIT BONUS: +0% -> +0% GLOBAL SCRAP", 11, COL_CYAN)
+	_asc_bonus_lbl = _make_label("PERMANENT PERMIT BONUS: +0% -> +0%", 11, COL_CYAN)
 	_asc_bonus_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_asc_bonus_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	av.add_child(_asc_bonus_lbl)
 
 	_asc_btn = Button.new()
-	_asc_btn.text = "NEED 100M MORE SCRAP (NEXT PERMIT AT 100M)"
+	_asc_btn.text = "NEED 100M MORE (Next 100M)"
 	_asc_btn.custom_minimum_size = Vector2(0, 36)
+	_asc_btn.clip_text = true
 	_asc_btn.focus_mode = Control.FOCUS_ALL
 	_asc_btn.add_theme_font_size_override("font_size", 12)
 	_asc_btn.add_theme_color_override("font_color", Color.WHITE)
@@ -1138,9 +1140,10 @@ func _build_ascension_card(parent: VBoxContainer) -> void:
 
 func _card_grid(parent: Control) -> GridContainer:
 	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
+	grid.columns = 1
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
 	parent.add_child(grid)
 	return grid
 
@@ -1161,7 +1164,7 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.custom_minimum_size.y = 150
+	card.custom_minimum_size.y = 118
 	card.focus_mode = Control.FOCUS_ALL
 	var frame := Panel.new()
 	frame.add_theme_stylebox_override("panel", _card_ring)
@@ -1199,7 +1202,7 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 	title_row.add_theme_constant_override("separation", 6)
 	info_v.add_child(title_row)
 
-	var name_lbl := _make_label(str(entry.get("name", id)), 16, Club.PAPER)
+	var name_lbl := _make_label(str(entry.get("name", id)), 15, Club.PAPER)
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_row.add_child(name_lbl)
@@ -1211,7 +1214,7 @@ func _build_entry_card(parent: GridContainer, entry: Dictionary) -> void:
 	eta_lbl.visible = false
 	title_row.add_child(eta_lbl)
 
-	var desc_lbl := _make_label(str(entry.get("desc", "")), 14, Club.MUTED)
+	var desc_lbl := _make_label(str(entry.get("desc", "")), 13, Club.MUTED)
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_v.add_child(desc_lbl)
 

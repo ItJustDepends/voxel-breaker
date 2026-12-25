@@ -30,6 +30,8 @@ const SynergyAudioBankScript := preload("res://scripts/view/synergy_audio_bank.g
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
+const ClubScript := preload("res://scripts/ui/clubhouse.gd")
+const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1979,6 +1981,108 @@ func _run_all() -> void:
 		in_mgr and back_slugger,
 		"M23A Seamless Slugger <-> Manager Mode Toggle: enterManager=%s returnSlugger=%s (0 errors/leaks)"
 		% [str(in_mgr), str(back_slugger)]
+	)
+
+	# ==========================================================================
+	# Milestone 23 — Release 23B: "THE DUGOUT" 32% Sidebar, Bottom-Left CommandDeck,
+	# Manager Auto-Docking, Clean Top HUD & Zero Onboarding/Contract Collision
+	# ==========================================================================
+	# 1) ShopDrawer ("THE DUGOUT") 32% sidebar geometry, clutter cap (<=1 locked/tab) & 5-color hierarchy
+	var fresh_econ23b := EconomyStateScript.new()
+	main.shop_drawer.open_drawer(fresh_econ23b)
+	await process_frame
+	var max_vis_locked: int = 0
+	for tab_id: String in EconomyCatalogScript.TABS:
+		var vis_locked_in_tab: int = 0
+		for ent: Dictionary in EconomyCatalogScript.get_tab_entries(tab_id):
+			var eid: String = str(ent.get("id", ""))
+			if not main.shop_drawer._cards.has(eid):
+				continue
+			var card_d: Dictionary = main.shop_drawer._cards[eid] as Dictionary
+			var cp: Control = card_d.get("panel", null) as Control
+			var is_ref: bool = bool(ent.get("is_refinery", false))
+			var q: Dictionary = fresh_econ23b.get_refinery_quote(eid) if is_ref else fresh_econ23b.get_buy_quote(eid, 0)
+			if cp != null and cp.visible and not bool(q.get("unlocked", false)) and int(q.get("owned", 0)) <= 0:
+				vis_locked_in_tab += 1
+		if vis_locked_in_tab > max_vis_locked:
+			max_vis_locked = vis_locked_in_tab
+	var dugout_w: float = ShopDrawerScript.DRAWER_WIDTH
+	var arena_pct: float = (1280.0 - dugout_w) / 1280.0
+	var palette_ok: bool = (
+		ClubScript.GOLD is Color and ClubScript.INCOME is Color and ClubScript.INFO is Color
+		and ClubScript.PRESTIGE is Color and ClubScript.WARN is Color
+	)
+	main.shop_drawer.close_drawer()
+	await process_frame
+	_check(
+		dugout_w <= 440.0 and arena_pct >= 0.65 and max_vis_locked <= 1 and palette_ok,
+		"M23B THE DUGOUT 32%% Sidebar & Clutter Cap: width=%.0fpx (arena=%.1f%%) maxLockedPerTab=%d 5color=%s (0 leaks)"
+		% [dugout_w, arena_pct * 100.0, max_vis_locked, str(palette_ok)]
+	)
+
+	# 2) Bottom-left CommandDeckBar non-overlap & Manager force_visible
+	var deck_p: Control = main.command_deck._panel.get_parent() as Control
+	var deck_bottom_ok: bool = (deck_p != null and is_equal_approx(deck_p.anchor_top, 1.0) and deck_p.offset_right <= 845.0)
+	main.command_deck.sync_state("", main.sim.economy, true)
+	var deck_force_ok: bool = main.command_deck.is_visible_deck()
+	main.command_deck.sync_state("", main.sim.economy, false)
+	_check(
+		deck_bottom_ok and deck_force_ok,
+		"M23B Bottom-Left CommandDeckBar Non-Overlap: anchorTop=%.1f right=%.0f<=845 forceVis=%s (0 leaks)"
+		% [deck_p.anchor_top if deck_p != null else -1.0, deck_p.offset_right if deck_p != null else 9999.0, str(deck_force_ok)]
+	)
+
+	# 3) Manager Mode Auto-Docking & Clean Top HUD (offset_right <= -420, overlays stay visible)
+	main.sim.phase = VoxelTypes.GamePhase.PLAYING
+	main.hud.play_mode_toggle_requested.emit()
+	main.hud.update_from_sim(main.sim, [])
+	await process_frame
+	var mgr_dock_ok: bool = (
+		main.panel_deck.is_manager_mode()
+		and main.shop_drawer.is_open()
+		and main.hud._top_bar.offset_right <= -420.0
+		and main.hud._overlays.visible
+		and main.command_deck.is_visible_deck()
+	)
+	main.hud.play_mode_toggle_requested.emit()
+	main.hud.update_from_sim(main.sim, [])
+	await process_frame
+	var slug_restore_ok: bool = (
+		not main.panel_deck.is_manager_mode()
+		and not main.shop_drawer.is_open()
+		and is_equal_approx(main.hud._top_bar.offset_right, 0.0)
+	)
+	_check(
+		mgr_dock_ok and slug_restore_ok,
+		"M23B Manager Auto-Dock & Clean Top HUD: mgrDock=%s (topR=%.0f) slugRestore=%s (0 leaks)"
+		% [str(mgr_dock_ok), main.hud._top_bar.offset_right, str(slug_restore_ok)]
+	)
+
+	# 4) Zero Onboarding vs Contract Collision (bottom-left ContractCard + suppressed while Onboarding visible)
+	var cc_wrap: Control = main.hud._contract_card._card_wrap
+	var cc_bottom_ok: bool = (cc_wrap != null and is_equal_approx(cc_wrap.anchor_top, 1.0))
+	var ob_guide := main.hud._onboarding
+	var saved_asc23b: int = main.sim.economy.total_ascensions
+	var saved_hst23b: int = main.sim.economy.highest_stage_cleared
+	main.sim.economy.total_ascensions = 0
+	main.sim.economy.highest_stage_cleared = 0
+	if ob_guide != null:
+		ob_guide._dismissed = false
+		ob_guide._all_done_timer = -1.0
+		ob_guide._swing_count = 0
+		ob_guide._active_play_sec = 0.0
+		ob_guide._done_flags = [false, false, false, false]
+		ob_guide._last_sig = -1
+	main.sim.contracts.begin_stage_attempt(1, 77, {"has_turret": true, "has_marked_target": true, "has_elem_mix": true})
+	main.hud.update_from_sim(main.sim, [])
+	var ob_vis_now: bool = (ob_guide != null and ob_guide.is_guide_visible())
+	var cc_hidden_during_ob: bool = (cc_wrap != null and not cc_wrap.visible)
+	main.sim.economy.total_ascensions = saved_asc23b
+	main.sim.economy.highest_stage_cleared = saved_hst23b
+	_check(
+		cc_bottom_ok and ob_vis_now and cc_hidden_during_ob,
+		"M23B Zero Onboarding vs Contract Collision: contractBottom=%s obVis=%s contractSuppressed=%s (0 leaks)"
+		% [str(cc_bottom_ok), str(ob_vis_now), str(cc_hidden_during_ob)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
