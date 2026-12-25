@@ -674,6 +674,10 @@ class StageMetadata extends RefCounted:
 	var plot_tier: int = 2
 	var material_tier: int = 1
 	var stage_number: int = 1
+	var district_id: String = ""
+	var district_name: String = ""
+	var district_building_name: String = ""
+	var district_mechanic: String = ""
 
 	func _init(
 		p_name: String = "",

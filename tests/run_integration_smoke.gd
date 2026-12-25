@@ -29,6 +29,7 @@ const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
 const SynergyAudioBankScript := preload("res://scripts/view/synergy_audio_bank.gd")
 const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
+const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1815,6 +1816,55 @@ func _run_all() -> void:
 		spd_15_ok and spd_bat_ok,
 		"M21B Speed Control HUD Pill & Ruin Inspection: cycle1.5x=%s batSlowdown=%s ruinInspect=OK (0 leaks)"
 		% [str(spd_15_ok), str(spd_bat_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 21 — Release 21C (Architecture): Demolition Phase HUD Pill &
+	# District Intro Plate / Subtle Phase Callouts (0 Leaks)
+	# ==========================================================================
+	# 1) Demolition Phase HUD Pill across all 6 phases
+	main.sim.phase = VoxelTypes.GamePhase.PLAYING
+	var phase_pill_ok: bool = (main.hud._phase_panel != null and main.hud._phase_label != null)
+	if phase_pill_ok:
+		for ph_i: int in range(6):
+			main.sim._ingestor.demo_phases.current_phase = ph_i
+			main.hud.update_from_sim(main.sim, [])
+			var exp_nm: String = DemolitionPhaseSystemScript.PHASE_NAMES[ph_i]
+			if not main.hud._phase_panel.visible or main.hud._phase_label.text != exp_nm:
+				phase_pill_ok = false
+		main.sim._ingestor.demo_phases.reset()
+		main.hud.update_from_sim(main.sim, [])
+	_check(
+		phase_pill_ok,
+		"M21C Demolition Phase HUD Pill: all 6 phases (BREACH..SALVAGE) synced cleanly (0 leaks)"
+	)
+
+	# 2) District Intro Plate & Subtle Phase Callout Gating (EXPOSURE/DESTAB/CRIT only, 0 clutter)
+	notifs.show_stage_intro_banner("Storage Shed", 1, "", "District 1 · The Old Mill", "Crack the exterior timber shell")
+	var dist_plate_ok: bool = (
+		notifs.is_intro_banner_active()
+		and notifs._intro_title.text.contains("DISTRICT 1 · THE OLD MILL")
+		and notifs._intro_title.text.contains("STORAGE SHED")
+	)
+	notifs.hide_stage_intro_banner()
+
+	var ph_callout_ok: bool = true
+	popups.clear_all()
+	for hi_ph: int in [1, 2, 3]:
+		notifs._callout_active = false; notifs._callout_timer = 0.0
+		notifs.handle_event_callout({"type": "demolition_phase_changed", "phase": hi_ph, "name": DemolitionPhaseSystemScript.PHASE_NAMES[hi_ph], "hint": "test", "color": Color.GOLD}, 2, 0, popups)
+		if not notifs._callout_active or popups.get_active_count() != 0:
+			ph_callout_ok = false
+	for lo_ph: int in [0, 5]:
+		notifs._callout_active = false; notifs._callout_timer = 0.0
+		notifs.handle_event_callout({"type": "demolition_phase_changed", "phase": lo_ph, "name": DemolitionPhaseSystemScript.PHASE_NAMES[lo_ph], "hint": "test", "color": Color.GOLD}, 2, 0, popups)
+		if notifs._callout_active:
+			ph_callout_ok = false
+	await process_frame
+	_check(
+		dist_plate_ok and ph_callout_ok,
+		"M21C District Intro Plate & Phase Callouts: districtPlate=%s subtleCallouts=%s (0 center clutter, 0 leaks)"
+		% [str(dist_plate_ok), str(ph_callout_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

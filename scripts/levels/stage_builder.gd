@@ -6,6 +6,7 @@ const _StagesEarly := preload("res://scripts/levels/stages_early.gd")
 const _StagesLate := preload("res://scripts/levels/stages_late.gd")
 const _Proc := preload("res://scripts/levels/procedural_stage_builder.gd")
 const _Boss := preload("res://scripts/levels/boss_stage_builder.gd")
+const _Districts := preload("res://scripts/levels/district_catalog.gd")
 
 const STAGE_NAMES: Array[String] = [
 	"Timber Mill & Stone Viaduct",
@@ -143,77 +144,86 @@ static func get_incremental_stage_metadata(
 	var tier: int = get_recommended_plot_tier(s) if plot_tier < 0 else clampi(plot_tier, 0, 3)
 	var mat_tier: int = maxi(1, material_tier)
 	if _Boss.is_boss_stage(s):
-		return _Boss.preview_boss_metadata(_Boss.get_boss_id_for_stage(s), tier, s, mat_tier)
+		return _Districts.apply_to_metadata(
+			_Boss.preview_boss_metadata(_Boss.get_boss_id_for_stage(s), tier, s, mat_tier),
+			s
+		)
 	if s >= 7:
 		var proc_biome: int = (s * 3 + 1) % 5
 		var proc_seed: int = 10001 + s * 7919 + tier * 313
-		return _Proc.preview_procedural_metadata(proc_seed, tier, proc_biome, s, mat_tier)
+		return _Districts.apply_to_metadata(
+			_Proc.preview_procedural_metadata(proc_seed, tier, proc_biome, s, mat_tier),
+			s
+		)
 
 	var mk: String = _roman_mk(mat_tier)
 	var seed_val: int = 10001 + s * 7919 + tier * 313 + mat_tier * 97
+	var meta: VoxelTypes.StageMetadata = null
 
 	if tier == 0:
 		if (s % 2) == 0:
-			return VoxelTypes.StageMetadata.new(
+			meta = VoxelTypes.StageMetadata.new(
 				"Grand Timber Mill & Stone Compound" + mk,
 				"Breach the twin stone arches, burn the sawmill & shatter 6 Armored Cores",
 				VoxelTypes.BiomeId.GOLDEN_VIADUCT,
 				6,
 				seed_val
 			)
-		return VoxelTypes.StageMetadata.new(
-			"Fortified Brick Foundry" + mk,
-			"Quench the Magma Furnaces, topple the twin smokestacks & break 7 Cores",
-			VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
-			7,
-			seed_val
-		)
-
-	if tier == 1:
+		else:
+			meta = VoxelTypes.StageMetadata.new(
+				"Fortified Brick Foundry" + mk,
+				"Quench the Magma Furnaces, topple the twin smokestacks & break 7 Cores",
+				VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
+				7,
+				seed_val
+			)
+	elif tier == 1:
 		if (s % 2) == 0:
-			return VoxelTypes.StageMetadata.new(
+			meta = VoxelTypes.StageMetadata.new(
 				"Industrial Refinery Complex" + mk,
 				"Arc Lightning across pipe gantries, break Shield Cages & shatter 8 Cores",
 				VoxelTypes.BiomeId.INDUSTRIAL_DEPOT,
 				8,
 				seed_val
 			)
-		return VoxelTypes.StageMetadata.new(
-			"Alpine Viaduct & Quarry" + mk,
-			"Collapse the 3-span stone viaduct & crane cliffs to break 9 Cores",
-			VoxelTypes.BiomeId.CLOCKWORK_GORGE,
-			9,
-			seed_val
-		)
-
-	if tier == 2:
+		else:
+			meta = VoxelTypes.StageMetadata.new(
+				"Alpine Viaduct & Quarry" + mk,
+				"Collapse the 3-span stone viaduct & crane cliffs to break 9 Cores",
+				VoxelTypes.BiomeId.CLOCKWORK_GORGE,
+				9,
+				seed_val
+			)
+	elif tier == 2:
 		if (s % 2) == 0:
-			return VoxelTypes.StageMetadata.new(
+			meta = VoxelTypes.StageMetadata.new(
 				"Frostspire Grand Citadel" + mk,
 				"Halt the Regen Crystal obelisks & quench Magma Vents — Break 10 Cores",
 				VoxelTypes.BiomeId.NORDIC_FROSTSPIRE,
 				10,
 				seed_val
 			)
-		return VoxelTypes.StageMetadata.new(
-			"Clockwork Canyon Bastion" + mk,
-			"Ride the Bumper chasm, unlock the 4-Lock Vault Keep & shatter 12 Cores",
-			VoxelTypes.BiomeId.CLOCKWORK_GORGE,
-			12,
+		else:
+			meta = VoxelTypes.StageMetadata.new(
+				"Clockwork Canyon Bastion" + mk,
+				"Ride the Bumper chasm, unlock the 4-Lock Vault Keep & shatter 12 Cores",
+				VoxelTypes.BiomeId.CLOCKWORK_GORGE,
+				12,
+				seed_val
+			)
+	else:
+		# Tier 3+ Colossal Voxel Megacomplex (14..16 Core Reactors, endlessly scaling!)
+		var theme_idx: int = s % INCREMENTAL_BIOME_PREFIXES.size()
+		var core_cnt: int = 16 if (s % 2) == 1 else 14
+		var mega_mk: String = _roman_mk(maxi(2, material_tier))
+		meta = VoxelTypes.StageMetadata.new(
+			INCREMENTAL_BIOME_PREFIXES[theme_idx] + mega_mk,
+			"Siege the 4-tower perimeter, twin citadels & Vault Sanctum — Break %d Cores" % core_cnt,
+			theme_idx,
+			core_cnt,
 			seed_val
 		)
-
-	# Tier 3+ Colossal Voxel Megacomplex (14..16 Core Reactors, endlessly scaling!)
-	var theme_idx: int = s % INCREMENTAL_BIOME_PREFIXES.size()
-	var core_cnt: int = 16 if (s % 2) == 1 else 14
-	var mega_mk: String = _roman_mk(maxi(2, material_tier))
-	return VoxelTypes.StageMetadata.new(
-		INCREMENTAL_BIOME_PREFIXES[theme_idx] + mega_mk,
-		"Siege the 4-tower perimeter, twin citadels & Vault Sanctum — Break %d Cores" % core_cnt,
-		theme_idx,
-		core_cnt,
-		seed_val
-	)
+	return _Districts.apply_to_metadata(meta, s)
 
 
 static func build_incremental_stage(
@@ -227,11 +237,14 @@ static func build_incremental_stage(
 	var mat_tier: int = maxi(1, material_tier)
 	if _Boss.is_boss_stage(s):
 		var boss_res: Dictionary = _Boss.build_boss_stage(grid, _Boss.get_boss_id_for_stage(s), tier, s, mat_tier)
-		return boss_res["meta"]
+		return _Districts.apply_to_metadata(boss_res["meta"], s)
 	if s >= 7:
 		var proc_biome: int = (s * 3 + 1) % 5
 		var proc_seed: int = 10001 + s * 7919 + tier * 313
-		return _Proc.build_procedural_stage(grid, proc_seed, tier, proc_biome, s, mat_tier)
+		return _Districts.apply_to_metadata(
+			_Proc.build_procedural_stage(grid, proc_seed, tier, proc_biome, s, mat_tier),
+			s
+		)
 
 	var meta: VoxelTypes.StageMetadata = get_incremental_stage_metadata(s, tier, mat_tier)
 

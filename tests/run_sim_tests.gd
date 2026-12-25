@@ -69,6 +69,9 @@ const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 const UpgradeMilestonesScript := preload("res://scripts/incremental/upgrade_milestones.gd")
 const SpeedControlSystemScript := preload("res://scripts/sim/speed_control_system.gd")
+const MaterialResistanceSystemScript := preload("res://scripts/sim/material_resistance_system.gd")
+const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
+const DistrictCatalogScript := preload("res://scripts/levels/district_catalog.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -118,6 +121,7 @@ func _init() -> void:
 	_test_milestone20_batting_cage_foreman_queue_and_qol()
 	_test_milestone21a_weight_velocity_windows_and_collapse()
 	_test_milestone21b_progression_milestones_speed_and_crew()
+	_test_milestone21c_architecture_materials_phases_and_districts()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -5439,6 +5443,153 @@ func _test_milestone21b_progression_milestones_speed_and_crew() -> void:
 		and cad1 > cad8,
 		"M21B Crew Roles: rookieRet=%.2f/%.2f/%.2f droneSalv=%.2f/%.2f/%.2f cannonCad=%.2fs->%.2fs"
 		% [ret0, ret1, ret10, dr0, dr1, dr12, cad1, cad8]
+	)
+
+
+# ==============================================================================
+# Milestone 21 — Release 21C (Architecture): 8 Material Grades, 6 Phases & Districts
+# ==============================================================================
+func _test_milestone21c_architecture_materials_phases_and_districts() -> void:
+	# 1) MaterialResistanceSystem: 8 grades, multipliers, penetration tiers & post-impact behaviors
+	var grades_ok: bool = (
+		MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_GLASS) == MaterialResistanceSystemScript.Grade.GLASS
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_PLASTER) == MaterialResistanceSystemScript.Grade.PLASTER
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_TIMBER_OAK) == MaterialResistanceSystemScript.Grade.WOOD
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_BRICK_RED) == MaterialResistanceSystemScript.Grade.BRICK
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_CONCRETE) == MaterialResistanceSystemScript.Grade.CONCRETE
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_REINFORCED) == MaterialResistanceSystemScript.Grade.REINFORCED
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_STEEL_REBAR) == MaterialResistanceSystemScript.Grade.STEEL
+		and MaterialResistanceSystemScript.classify_material(VoxelPalettes.MAT_SPEED_ARMOR) == MaterialResistanceSystemScript.Grade.ALLOY
+	)
+	var dmg_ok: bool = (
+		is_equal_approx(MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_GLASS, 0), 2.0)
+		and is_equal_approx(MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_PLASTER, 0), 1.35)
+		and MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_CONCRETE, 1) > MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_CONCRETE, 0)
+		and MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_SPEED_ARMOR, 0, VoxelTypes.Element.FIRE) > MaterialResistanceSystemScript.get_damage_mult(VoxelPalettes.MAT_SPEED_ARMOR, 0, VoxelTypes.Element.NONE) * 1.30
+	)
+	var econ_pen := EconomyStateScript.new()
+	var b_pen := VoxelTypes.BallState.new()
+	var pt0: int = MaterialResistanceSystemScript.compute_penetration_tier(econ_pen, b_pen)
+	econ_pen.levels["upg_ball_dmg"] = 10
+	var pt1: int = MaterialResistanceSystemScript.compute_penetration_tier(econ_pen, b_pen)
+	econ_pen.total_ascensions = 1
+	var pt2: int = MaterialResistanceSystemScript.compute_penetration_tier(econ_pen, b_pen)
+	econ_pen.total_ascensions = 2
+	var pt3: int = MaterialResistanceSystemScript.compute_penetration_tier(econ_pen, b_pen)
+	var pen_ok: bool = (
+		pt0 == 0 and pt1 == 1 and pt2 == 2 and pt3 == 3
+		and MaterialResistanceSystemScript.get_overpenetration_depth(2) == 1
+		and MaterialResistanceSystemScript.get_overpenetration_depth(3) == 3
+	)
+
+	var gm := VoxelGrid.new()
+	gm.set_plot_tier(0)
+	gm.clear()
+	gm.fill_box(0, 0, 0, gm.width - 1, 0, gm.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	# Wood splintering block
+	gm.fill_box(10, 6, 30, 14, 10, 34, VoxelPalettes.MAT_TIMBER_OAK)
+	var m_evs: Array[Dictionary] = []
+	var w_res: Dictionary = MaterialResistanceSystemScript.apply_post_impact_behaviors(
+		gm, Vector3i(12, 8, 32), gm.cell_to_world_center(Vector3i(12, 8, 32)), Vector3(0, 0, -24),
+		VoxelPalettes.MAT_TIMBER_OAK, true, 0, m_evs
+	)
+	# Reinforced -> Rebar exposure at Tier 0 vs bypass at Tier 2
+	gm.fill_box(21, 6, 30, 27, 10, 34, VoxelPalettes.MAT_REINFORCED)
+	var rebar_t0: int = 0
+	for rx: int in range(22, 27):
+		var r0_r: Dictionary = MaterialResistanceSystemScript.apply_post_impact_behaviors(
+			gm, Vector3i(rx, 8, 32), gm.cell_to_world_center(Vector3i(rx, 8, 32)), Vector3(0, 0, -24),
+			VoxelPalettes.MAT_REINFORCED, true, 0, m_evs
+		)
+		rebar_t0 += int(r0_r.get("rebar_exposed", 0))
+	gm.fill_box(30, 6, 30, 35, 10, 34, VoxelPalettes.MAT_REINFORCED)
+	var rebar_t2: int = 0
+	for rx2: int in range(31, 35):
+		var r2_r: Dictionary = MaterialResistanceSystemScript.apply_post_impact_behaviors(
+			gm, Vector3i(rx2, 8, 32), gm.cell_to_world_center(Vector3i(rx2, 8, 32)), Vector3(0, 0, -24),
+			VoxelPalettes.MAT_REINFORCED, true, 2, m_evs
+		)
+		rebar_t2 += int(r2_r.get("rebar_exposed", 0))
+	# Steel non-fatal denting
+	gm.set_voxel(38, 8, 32, VoxelPalettes.MAT_STEEL_REBAR)
+	var st_res: Dictionary = MaterialResistanceSystemScript.apply_post_impact_behaviors(
+		gm, Vector3i(38, 8, 32), gm.cell_to_world_center(Vector3i(38, 8, 32)), Vector3(0, 0, -24),
+		VoxelPalettes.MAT_STEEL_REBAR, false, 0, m_evs
+	)
+	# Tier 3 multi-wall overpenetration
+	gm.fill_box(42, 6, 20, 48, 12, 36, VoxelPalettes.MAT_BRICK_RED)
+	var op_res: Dictionary = MaterialResistanceSystemScript.apply_post_impact_behaviors(
+		gm, Vector3i(45, 9, 36), gm.cell_to_world_center(Vector3i(45, 9, 36)), Vector3(0, 0, -30),
+		VoxelPalettes.MAT_BRICK_RED, true, 3, m_evs
+	)
+	var behav_ok: bool = (
+		int(w_res.get("splintered", 0)) >= 1
+		and rebar_t0 >= 1
+		and rebar_t2 == 0
+		and bool(st_res.get("steel_dented", false))
+		and int(op_res.get("overpen_destroyed", 0)) > 0
+	)
+	_assert(
+		grades_ok and dmg_ok and pen_ok and behav_ok,
+		"M21C MaterialResistanceSystem: 8grades=%s dmg=%s pen(0..3)=%s wood=%d rebar(T0/T2)=%d/%d steelDent=%s overpen=%dvox"
+		% [str(grades_ok), str(dmg_ok), str(pen_ok), int(w_res.get("splintered", 0)), rebar_t0, rebar_t2, str(st_res.get("steel_dented", false)), int(op_res.get("overpen_destroyed", 0))]
+	)
+
+	# 2) DemolitionPhaseSystem: all 6 monotonic phases + SimEventIngestor mount & stage reset
+	var dps := DemolitionPhaseSystemScript.new()
+	var g_dp := VoxelGrid.new()
+	g_dp.set_plot_tier(0)
+	StageBuilder.build_incremental_stage(0, 0, 1, g_dp)
+	var dp_evs: Array[Dictionary] = []
+	var p0: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, false, false, 0, false, dp_evs)
+	var p1: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, false, false, 0, true, dp_evs)
+	var p2: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, false, false, 60, false, dp_evs)
+	var p3: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, true, false, 60, false, dp_evs)
+	var p4: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, false, true, 60, false, dp_evs)
+	var p5: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.STAGE_CLEAR, false, true, 60, false, dp_evs)
+	# Monotonic check: re-evaluating with clean inputs never regresses
+	var p_stay: int = dps.evaluate(g_dp, VoxelTypes.GamePhase.PLAYING, false, false, 0, false, dp_evs)
+	var sim_dp := GameSim.new()
+	sim_dp.load_incremental_stage(0, 0, 1, false)
+	sim_dp._ingestor.demo_phases.current_phase = DemolitionPhaseSystemScript.DemoPhase.CRITICAL_FAILURE
+	sim_dp.load_incremental_stage(1, 0, 1, false)
+	sim_dp.phase = VoxelTypes.GamePhase.PLAYING
+	sim_dp.step(DT)
+	var ingestor_ok: bool = (sim_dp._ingestor.demo_phases != null and sim_dp._ingestor.demo_phases.current_phase == DemolitionPhaseSystemScript.DemoPhase.BREACH)
+	_assert(
+		p0 == 0 and p1 == 1 and p2 == 2 and p3 == 3 and p4 == 4 and p5 == 5 and p_stay == 5 and dp_evs.size() == 5 and ingestor_ok,
+		"M21C DemolitionPhaseSystem: 6 monotonic phases (0..5), events=%d, ingestorReset=%s" % [dp_evs.size(), str(ingestor_ok)]
+	)
+
+	# 3) DistrictCatalog & StageBuilder / StageMetadata (3 Districts x 5 Buildings = 15 + Endless 4+)
+	var dlist: Array[Dictionary] = DistrictCatalogScript.get_district_list()
+	var seen_b: Dictionary = {}
+	var finales_ok: bool = true
+	for si: int in range(15):
+		var info: Dictionary = DistrictCatalogScript.get_stage_info(si)
+		seen_b[str(info.get("building_name", ""))] = true
+		var exp_fin: bool = ((si + 1) % 5 == 0)
+		if bool(info.get("is_district_finale", false)) != exp_fin:
+			finales_ok = false
+	var endless_info: Dictionary = DistrictCatalogScript.get_stage_info(15)
+	var g_dist := VoxelGrid.new()
+	g_dist.set_plot_tier(0)
+	var meta_d: VoxelTypes.StageMetadata = StageBuilder.build_incremental_stage(0, 0, 1, g_dist)
+	var dist_ok: bool = (
+		dlist.size() == 3
+		and seen_b.size() == 15
+		and finales_ok
+		and int(endless_info.get("district_num", 0)) == 4
+		and not meta_d.district_id.is_empty()
+		and not meta_d.district_name.is_empty()
+		and not meta_d.district_building_name.is_empty()
+		and not meta_d.district_mechanic.is_empty()
+		and CurrencyLedgerScript.IDS.size() == 5
+	)
+	_assert(
+		dist_ok,
+		"M21C DistrictCatalog & StageMetadata: 3 districts, %d/15 unique buildings, endlessD%d, stg0='%s — %s'"
+		% [seen_b.size(), int(endless_info.get("district_num", 0)), meta_d.district_name, meta_d.district_building_name]
 	)
 
 

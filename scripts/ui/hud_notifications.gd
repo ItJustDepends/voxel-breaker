@@ -351,11 +351,21 @@ func show_stage_summary(ev: Dictionary) -> void:
 	_summary_active = true
 
 
-func show_stage_intro_banner(stage_name: String, stage_num: int, modifier_name: String = "") -> void:
+func show_stage_intro_banner(stage_name: String, stage_num: int, modifier_name: String = "", district_name: String = "", mechanic_hint: String = "") -> void:
 	if _intro_wrap == null:
 		return
-	_intro_title.text = "STAGE %d  ·  %s" % [maxi(1, stage_num), stage_name.to_upper() if not stage_name.is_empty() else "ARENA"]
-	_intro_sub.text = ("%s  ·  [SPACE / CLICK] SKIP" % modifier_name.to_upper()) if not modifier_name.is_empty() else "[SPACE / CLICK] SKIP"
+	var s_up: String = stage_name.to_upper() if not stage_name.is_empty() else "ARENA"
+	if not district_name.is_empty():
+		_intro_title.text = "%s — %s" % [district_name.to_upper(), s_up]
+	else:
+		_intro_title.text = "STAGE %d  ·  %s" % [maxi(1, stage_num), s_up]
+	var sub_parts := PackedStringArray()
+	if not mechanic_hint.is_empty():
+		sub_parts.append(mechanic_hint.to_upper())
+	if not modifier_name.is_empty():
+		sub_parts.append(modifier_name.to_upper())
+	sub_parts.append("[SPACE / CLICK] SKIP")
+	_intro_sub.text = "  ·  ".join(sub_parts)
 	_intro_timer = 2.6
 	_intro_panel.modulate.a = 1.0
 	_intro_wrap.visible = true
@@ -412,6 +422,26 @@ static func sync_speed_btn(btn: Button, speed_ctrl: Variant, econ: Variant, cach
 		btn.text = st
 		btn.tooltip_text = str(sp["tooltip"])
 		btn.add_theme_color_override("font_color", COL_GOLD if bool(sp["highlight"]) else COL_CYAN)
+
+
+static func sync_demo_phase_pill(panel: PanelContainer, lbl: Label, sim: GameSim, cache: Dictionary) -> void:
+	if sim == null or sim._ingestor == null or sim._ingestor.demo_phases == null:
+		if panel.visible:
+			panel.visible = false
+		return
+	var show_p: bool = sim.phase != VoxelTypes.GamePhase.TITLE
+	if panel.visible != show_p:
+		panel.visible = show_p
+	if not show_p:
+		return
+	var snap: Dictionary = sim._ingestor.demo_phases.get_snapshot()
+	var pid: int = int(snap.get("phase", 0))
+	if pid != int(cache.get("dp_id", -1)):
+		cache["dp_id"] = pid
+		lbl.text = str(snap.get("name", "BREACH")).to_upper()
+		var col: Color = snap.get("color", COL_CYAN) if snap.get("color", COL_CYAN) is Color else COL_CYAN
+		lbl.add_theme_color_override("font_color", col)
+		panel.tooltip_text = str(snap.get("hint", ""))
 
 
 func show_currency_unlock_banner(display_name: String, icon_id: String, desc: String, accent: Color = COL_GOLD) -> void:
@@ -770,6 +800,14 @@ func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 			return COL_CYAN
 		"projectile_synergy":
 			return _handle_synergy_callout(ev, popups)
+		"demolition_phase_changed":
+			var dp: int = int(ev.get("phase", 0))
+			if dp >= 1 and dp <= 3:
+				var pn: String = str(ev.get("name", "")).to_upper()
+				var ph: String = str(ev.get("hint", "")).to_upper()
+				var pc: Color = ev.get("color", COL_GOLD) if ev.get("color", COL_GOLD) is Color else COL_GOLD
+				trigger_callout("%s · %s" % [pn, ph] if not ph.is_empty() else pn, pc, 4, 1.25)
+			return Color(0.0, 0.0, 0.0, 0.0)
 	return Color(-1.0, 0.0, 0.0, 0.0)
 
 

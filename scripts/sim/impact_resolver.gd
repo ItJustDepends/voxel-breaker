@@ -8,6 +8,7 @@ extends RefCounted
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
 const ProjectileEvolutionScript := preload("res://scripts/incremental/projectile_evolution.gd")
 const BossControllerScript := preload("res://scripts/sim/boss_controller.gd")
+const MaterialResistanceSystemScript := preload("res://scripts/sim/material_resistance_system.gd")
 
 const SIN_MIN_VZ_ANGLE: float = 0.25881904510252074
 const HIT_WALL: int = 1
@@ -343,7 +344,7 @@ static func _resolve_resonance_shatter(
 static func forward_tactical_events(phys_events: Array[Dictionary], out_events: Array[Dictionary]) -> void:
 	for ev: Dictionary in phys_events:
 		var t: String = str(ev.get("type", ""))
-		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit" or t == "rotor_hit" or t == "window_shatter":
+		if t == "speed_armor_deflect" or t == "resonance_chime" or t == "resonance_shatter" or t == "rocket_tank_hit" or t == "rotor_hit" or t == "window_shatter" or t == "rebar_exposed" or t == "overpenetration_bore":
 			out_events.append(ev)
 
 
@@ -484,18 +485,22 @@ static func apply_voxel_hit_events(
 	impact_vel: Vector3 = Vector3.ZERO,
 	crater_radius_mult: float = 1.0,
 	boss_ctrl: BossControllerScript = null,
-	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0)
+	prestige_combat: Vector4 = Vector4(1.0, 0.0, 2.5, 1.0),
+	econ: Variant = null
 ) -> Dictionary:
 	var tier: int = clampi(ball.impact_tier, 0, 4)
 	if ball.meteor and tier < 3:
 		tier = 3
+	var pre_mat: int = grid.get_mat(best_cell.x, best_cell.y, best_cell.z) if grid != null else 0
+	var pen_tier: int = MaterialResistanceSystemScript.compute_penetration_tier(econ, ball)
+	var mat_dmg_mult: float = MaterialResistanceSystemScript.get_damage_mult(pre_mat, pen_tier, ball.element, ball.evolution_id)
 	var evo_mods: Vector3 = get_evolution_impact_mods(ball, grid, best_cell)
 	var boss_dmg_mult: float = boss_ctrl.get_damage_mult_for_hit(hit_pos) if (boss_ctrl != null and boss_ctrl.is_active()) else 1.0
 	var p_mods: Vector2 = compute_prestige_hit_mods(ball, grid, best_cell, hit_pos, boss_ctrl, prestige_combat)
 	var is_crit: bool = p_mods.y > 0.5
 	var armor_pen: float = maxf(1.0, ball.armor_pen_mult) if (ball.armor_pen_mult > 1.0 and is_armored_target(grid, best_cell, boss_ctrl)) else 1.0
 	var corridor_m: float = maxf(1.0, ball.corridor_dmg_mult)
-	var eff_mult: float = ball.dmg_mult * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x
+	var eff_mult: float = ball.dmg_mult * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x * mat_dmg_mult
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
 	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
@@ -603,6 +608,9 @@ static func apply_voxel_hit_events(
 	append_crater_and_unlock_events(dmg_res, ball, hit_pos, events)
 	if not is_shielded and (broken or bool(dmg_res.get("hit", false))):
 		_shatter_nearby_windows(grid, best_cell, hit_pos, base_radius + crater_bonus, events)
+		MaterialResistanceSystemScript.apply_post_impact_behaviors(
+			grid, best_cell, hit_pos, pen_vel, mat_id if mat_id > 0 else pre_mat, broken, pen_tier, events
+		)
 	return dmg_res
 
 

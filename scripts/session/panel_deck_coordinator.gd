@@ -297,7 +297,11 @@ func on_stage_loaded_intro(sim: GameSim, arena: ArenaController, hud: HudControl
 	arena.start_stage_intro({"stage_name": sim.stage_name, "stage_number": sim.stage_number}, skip_auto)
 	if not skip_auto and notifs != null:
 		var mod_name: String = str(sim.get_active_modifier().get("name", ""))
-		notifs.show_stage_intro_banner(sim.stage_name, sim.stage_number, mod_name)
+		var meta: VoxelTypes.StageMetadata = sim.stage_meta
+		var d_name: String = meta.district_name if meta != null else ""
+		var d_bldg: String = meta.district_building_name if (meta != null and not meta.district_building_name.is_empty()) else sim.stage_name
+		var d_mech: String = meta.district_mechanic if meta != null else ""
+		notifs.show_stage_intro_banner(d_bldg, sim.stage_number, mod_name, d_name, d_mech)
 
 
 func try_skip_intro_input(event: InputEvent, arena: ArenaController, hud: HudController) -> bool:

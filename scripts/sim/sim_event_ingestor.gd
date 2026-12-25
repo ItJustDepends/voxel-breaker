@@ -16,6 +16,7 @@ const StageModifiersScript := preload("res://scripts/sim/stage_modifiers.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect_system.gd")
 const EvolutionImpactResolverScript := preload("res://scripts/sim/evolution_impact_resolver.gd")
+const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase_system.gd")
 
 const STAGE_CLEAR_BONUS: int = 2500
 const CRUMBLE_VOXEL_BONUS: int = 15
@@ -28,6 +29,9 @@ const _LEDGER_IDS: Array[String] = ["scrap", "shards", "essence", "permits", "re
 
 var equipment_fx: EquipmentEffectSystemScript = EquipmentEffectSystemScript.new()
 var evo_resolver: EvolutionImpactResolverScript = EvolutionImpactResolverScript.new()
+var demo_phases: DemolitionPhaseSystemScript = DemolitionPhaseSystemScript.new()
+var _demo_stage_sig: int = -1
+var _demo_core_damaged: bool = false
 var _auto_refine_timer: float = 0.0
 
 
@@ -139,14 +143,19 @@ func ingest_physics_events(
 	var has_called_target: bool = bool(called_target.get("active", false))
 	var called_cell: Vector3i = Vector3i(called_target.get("cell", Vector3i(-1, -1, -1))) if has_called_target else Vector3i(-1, -1, -1)
 
+	var core_hit: bool = false
 	for ev: Dictionary in phys_events:
 		var ev_type: String = str(ev["type"])
 		match ev_type:
 			"brick_break":
+				if int(ev.get("kind", 0)) == VoxelTypes.BrickKind.CORE:
+					core_hit = true
 				_ingest_phys_brick_break(sim, ev, has_called_target, called_cell, out_events)
 			"brick_hit":
+				if int(ev.get("kind", 0)) == VoxelTypes.BrickKind.CORE:
+					core_hit = true
 				_ingest_phys_brick_hit(sim, ev, has_called_target, called_cell, out_events)
-			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby", "crit_demolition":
+			"shield_deflect", "bumper_hit", "wall_bounce", "forecourt_hop", "vault_unlock", "shield_drop", "split_gate", "lightning_flyby", "crit_demolition", "rebar_exposed", "overpenetration_bore":
 				out_events.append(ev)
 			"ball_missed":
 				var missed_b: VoxelTypes.BallState = sim._get_ball_by_id(int(ev.get("ball_id", 0)))
@@ -165,6 +174,21 @@ func ingest_physics_events(
 					sim._break_player_combo(out_events)
 					sim._reset_ball_for_serve()
 					sim.phase = VoxelTypes.GamePhase.SERVE
+	_sync_demo_phase(sim, out_events, core_hit)
+
+
+func _sync_demo_phase(sim: Variant, out_events: Array[Dictionary], core_hit: bool = false) -> void:
+	var g: VoxelGrid = sim.grid
+	var sig: int = (int(sim.stage_index) * 10007) ^ (g.building_voxels_initial * 31) ^ (g.total_cores * 7) if g != null else -1
+	if sig != _demo_stage_sig or (sim.stage_voxels_destroyed == 0 and demo_phases.current_phase != DemolitionPhaseSystemScript.DemoPhase.BREACH):
+		_demo_stage_sig = sig
+		_demo_core_damaged = false
+		demo_phases.reset()
+	if core_hit:
+		_demo_core_damaged = true
+	var fin_armed: bool = sim.finisher != null and bool(sim.finisher.armed)
+	var fin_trig: bool = sim.finisher != null and bool(sim.finisher.triggered)
+	demo_phases.evaluate(g, sim.phase, fin_armed, fin_trig, int(sim.stage_max_collapse), _demo_core_damaged, out_events)
 
 
 func _ingest_phys_brick_break(
@@ -449,6 +473,7 @@ func check_stage_clear(sim: Variant, out_events: Array[Dictionary]) -> void:
 		sim._clear_avalanche_timer = CLEAR_AVALANCHE_DURATION * (0.40 if has_turbo_adv else 1.0)
 	else:
 		sim.phase = VoxelTypes.GamePhase.STAGE_CLEAR
+	_sync_demo_phase(sim, out_events, true)
 
 
 func _emit_stage_clear_events(

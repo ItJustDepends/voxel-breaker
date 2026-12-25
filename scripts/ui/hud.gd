@@ -45,7 +45,7 @@ var _cores_label: Label; var _core_pips: Array[TextureRect] = []; var _structure
 var _frenzy_panel: PanelContainer; var _frenzy_label: Label; var _frenzy_fill: ColorRect; var _shop_btn: Button
 var _weapon_icon: TextureRect; var _weapon_label: Label; var _meteor_pips: Array[Panel] = []; var _weapon_panel: PanelContainer
 var _elem_panel: PanelContainer; var _elem_icon: TextureRect; var _elem_label: Label; var _elem_pips: Array[Panel] = []
-var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label; var _loaner_panel: PanelContainer; var _loaner_label: Label
+var _dash_panel: PanelContainer; var _dash_label: Label; var _clone_panel: PanelContainer; var _clone_label: Label; var _loaner_panel: PanelContainer; var _loaner_label: Label; var _phase_panel: PanelContainer; var _phase_label: Label
 var _tempo_panel: PanelContainer; var _tempo_label: Label; var _spd_btn: Button; var _xh_root: Control
 var _xh_t: ColorRect; var _xh_b: ColorRect; var _xh_l: ColorRect; var _xh_r: ColorRect; var _xh_dot: ColorRect
 var _xh_hit: Label; var _xh_crow: HBoxContainer; var _xh_cpips: Array[ColorRect] = []
@@ -244,6 +244,7 @@ func _sync_combat_and_stage(sim: GameSim, econ: EconScript, rem_cores: int, tot_
 		var c_vis: bool = _contract_card != null and _contract_card._card_wrap != null and _contract_card._card_wrap.visible
 		_onboarding.update_from_sim(sim, events, is_live, _photo_mode or _focus_blocked, c_vis)
 	HN.sync_pinned_tracker(_pin_refs, econ, is_live and not _temp_mode and not _photo_mode and not _shop_open_state)
+	if _phase_panel != null: HN.sync_demo_phase_pill(_phase_panel, _phase_label, sim, _c)
 	if _overlays != null:
 		_overlays.sync_phase_and_cues(phase, sim.sweet_spot_imminent, snum, _cached_stage_upper, dtot, s_chg, is_live, _focus_blocked or _shop_open_state, sim, scrap_val_num, shards_num)
 		_overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), is_live, _photo_mode or _focus_blocked or _shop_open_state)
@@ -391,6 +392,7 @@ func _build_top_bar() -> void:
 	_rally_label = HO.make_label("FEVER 1.0x", 10, COL_CYAN); rv.add_child(_rally_label)
 	var rbg := _make_rect(Vector2(114, 4), Vector2.ZERO, Color(0.12, 0.16, 0.24, 0.92), rv); rbg.custom_minimum_size = Vector2(114, 4)
 	_rally_fill = _make_rect(Vector2(0, 4), Vector2.ZERO, COL_CYAN, rbg)
+	_phase_panel = _make_panel(sub_l, _sb["el_0"]); _phase_label = _clbl(_phase_panel, "BREACH", 10, COL_CYAN); _phase_panel.visible = false
 	var center_v := _make_vbox(hbox, 4); center_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL; center_v.alignment = BoxContainer.ALIGNMENT_CENTER
 	var span := _make_panel(center_v, HO.make_style(COL_BG, COL_BORDER, 9, 2, 14, 4, 3)); span.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_stage_label = _clbl(span, "T0 · TIMBER MILL & STONE COMPOUND — STAGE 1", 12, COL_TEXT)
