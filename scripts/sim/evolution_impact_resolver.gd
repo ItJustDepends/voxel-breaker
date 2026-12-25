@@ -59,6 +59,9 @@ func handle_special_brick_impact(
 		apply_evolution_impact_special(sim, evo_id, cell, pos, out_events, ingestor)
 
 	var hit_elem: int = int(ev.get("element", VoxelTypes.Element.NONE))
+	if sim.synergies != null:
+		sim.synergies.process_impact(sim, striking_ball, cell, pos, hit_elem, evo_id, out_events, ingestor)
+
 	if hit_elem != VoxelTypes.Element.NONE:
 		var overcharged: bool = bool(ev.get("overcharged", false))
 		if hit_elem == BalanceConfigScript.ELEM_VOID:

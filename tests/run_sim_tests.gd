@@ -63,6 +63,7 @@ const InputRebindManagerScript := preload("res://scripts/steam/input_rebind_mana
 const InputGlyphsScript := preload("res://scripts/ui/input_glyphs.gd")
 const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
 const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
+const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -108,6 +109,7 @@ func _init() -> void:
 	_test_milestone16_finisher_stage0_pacing_and_ascension_power()
 	_test_milestone17_spectacle_momentum_opportunities_and_telemetry()
 	_test_milestone18_adaptive_assist_grace_and_loaner()
+	_test_milestone19_projectile_synergies_and_codex()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -4888,6 +4890,168 @@ func _test_milestone18_adaptive_assist_grace_and_loaner() -> void:
 		ln_active_ok and ln_cancel_ok and ln2_exp_ok,
 		"M18 Stage 0 Trial Loaner: swingDeploy/fire/0econ=%s(shots=%d) crewCancel=%s time18s/expire75s=%s"
 		% [str(ln_active_ok), sim_ln.workers.loaner_shots_fired, str(ln_cancel_ok), str(ln2_exp_ok)]
+	)
+
+
+# ==============================================================================
+# Milestone 19: Emergent Projectile Synergies (6 Combos) & Chemistry Codex
+# ==============================================================================
+func _test_milestone19_projectile_synergies_and_codex() -> void:
+	# 1) Single-source catalog exposes all 6 canonical synergies
+	var cat: Array[Dictionary] = ProjectileSynergySystemScript.get_catalog()
+	var cat_ids: Array[String] = []
+	for item: Dictionary in cat:
+		cat_ids.append(str(item.get("id", "")))
+	var cat_ok: bool = (
+		cat.size() == 6
+		and cat_ids.has("THERMAL_FRACTURE")
+		and cat_ids.has("HYDRO_ARC")
+		and cat_ids.has("SINGULARITY_DETONATION")
+		and cat_ids.has("MOLTEN_TUNNELER")
+		and cat_ids.has("CRYO_SHATTER")
+		and cat_ids.has("CLUSTER_BARRAGE")
+	)
+
+	# 2) Trigger all 6 synergies end-to-end on a live GameSim
+	var sim_s := GameSim.new()
+	sim_s.load_incremental_stage(0, 0, 1, false)
+	sim_s.grid.clear()
+	sim_s.grid.fill_box(0, 0, 0, sim_s.grid.width - 1, 0, sim_s.grid.depth - 1, VoxelPalettes.MAT_BEDROCK)
+	sim_s.grid.fill_box(16, 1, 20, 48, 16, 44, VoxelPalettes.MAT_BRICK_RED)
+	sim_s.grid.set_voxel(4, 1, 8, VoxelPalettes.MAT_CORE_MAGENTA)
+	sim_s.grid._rebuild_core_clusters()
+	sim_s.phase = VoxelTypes.GamePhase.PLAYING
+	sim_s.synergies.reset()
+	var b := sim_s.balls[0]
+	b.active = true
+	b.speed = 26.0
+	b.vel = Vector3(0.0, 0.0, -26.0)
+	b.dmg_mult = 1.0
+	b.overcharged = false
+	b.meteor = false
+	b.pierce_charges = 0
+	b.is_split_echo = false
+	b.split_gen = 0
+	b.crater_bonus = 0.0
+	var syn_evs: Array[Dictionary] = []
+
+	# 2a) THERMAL_FRACTURE (Fire + Ice) -> leaves WATER primer -> chains directly into HYDRO_ARC (Electric + Water)
+	var c_tf := Vector3i(28, 8, 42)
+	var p_tf: Vector3 = sim_s.grid.cell_to_world_center(c_tf)
+	sim_s.synergies.process_impact(sim_s, b, c_tf, p_tf, VoxelTypes.Element.FIRE, "", syn_evs, sim_s._ingestor)
+	var sid_tf: String = sim_s.synergies.process_impact(sim_s, b, c_tf, p_tf, VoxelTypes.Element.FROST, "", syn_evs, sim_s._ingestor)
+	var c_ha := Vector3i(33, 8, 42)
+	var p_ha: Vector3 = sim_s.grid.cell_to_world_center(c_ha)
+	var sid_ha: String = sim_s.synergies.process_impact(sim_s, b, c_ha, p_ha, VoxelTypes.Element.LIGHTNING, "", syn_evs, sim_s._ingestor)
+	var ha_arcs: int = 0
+	for ev: Dictionary in syn_evs:
+		if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "HYDRO_ARC":
+			var ap: Variant = ev.get("arc_points", PackedVector3Array())
+			if ap is PackedVector3Array:
+				ha_arcs = (ap as PackedVector3Array).size()
+
+	# 2b) SINGULARITY_DETONATION (Gravity + Explosive) -> implode -> 0.28s step -> detonate super-crater + Scrap
+	syn_evs.clear()
+	var c_sd := Vector3i(36, 8, 40)
+	var p_sd: Vector3 = sim_s.grid.cell_to_world_center(c_sd)
+	b.overcharged = true
+	var sid_sd: String = sim_s.synergies.process_impact(sim_s, b, c_sd, p_sd, BalanceConfigScript.ELEM_VOID, "void_singularity", syn_evs, sim_s._ingestor)
+	b.overcharged = false
+	var sd_implode: bool = false
+	for ev: Dictionary in syn_evs:
+		if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "SINGULARITY_DETONATION" and str(ev.get("phase", "")) == "implode":
+			sd_implode = true
+	var sd_detonate: bool = false
+	var sd_vox: int = 0
+	var sd_scrap: float = 0.0
+	for _t: int in range(42): # 0.35s > 0.28s delay
+		for ev: Dictionary in sim_s.step(DT):
+			if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "SINGULARITY_DETONATION" and str(ev.get("phase", "")) == "detonate":
+				sd_detonate = true
+				sd_vox = int(ev.get("destroyed_count", 0))
+				sd_scrap = float(ev.get("bonus_scrap", 0.0))
+
+	# 2c) MOLTEN_TUNNELER (Drill + Fire) -> bores forward with tunnel_end
+	syn_evs.clear()
+	var c_mt := Vector3i(22, 8, 43)
+	var p_mt: Vector3 = sim_s.grid.cell_to_world_center(c_mt)
+	b.pierce_charges = 1
+	b.speed = 34.0
+	b.vel = Vector3(0.0, 0.0, -34.0)
+	var sid_mt: String = sim_s.synergies.process_impact(sim_s, b, c_mt, p_mt, VoxelTypes.Element.FIRE, "", syn_evs, sim_s._ingestor)
+	b.pierce_charges = 0
+	b.speed = 26.0
+	b.vel = Vector3(0.0, 0.0, -26.0)
+	var mt_ok: bool = false
+	for ev: Dictionary in syn_evs:
+		if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "MOLTEN_TUNNELER":
+			var tend: Vector3 = ev.get("tunnel_end", p_mt)
+			mt_ok = (tend.distance_to(p_mt) > 2.0 and int(ev.get("destroyed_count", 0)) > 0)
+
+	# 2d) CRYO_SHATTER (Ice + Heavy) -> shatters brittle lattice + bonus Scrap
+	syn_evs.clear()
+	var c_cs := Vector3i(42, 8, 40)
+	var p_cs: Vector3 = sim_s.grid.cell_to_world_center(c_cs)
+	b.dmg_mult = 2.5
+	var sid_cs: String = sim_s.synergies.process_impact(sim_s, b, c_cs, p_cs, VoxelTypes.Element.FROST, "std_wrecking_ball", syn_evs, sim_s._ingestor)
+	b.dmg_mult = 1.0
+	var cs_ok: bool = false
+	for ev: Dictionary in syn_evs:
+		if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "CRYO_SHATTER":
+			cs_ok = (int(ev.get("destroyed_count", 0)) > 0 and float(ev.get("bonus_scrap", 0.0)) > 0.0)
+
+	# 2e) CLUSTER_BARRAGE (Splitter + Explosive) -> 5 staggered sub-munitions with sub_positions
+	syn_evs.clear()
+	var c_cb := Vector3i(30, 10, 34)
+	var p_cb: Vector3 = sim_s.grid.cell_to_world_center(c_cb)
+	b.is_split_echo = true
+	b.overcharged = true
+	var sid_cb: String = sim_s.synergies.process_impact(sim_s, b, c_cb, p_cb, VoxelTypes.Element.NONE, "", syn_evs, sim_s._ingestor)
+	b.is_split_echo = false
+	b.overcharged = false
+	var cb_subs: int = 0
+	for ev: Dictionary in syn_evs:
+		if str(ev.get("type", "")) == "projectile_synergy" and str(ev.get("synergy_id", "")) == "CLUSTER_BARRAGE":
+			var sp: Variant = ev.get("sub_positions", PackedVector3Array())
+			if sp is PackedVector3Array:
+				cb_subs = (sp as PackedVector3Array).size()
+	var cb_blasts: int = 0
+	for _t: int in range(60): # 0.5s -> 5 staggered sub-munitions
+		for ev: Dictionary in sim_s.step(DT):
+			if str(ev.get("type", "")) == "explosion":
+				cb_blasts += 1
+
+	# 3) CollectionTracker discovery, repeat count, +12% mastery mult in EconomyState & 5-currency lock
+	var repeat_new: bool = sim_s.economy.collection.record_synergy("THERMAL_FRACTURE")
+	var tf_cnt: int = sim_s.economy.collection.get_synergy_count("THERMAL_FRACTURE")
+	var syn_mult: float = sim_s.economy.collection.get_synergy_scrap_mult()
+	sim_s.economy.recompute_stats()
+	var base_econ := EconomyStateScript.new()
+	base_econ.recompute_stats()
+	var mult_applied: bool = absf((sim_s.economy.cached_scrap_mult / maxf(0.001, base_econ.cached_scrap_mult)) - 1.12) < 0.01
+	var mus_sum: Dictionary = sim_s.economy.collection.get_museum_summary(sim_s.economy)
+	var mus_syn: Dictionary = mus_sum.get("synergies", {}) as Dictionary
+	var codex_ok: bool = (
+		sim_s.economy.collection.synergies_discovered.size() == 6
+		and not repeat_new
+		and tf_cnt >= 2
+		and is_equal_approx(syn_mult, 1.12)
+		and mult_applied
+		and int(mus_syn.get("found", 0)) == 6
+		and int(mus_syn.get("total", 0)) == 6
+		and CurrencyLedgerScript.IDS.size() == 5
+	)
+	_assert(
+		cat_ok
+		and sid_tf == "THERMAL_FRACTURE"
+		and sid_ha == "HYDRO_ARC" and ha_arcs >= 2
+		and sid_sd == "SINGULARITY_DETONATION" and sd_implode and sd_detonate and sd_vox > 0 and sd_scrap > 0.0
+		and sid_mt == "MOLTEN_TUNNELER" and mt_ok
+		and sid_cs == "CRYO_SHATTER" and cs_ok
+		and sid_cb == "CLUSTER_BARRAGE" and cb_subs == 5 and cb_blasts >= 5
+		and codex_ok,
+		"M19 Projectile Synergies & Codex: cat=6 TF->HA(%darcs) SD(imp/det %dvox/+%.0fSCR) MT=%s CS=%s CB(%dsubs/%dblasts) codex=6/6(+12%%)"
+		% [ha_arcs, sd_vox, sd_scrap, str(mt_ok), str(cs_ok), cb_subs, cb_blasts]
 	)
 
 

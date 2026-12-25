@@ -977,7 +977,8 @@ func recompute_stats() -> void:
 	var permit_mult: float = (1.0 + 0.50 * float(asc_bp)) * permit_scrap_bonus_mult(total_permits_earned)
 	var tier_mult: float = get_plot_tier_scrap_mult(plot_tier_unlocked)
 	var boss_scrap_mult: float = float(boss_bonuses["all_scrap_mult"])
-	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult * boss_scrap_mult
+	var syn_scrap_mult: float = collection.get_synergy_scrap_mult() if collection != null else 1.0
+	cached_scrap_mult = upg_scrap_mult * permit_mult * tier_mult * cached_relic_all_yield_mult * boss_scrap_mult * syn_scrap_mult
 
 	ledger.set_multiplier_breakdown("scrap", {
 		"base": 1.0, "upgrades": upg_scrap_mult, "permits": permit_mult,

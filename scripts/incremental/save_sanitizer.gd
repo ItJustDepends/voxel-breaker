@@ -124,6 +124,14 @@ const VALID_TRIAL_IDS: PackedStringArray = [
 	"trial_blitz_90",
 	"trial_velocity_acoustics",
 ]
+const VALID_SYNERGY_IDS: PackedStringArray = [
+	"THERMAL_FRACTURE",
+	"HYDRO_ARC",
+	"SINGULARITY_DETONATION",
+	"MOLTEN_TUNNELER",
+	"CRYO_SHATTER",
+	"CLUSTER_BARRAGE",
+]
 
 
 static func validate_and_sanitize_payload(raw_payload: Variant) -> Dictionary:
@@ -774,13 +782,52 @@ static func _sanitize_equipped_gear(val: Variant, owned: Array[String]) -> Dicti
 
 static func _sanitize_collection_dict(val: Variant) -> Dictionary:
 	var src: Dictionary = (val as Dictionary) if val is Dictionary else {}
+	var clean_syn_counts: Dictionary = _sanitize_synergy_counts(src.get("synergy_counts", {}))
+	var clean_syn_list: Array[String] = _sanitize_synergy_list(src.get("synergies_discovered", []), clean_syn_counts)
 	return {
 		"reactions_discovered": _sanitize_reactions_list(src.get("reactions_discovered", [])),
 		"materials_discovered": _sanitize_materials_list(src.get("materials_discovered", [])),
+		"synergies_discovered": clean_syn_list,
+		"synergy_counts": clean_syn_counts,
 		"lifetime_voxels_destroyed": sanitize_int(src.get("lifetime_voxels_destroyed", 0), 0, 9007199254740991, 0),
 		"largest_collapse_voxels": sanitize_int(src.get("largest_collapse_voxels", 0), 0, 1000000000, 0),
 		"highest_combo": sanitize_int(src.get("highest_combo", 0), 0, 1000000000, 0),
 	}
+
+
+static func _sanitize_synergy_counts(raw_c: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if not (raw_c is Dictionary):
+		return out
+	for k: Variant in (raw_c as Dictionary).keys():
+		if k == null:
+			continue
+		var sk: String = str(k).strip_edges().to_upper()
+		if not VALID_SYNERGY_IDS.has(sk):
+			continue
+		var cnt: int = sanitize_int((raw_c as Dictionary)[k], 0, 9999999, 0)
+		if cnt > 0:
+			out[sk] = cnt
+	return out
+
+
+static func _sanitize_synergy_list(raw_s: Variant, counts: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	if raw_s is Array:
+		for item: Variant in (raw_s as Array):
+			if item == null:
+				continue
+			var sk: String = str(item).strip_edges().to_upper()
+			if VALID_SYNERGY_IDS.has(sk) and not seen.has(sk):
+				seen[sk] = true
+				out.append(sk)
+	for k: Variant in counts.keys():
+		var sk: String = str(k)
+		if VALID_SYNERGY_IDS.has(sk) and not seen.has(sk):
+			seen[sk] = true
+			out.append(sk)
+	return out
 
 
 static func _sanitize_reactions_list(raw_r: Variant) -> Array[String]:

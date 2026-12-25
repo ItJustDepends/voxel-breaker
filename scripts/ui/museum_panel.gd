@@ -12,6 +12,7 @@ const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const ProjectileSynergyScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 const CustomStageLoaderScript := preload("res://scripts/levels/custom_stage_loader.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const Club := preload("res://scripts/ui/clubhouse.gd")
@@ -68,11 +69,16 @@ var _ws_status_lbl: Label
 var _char_cards: Dictionary = {} # char_id -> {"status_lbl": Label, "req_lbl": Label, "action_btn": Button}
 var _roster_relics_lbl: Label
 
+# Sub-tab 4: Synergies Codex refs
+var _synergy_hdr_lbl: Label
+var _synergy_cards: Dictionary = {} # synergy_id -> {"card", "title", "recipe", "desc", "count", "spec", "sb_found"}
+
 var _sb_tab_on: StyleBoxFlat
 var _sb_tab_off: StyleBoxFlat
 var _sb_btn_equip: StyleBoxFlat
 var _sb_btn_active: StyleBoxFlat
 var _sb_btn_locked: StyleBoxFlat
+var _sb_syn_locked: StyleBoxFlat
 
 
 func _ready() -> void:
@@ -98,7 +104,7 @@ func open_panel(econ: EconomyStateScript = null, tab_idx: int = -1, workshop_ent
 	if econ != null:
 		_last_econ = econ
 	_workshop_entries = workshop_entries
-	if tab_idx >= 0 and tab_idx <= 3:
+	if tab_idx >= 0 and tab_idx <= 4:
 		select_subtab(tab_idx)
 	if _root != null:
 		_root.visible = true
@@ -118,7 +124,7 @@ func close_panel() -> void:
 
 
 func select_subtab(idx: int) -> void:
-	_active_subtab = clampi(idx, 0, 3)
+	_active_subtab = clampi(idx, 0, 4)
 	for i: int in range(_pages.size()):
 		_pages[i].visible = (i == _active_subtab)
 	for i: int in range(_subtab_btns.size()):
@@ -146,6 +152,7 @@ func refresh(econ: EconomyStateScript, workshop_entries: Array[Dictionary] = [])
 	_refresh_museum(econ)
 	_refresh_workshop_list()
 	_refresh_roster(econ)
+	_refresh_synergies(econ)
 
 
 func _refresh_equipment(econ: EconomyStateScript) -> void:
@@ -200,8 +207,11 @@ func _refresh_museum(econ: EconomyStateScript) -> void:
 	var cat_tot: int = maxi(1, int(summary.get("catalog_total", 65)))
 	var active_spec: Dictionary = econ.get_active_character_spec()
 	var active_nm: String = str(active_spec.get("name", "The Slugger")).to_upper()
-	_pct_lbl.text = "ACTIVE: %s  ·  MUSEUM: %.1f%% (%d/%d)  ·  GEAR: %d/10" % [
-		active_nm, pct, found_tot, cat_tot, econ.equipment_owned.size()
+	var syn_d: Dictionary = summary.get("synergies", {}) as Dictionary
+	var syn_f: int = int(syn_d.get("found", 0))
+	var syn_t: int = maxi(1, int(syn_d.get("total", 6)))
+	_pct_lbl.text = "ACTIVE: %s  ·  MUSEUM: %.1f%% (%d/%d)  ·  SYNERGIES: %d/%d  ·  GEAR: %d/10" % [
+		active_nm, pct, found_tot, cat_tot, syn_f, syn_t, econ.equipment_owned.size()
 	]
 	_museum_pct_lbl.text = "CLUBHOUSE MUSEUM COMPLETION: %.1f%%  (%d / %d DISCOVERED)" % [pct, found_tot, cat_tot]
 	_museum_bar_fill.size.x = 980.0 * (pct * 0.01)
@@ -258,6 +268,7 @@ func _build_styles() -> void:
 	_sb_btn_equip = Club.box(Color(0.08, 0.24, 0.36, 0.98), COL_CYAN, 8, 4, 2)
 	_sb_btn_active = Club.box(Color(0.32, 0.22, 0.04, 0.98), COL_GOLD, 8, 4, 2)
 	_sb_btn_locked = Club.box(Color(0.10, 0.12, 0.18, 0.90), COL_LOCKED, 8, 4, 1)
+	_sb_syn_locked = Club.box(Color(0.06, 0.08, 0.13, 0.94), COL_LOCKED, 12, 10, 1)
 
 
 func _build_ui() -> void:
@@ -287,6 +298,7 @@ func _build_ui() -> void:
 	_pages.append(_build_museum_page(v))
 	_pages.append(_build_workshop_page(v))
 	_pages.append(_build_roster_page(v))
+	_pages.append(_build_synergies_page(v))
 	select_subtab(0)
 
 
@@ -317,7 +329,7 @@ func _build_header(parent: VBoxContainer) -> void:
 	tab_row.add_theme_constant_override("separation", 8)
 	parent.add_child(tab_row)
 	_subtab_btns.clear()
-	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)", "ROSTER (4)"]
+	var labels: PackedStringArray = ["EQUIPMENT (5 SLOTS)", "TROPHY MUSEUM", "WORKSHOP (.VOX)", "ROSTER (4)", "SYNERGIES (6)"]
 	for i: int in range(labels.size()):
 		var tb := Club.button(labels[i], Vector2(0, 34), 13)
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -621,3 +633,106 @@ func _refresh_roster(econ: EconomyStateScript) -> void:
 			btn.disabled = true
 			btn.add_theme_stylebox_override("normal", _sb_btn_locked)
 			btn.add_theme_stylebox_override("disabled", _sb_btn_locked)
+
+
+func _build_synergies_page(parent: VBoxContainer) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.visible = false
+	parent.add_child(box)
+
+	var top_p := PanelContainer.new()
+	top_p.add_theme_stylebox_override("panel", Club.box(Club.PANEL, Club.GOLD, 12, 8, 1))
+	box.add_child(top_p)
+	_synergy_hdr_lbl = Club.label("SYNERGIES DISCOVERED: 0 / 6  ·  CHEMISTRY MASTERY: +0% SCRAP", 13, COL_GOLD)
+	_synergy_hdr_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	top_p.add_child(_synergy_hdr_lbl)
+
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	box.add_child(grid)
+	_synergy_cards.clear()
+
+	for spec: Dictionary in ProjectileSynergyScript.get_catalog():
+		var sid: String = str(spec.get("id", ""))
+		var accent: Color = spec.get("color", COL_GOLD) if spec.get("color", COL_GOLD) is Color else Color.html(str(spec.get("color", "#FFD13D")))
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.custom_minimum_size = Vector2(0, 154)
+		card.add_theme_stylebox_override("panel", _sb_syn_locked)
+		grid.add_child(card)
+
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 4)
+		card.add_child(cv)
+
+		var title_lbl := Club.label("???", 14, COL_LOCKED)
+		cv.add_child(title_lbl)
+		var recipe_lbl := Club.label("UNDISCOVERED", 11, COL_MUTED)
+		cv.add_child(recipe_lbl)
+		var desc_lbl := Club.label("HINT: %s" % str(spec.get("clue", "")), 11, COL_MUTED)
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		cv.add_child(desc_lbl)
+		var count_lbl := Club.label("TRIGGERED: 0×", 11, COL_LOCKED)
+		cv.add_child(count_lbl)
+
+		_synergy_cards[sid] = {
+			"card": card,
+			"title": title_lbl,
+			"recipe": recipe_lbl,
+			"desc": desc_lbl,
+			"count": count_lbl,
+			"accent": accent,
+			"spec": spec,
+			"sb_found": Club.box(Club.PANEL, accent, 12, 10, 2),
+		}
+	return box
+
+
+func _refresh_synergies(econ: EconomyStateScript) -> void:
+	if _synergy_hdr_lbl == null or econ == null or econ.collection == null:
+		return
+	var summary: Dictionary = econ.collection.get_museum_summary(econ)
+	var syn: Dictionary = summary.get("synergies", {}) as Dictionary
+	var found: int = int(syn.get("found", 0))
+	var total: int = maxi(1, int(syn.get("total", 6)))
+	var found_list: Array = syn.get("list", []) if syn.get("list", []) is Array else []
+	var counts: Dictionary = syn.get("counts", {}) if syn.get("counts", {}) is Dictionary else {}
+	var mult: float = float(syn.get("scrap_mult", 1.0))
+	var bonus_pct: int = int(round((mult - 1.0) * 100.0))
+	_synergy_hdr_lbl.text = "SYNERGIES DISCOVERED: %d / %d  ·  CHEMISTRY MASTERY: +%d%% SCRAP" % [found, total, bonus_pct]
+
+	for sid: String in _synergy_cards.keys():
+		var ref: Dictionary = _synergy_cards[sid]
+		var card: PanelContainer = ref["card"]
+		var title_lbl: Label = ref["title"]
+		var recipe_lbl: Label = ref["recipe"]
+		var desc_lbl: Label = ref["desc"]
+		var count_lbl: Label = ref["count"]
+		var accent: Color = ref["accent"]
+		var spec: Dictionary = ref["spec"]
+		var discovered: bool = found_list.has(sid)
+		var cnt: int = int(counts.get(sid, 0))
+		if discovered:
+			card.add_theme_stylebox_override("panel", ref["sb_found"])
+			title_lbl.text = str(spec.get("name", sid)).to_upper()
+			title_lbl.add_theme_color_override("font_color", accent)
+			recipe_lbl.text = str(spec.get("recipe", "")).to_upper()
+			recipe_lbl.add_theme_color_override("font_color", COL_GOLD)
+			desc_lbl.text = str(spec.get("desc", ""))
+			desc_lbl.add_theme_color_override("font_color", Club.PAPER)
+			count_lbl.text = "TRIGGERED: %d×" % cnt
+			count_lbl.add_theme_color_override("font_color", COL_GREEN)
+		else:
+			card.add_theme_stylebox_override("panel", _sb_syn_locked)
+			title_lbl.text = "???"
+			title_lbl.add_theme_color_override("font_color", COL_LOCKED)
+			recipe_lbl.text = "UNDISCOVERED"
+			recipe_lbl.add_theme_color_override("font_color", COL_MUTED)
+			desc_lbl.text = "HINT: %s" % str(spec.get("clue", ""))
+			desc_lbl.add_theme_color_override("font_color", COL_MUTED)
+			count_lbl.text = "TRIGGERED: 0×"
+			count_lbl.add_theme_color_override("font_color", COL_LOCKED)

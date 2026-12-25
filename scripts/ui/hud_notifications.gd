@@ -580,7 +580,33 @@ func _handle_spectacle_event_callout(ev: Dictionary, popups: FloatingPopupsScrip
 		"loaner_crew_expired":
 			trigger_callout("TRIAL CREW DONE — HIRE CREW [TAB]", COL_CYAN, 4, 2.0)
 			return COL_CYAN
+		"projectile_synergy":
+			return _handle_synergy_callout(ev, popups)
 	return Color(-1.0, 0.0, 0.0, 0.0)
+
+
+func _handle_synergy_callout(ev: Dictionary, popups: FloatingPopupsScript) -> Color:
+	var sid: String = str(ev.get("synergy_id", ""))
+	var s_name: String = str(ev.get("name", sid)).to_upper()
+	var s_phase: String = str(ev.get("phase", ""))
+	var is_new: bool = bool(ev.get("newly_discovered", false))
+	var b_scrap: float = float(ev.get("bonus_scrap", 0.0))
+	var s_col: Color = COL_GOLD
+	match sid:
+		"THERMAL_FRACTURE": s_col = Color(1.0, 0.55, 0.26, 1.0)
+		"HYDRO_ARC": s_col = Color(0.22, 0.91, 1.0, 1.0)
+		"SINGULARITY_DETONATION": s_col = Color(0.72, 0.36, 1.0, 1.0)
+		"MOLTEN_TUNNELER": s_col = Color(1.0, 0.37, 0.10, 1.0)
+		"CRYO_SHATTER": s_col = Color(0.49, 0.94, 1.0, 1.0)
+		"CLUSTER_BARRAGE": s_col = Color(1.0, 0.72, 0.18, 1.0)
+	if is_new:
+		trigger_callout("NEW SYNERGY DISCOVERED: %s!" % s_name, s_col, 7, 2.5)
+	if is_new or s_phase != "implode":
+		if popups != null and ev.has("pos"):
+			var ptxt: String = "%s! +%s" % [s_name, BigNumScript.fmt(b_scrap)] if b_scrap > 0.0 else "%s!" % s_name
+			popups.spawn_tagged(ev["pos"], ptxt, s_col, 26 if is_new else 24, 1.4 if is_new else 1.25, 4)
+		return s_col
+	return Color(0.0, 0.0, 0.0, 0.0)
 
 
 func handle_event_callout(ev: Dictionary, rem_cores: int, plot_tier: int, popups: FloatingPopupsScript) -> Color:

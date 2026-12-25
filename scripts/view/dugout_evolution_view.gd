@@ -268,6 +268,22 @@ func handle_m17_event(
 		"loaner_crew_deployed":
 			aud.play_loaner_deployed()
 			vfx.spawn_team_hype_pulse(pos)
+		"projectile_synergy":
+			var sid: String = str(ev.get("synergy_id", ""))
+			var phase: String = str(ev.get("phase", ""))
+			var newly: bool = bool(ev.get("newly_discovered", false))
+			vfx.spawn_synergy_effect(ev)
+			aud.play_synergy(sid, pos, newly, phase)
+			if rubble != null and ev.has("rubble_positions"):
+				var rp: Variant = ev.get("rubble_positions")
+				if rp is PackedVector3Array and not (rp as PackedVector3Array).is_empty():
+					rubble.spawn_from_voxel_list(rp as PackedVector3Array, ev.get("rubble_colors", PackedColorArray()), pos, 9.0)
+			var is_sing_boom: bool = (sid == "SINGULARITY_DETONATION" and phase != "implode")
+			if is_sing_boom or newly:
+				aud.play_stadium_horn(pos)
+			cam.add_trauma(0.48 if is_sing_boom else (0.14 if phase == "implode" else 0.28))
+			if is_sing_boom:
+				cam.add_fov_punch(1.75)
 		_:
 			return false
 	return true

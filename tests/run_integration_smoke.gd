@@ -26,6 +26,8 @@ const EconomyStateScript := preload("res://scripts/incremental/economy_state.gd"
 const CrowdAudioDirectorScript := preload("res://scripts/view/crowd_audio_director.gd")
 const DugoutEvolutionViewScript := preload("res://scripts/view/dugout_evolution_view.gd")
 const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
+const SynergyAudioBankScript := preload("res://scripts/view/synergy_audio_bank.gd")
+const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -1507,6 +1509,88 @@ func _run_all() -> void:
 		badge18_ok and loaner_on_ok and loaner_off_ok and c_hl_ok and c_hm_ok and c_ld_ok and c_le_ok,
 		"M18 HUD & Callouts: badge5x/grace=%s trialPill=%s/%s callouts=%s/%s/%s/%s"
 		% [str(badge18_ok), str(loaner_on_ok), str(loaner_off_ok), str(c_hl_ok), str(c_hm_ok), str(c_ld_ok), str(c_le_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 19: SynergyAudioBank (6 WAVs), DebrisVfx Synergy VFX,
+	# Museum SYNERGIES (6) Codex & Synergy Callouts (0 Leaks)
+	# ==========================================================================
+	# 1) SynergyAudioBank (6 procedural 32kHz streams + AudioManager.play_synergy)
+	var syn_streams: Dictionary = SynergyAudioBankScript.build_all_streams()
+	var syn_wav_ok: bool = (syn_streams.size() == 6)
+	for sid: String in ProjectileSynergySystemScript.SYNERGY_IDS:
+		var sw: AudioStreamWAV = syn_streams.get(StringName(sid), null) as AudioStreamWAV
+		if sw == null or sw.mix_rate != SynergyAudioBankScript.SAMPLE_RATE or sw.data.is_empty():
+			syn_wav_ok = false
+	var syn_aud_node: Node = main.arena.audio.synergy_audio
+	var syn_aud_ok: bool = (syn_aud_node != null and syn_aud_node.get_stream_count() == 6)
+	if syn_aud_ok:
+		for sid: String in ProjectileSynergySystemScript.SYNERGY_IDS:
+			main.arena.audio.play_synergy(sid, opp_pos, true, "detonate")
+		main.arena.audio.play_synergy("SINGULARITY_DETONATION", opp_pos, false, "implode")
+	_check(
+		syn_wav_ok and syn_aud_ok,
+		"M19 SynergyAudioBank: 6 procedural 32kHz WAVs=%s liveAudioManager=%s (0 leaks)"
+		% [str(syn_wav_ok), str(syn_aud_ok)]
+	)
+
+	# 2) DebrisVfx.spawn_synergy_effect() & DugoutEvolutionView routing across all 6 synergies
+	var syn_vfx_events: Array[Dictionary] = [
+		{"type": "projectile_synergy", "synergy_id": "THERMAL_FRACTURE", "pos": opp_pos, "phase": "", "newly_discovered": true},
+		{"type": "projectile_synergy", "synergy_id": "HYDRO_ARC", "pos": opp_pos, "phase": "", "arc_points": PackedVector3Array([opp_pos, opp_pos + Vector3(2.0, 1.0, -1.0), opp_pos + Vector3(4.0, 0.5, -2.0)])},
+		{"type": "projectile_synergy", "synergy_id": "SINGULARITY_DETONATION", "pos": opp_pos, "phase": "implode"},
+		{"type": "projectile_synergy", "synergy_id": "SINGULARITY_DETONATION", "pos": opp_pos, "phase": "detonate", "newly_discovered": true},
+		{"type": "projectile_synergy", "synergy_id": "MOLTEN_TUNNELER", "pos": opp_pos, "phase": "", "tunnel_end": opp_pos + Vector3(0.0, 0.0, -10.0)},
+		{"type": "projectile_synergy", "synergy_id": "CRYO_SHATTER", "pos": opp_pos, "phase": ""},
+		{"type": "projectile_synergy", "synergy_id": "CLUSTER_BARRAGE", "pos": opp_pos, "phase": "", "sub_positions": PackedVector3Array([opp_pos + Vector3(-2.0, 1.0, 0.0), opp_pos + Vector3(2.0, 1.0, 0.0), opp_pos + Vector3(0.0, 2.0, -2.0)])},
+	]
+	var dugout_routed_ok: bool = (dugout_v != null)
+	for sev: Dictionary in syn_vfx_events:
+		if dugout_v != null:
+			var handled: bool = dugout_v.handle_m17_event(sev, "projectile_synergy", vfx14, main.arena.audio, main.arena._cam_ctrl, main.arena._rubble_sim)
+			if not handled:
+				dugout_routed_ok = false
+	await process_frame
+	_check(
+		dugout_routed_ok,
+		"M19 DebrisVfx & DugoutEvolutionView: all 6 synergy VFX (incl. implode/detonate/arcs/tunnel/cluster) OK (0 leaks)"
+	)
+
+	# 3) MuseumPanel SYNERGIES (6) Codex & HudNotifications Synergy Callouts
+	var mus19: CanvasLayer = main.museum_panel
+	var codex19_ok: bool = (mus19 != null)
+	if codex19_ok:
+		main.sim.economy.collection.synergies_discovered.clear()
+		main.sim.economy.collection.synergy_counts.clear()
+		mus19.open_panel(main.sim.economy, 4)
+		var tf_ref_before: Dictionary = mus19._synergy_cards.get("THERMAL_FRACTURE", {})
+		var locked_before: bool = (tf_ref_before.has("title") and (tf_ref_before["title"] as Label).text == "???")
+		main.sim.economy.collection.record_synergy("THERMAL_FRACTURE")
+		main.sim.economy.collection.record_synergy("THERMAL_FRACTURE")
+		mus19._refresh_synergies(main.sim.economy)
+		var revealed_after: bool = (
+			(tf_ref_before["title"] as Label).text == "THERMAL FRACTURE"
+			and (tf_ref_before["count"] as Label).text == "TRIGGERED: 2×"
+			and mus19._synergy_hdr_lbl.text.contains("1 / 6")
+			and mus19._synergy_hdr_lbl.text.contains("+2% SCRAP")
+		)
+		mus19.close_panel()
+		codex19_ok = locked_before and revealed_after
+
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	popups.set_density(2); popups.clear_all()
+	notifs.handle_event_callout({"type": "projectile_synergy", "synergy_id": "THERMAL_FRACTURE", "name": "Thermal Fracture", "phase": "", "pos": opp_pos, "newly_discovered": true, "bonus_scrap": 450.0}, 2, 0, popups)
+	var syn_disc_hud_ok: bool = notifs._callout_active and notifs._callout_label.text.to_upper().contains("NEW SYNERGY DISCOVERED")
+	notifs._callout_active = false; notifs._callout_timer = 0.0
+	popups.clear_all()
+	notifs.handle_event_callout({"type": "projectile_synergy", "synergy_id": "THERMAL_FRACTURE", "name": "Thermal Fracture", "phase": "", "pos": opp_pos, "newly_discovered": false, "bonus_scrap": 450.0}, 2, 0, popups)
+	var syn_rep_world_only_ok: bool = (popups.get_active_count() >= 1 and not notifs._callout_active)
+	popups.clear_all()
+	await process_frame
+	_check(
+		codex19_ok and syn_disc_hud_ok and syn_rep_world_only_ok,
+		"M19 Museum SYNERGIES (6) Codex & HUD Callouts: codexFlip=%s newBanner=%s repeatWorldOnly=%s"
+		% [str(codex19_ok), str(syn_disc_hud_ok), str(syn_rep_world_only_ok)]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

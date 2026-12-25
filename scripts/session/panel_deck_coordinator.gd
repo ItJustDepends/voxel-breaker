@@ -819,6 +819,17 @@ static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript) 
 		"loaner_crew_deployed":
 			if steam != null: steam.trigger_rumble(0.24, 0.44, 0.12, 2)
 			return true
+		"projectile_synergy":
+			if steam != null:
+				var sid: String = str(ev.get("synergy_id", ""))
+				var sph: String = str(ev.get("phase", ""))
+				if (sid == "SINGULARITY_DETONATION" and sph != "implode") or bool(ev.get("newly_discovered", false)):
+					steam.trigger_blast_rumble(0.95)
+				elif sph == "implode":
+					steam.trigger_rumble(0.28, 0.45, 0.22, 2)
+				else:
+					steam.trigger_rumble(0.45, 0.78, 0.16, 3)
+			return true
 	return false
 
 

@@ -6,6 +6,7 @@ extends Node
 const Bank = preload("res://scripts/view/audio_synth_bank.gd")
 const MusicDir = preload("res://scripts/view/music_director.gd")
 const CrowdDir = preload("res://scripts/view/crowd_audio_director.gd")
+const SynergyBank = preload("res://scripts/view/synergy_audio_bank.gd")
 
 const SAMPLE_RATE := 32000
 const IMPACT_POOL_SIZE := 10
@@ -43,6 +44,7 @@ var _tti_voice: AudioStreamPlayer3D = null
 var _collapse_voice: AudioStreamPlayer3D = null
 var _music: MusicDir = null
 var crowd: CrowdDir = null
+var synergy_audio: SynergyBank = null
 var _impact_cursor := 0
 var _world_cursor := 0
 var _debris_cursor := 0
@@ -55,17 +57,17 @@ var _ball_impact_refill_ms := 0
 var _initialized := false
 var _is_silent_env := false
 
-var _frame_break_count := 0
-var _frame_pos_sum := Vector3.ZERO
+var _fb_cnt := 0
+var _fb_pos := Vector3.ZERO
 var _frame_min_x := 1e9
 var _frame_max_x := -1e9
-var _frame_mat_counts := PackedInt32Array()
-var _frame_has_direct := false
-var _frame_direct_pos := DEFAULT_WORLD_POS
-var _frame_direct_mat := AUDIO_STONE
-var _frame_direct_combo := 0
+var _fb_mats := PackedInt32Array()
+var _fb_dir := false
+var _fb_dpos := DEFAULT_WORLD_POS
+var _fb_dmat := AUDIO_STONE
+var _fb_dcmb := 0
 var _frame_has_core := false
-var _frame_source_mask := 0
+var _fb_src := 0
 
 var _grain_active := PackedByteArray()
 var _grain_delay := PackedFloat32Array()
@@ -97,6 +99,7 @@ func _exit_tree() -> void:
 	_collapse_voice = null
 	_music = null
 	crowd = null
+	synergy_audio = null
 	_streams.clear()
 	_reset_grain_pool()
 	_reset_frame_aggregator()
@@ -122,8 +125,8 @@ func _init_audio() -> void:
 
 	_cat_last_ms.resize(CD_COUNT)
 	_cat_last_ms.fill(0)
-	_frame_mat_counts.resize(AUDIO_MAT_COUNT)
-	_frame_mat_counts.fill(0)
+	_fb_mats.resize(AUDIO_MAT_COUNT)
+	_fb_mats.fill(0)
 	_grain_active.resize(MAX_GRAINS)
 	_grain_delay.resize(MAX_GRAINS)
 	_grain_pos.resize(MAX_GRAINS)
@@ -136,9 +139,8 @@ func _init_audio() -> void:
 
 	_is_silent_env = AudioServer.get_driver_name() == "Dummy" or DisplayServer.get_name() == "headless"
 	var sfx_idx := _ensure_bus(&"SFX", &"Master")
-	_ensure_music_director()
 	if _is_silent_env:
-		_ensure_crowd_director()
+		_mount_directors()
 		return
 
 	if sfx_idx >= 0 and AudioServer.get_bus_effect_count(sfx_idx) == 0:
@@ -164,7 +166,7 @@ func _init_audio() -> void:
 		rev.dry = 0.94
 		AudioServer.add_bus_effect(world_idx, rev)
 
-	_ensure_crowd_director()
+	_mount_directors()
 
 	for i in range(IMPACT_POOL_SIZE):
 		var p := AudioStreamPlayer.new()
@@ -192,28 +194,29 @@ func _generate_all_streams() -> void:
 	_streams = Bank.build_all_streams()
 
 
-func _ensure_music_director() -> void:
-	if is_instance_valid(_music):
-		return
-	var ex := get_node_or_null("MusicDirector")
-	if ex is MusicDir:
-		_music = ex as MusicDir
-		return
-	_music = MusicDir.new()
-	_music.name = "MusicDirector"
-	add_child(_music)
+func _mount_sub(cur: Node, node_name: String, cls: GDScript) -> Node:
+	if is_instance_valid(cur):
+		return cur
+	var n := get_node_or_null(node_name)
+	if n == null:
+		n = cls.new()
+		n.name = node_name
+		add_child(n)
+	return n
 
 
-func _ensure_crowd_director() -> void:
-	if is_instance_valid(crowd):
-		return
-	var ex := get_node_or_null("CrowdAudioDirector")
-	if ex is CrowdDir:
-		crowd = ex as CrowdDir
-		return
-	crowd = CrowdDir.new()
-	crowd.name = "CrowdAudioDirector"
-	add_child(crowd)
+func _mount_directors() -> void:
+	_music = _mount_sub(_music, "MusicDirector", MusicDir) as MusicDir
+	crowd = _mount_sub(crowd, "CrowdAudioDirector", CrowdDir) as CrowdDir
+	synergy_audio = _mount_sub(synergy_audio, "SynergyAudioBank", SynergyBank) as SynergyBank
+
+
+func play_synergy(synergy_id: String, pos: Vector3 = Vector3.ZERO, newly_discovered: bool = false, phase: String = "") -> void:
+	_init_audio()
+	if is_instance_valid(synergy_audio):
+		synergy_audio.play_synergy(synergy_id, pos, phase)
+	if newly_discovered:
+		play_organ_riff()
 
 
 func sync_music_state(phase: int, combo: int, frenzy_active: bool, boss_active: bool, dt: float) -> void:
@@ -300,18 +303,18 @@ func _reset_grain_pool() -> void:
 
 
 func _reset_frame_aggregator() -> void:
-	_frame_break_count = 0
-	_frame_pos_sum = Vector3.ZERO
+	_fb_cnt = 0
+	_fb_pos = Vector3.ZERO
 	_frame_min_x = 1e9
 	_frame_max_x = -1e9
-	if _frame_mat_counts.size() == AUDIO_MAT_COUNT:
-		_frame_mat_counts.fill(0)
-	_frame_has_direct = false
-	_frame_direct_pos = DEFAULT_WORLD_POS
-	_frame_direct_mat = AUDIO_STONE
-	_frame_direct_combo = 0
+	if _fb_mats.size() == AUDIO_MAT_COUNT:
+		_fb_mats.fill(0)
+	_fb_dir = false
+	_fb_dpos = DEFAULT_WORLD_POS
+	_fb_dmat = AUDIO_STONE
+	_fb_dcmb = 0
 	_frame_has_core = false
-	_frame_source_mask = 0
+	_fb_src = 0
 
 
 func _rr(lo: float, hi: float) -> float:
@@ -370,37 +373,37 @@ func queue_voxel_break(pos: Vector3, audio_mat: int = AUDIO_STONE, source: Strin
 	var am: int = clampi(audio_mat, 0, AUDIO_MAT_COUNT - 1)
 	if am == AUDIO_CORE:
 		_frame_has_core = true
-	_frame_break_count += 1
-	_frame_pos_sum += pos
+	_fb_cnt += 1
+	_fb_pos += pos
 	_frame_min_x = minf(_frame_min_x, pos.x)
 	_frame_max_x = maxf(_frame_max_x, pos.x)
-	_frame_mat_counts[am] += 1
+	_fb_mats[am] += 1
 
 	match source:
 		"explosion":
-			_frame_source_mask |= SRC_EXPLOSION
+			_fb_src |= SRC_EXPLOSION
 		"collapse":
-			_frame_source_mask |= SRC_COLLAPSE
+			_fb_src |= SRC_COLLAPSE
 		"element":
-			_frame_source_mask |= SRC_ELEMENT
+			_fb_src |= SRC_ELEMENT
 		_:
-			_frame_source_mask |= SRC_BALL
-			if not _frame_has_direct:
-				_frame_has_direct = true
-				_frame_direct_pos = pos
-				_frame_direct_mat = am
-				_frame_direct_combo = combo
+			_fb_src |= SRC_BALL
+			if not _fb_dir:
+				_fb_dir = true
+				_fb_dpos = pos
+				_fb_dmat = am
+				_fb_dcmb = combo
 
 
 func flush_frame_destruction() -> void:
-	if _frame_break_count <= 0:
+	if _fb_cnt <= 0:
 		return
 	var dom_mat := AUDIO_STONE
 	var dom_cnt := -1
 	var sec_mat := -1
 	var sec_cnt := 0
 	for m in range(AUDIO_MAT_COUNT):
-		var c := _frame_mat_counts[m]
+		var c := _fb_mats[m]
 		if c > dom_cnt:
 			sec_mat = dom_mat
 			sec_cnt = dom_cnt
@@ -417,22 +420,22 @@ func flush_frame_destruction() -> void:
 		_imp(&"core_break", -0.8, 1.0)
 		_imp(&"exp_sub_tail", -7.2, 1.12)
 
-	var count := _frame_break_count
-	if count < 4 and (_frame_source_mask & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
+	var count := _fb_cnt
+	if count < 4 and (_fb_src & (SRC_EXPLOSION | SRC_COLLAPSE)) == 0:
 		var duck_db := _ball_slot(CD_SHATTER, 32)
 		if duck_db >= -100.0:
-			var wpos := _frame_direct_pos if _frame_has_direct else (_frame_pos_sum / float(count))
-			var mat := _frame_direct_mat if _frame_has_direct else dom_mat
+			var wpos := _fb_dpos if _fb_dir else (_fb_pos / float(count))
+			var mat := _fb_dmat if _fb_dir else dom_mat
 			_play_material_break(mat, wpos, -2.8 + duck_db, _rr(0.90, 1.12))
-			if _frame_has_direct and _frame_direct_combo > 0:
-				var semi := float(PENTATONIC_SEMITONES[clampi(_frame_direct_combo - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
+			if _fb_dir and _fb_dcmb > 0:
+				var semi := float(PENTATONIC_SEMITONES[clampi(_fb_dcmb - 1, 0, PENTATONIC_SEMITONES.size() - 1)])
 				_imp(&"combo_glint", -10.8, pow(2.0, semi / 12.0) * _rr(0.992, 1.008))
 			for _k in range(mini(2, count)):
 				_q_grain(_rr(0.18, 0.42), Vector3(wpos.x + _rr(-0.6, 0.6), maxf(0.2, wpos.y * 0.25), wpos.z + _rr(-0.5, 0.5)), mat, _rr(-15.5, -12.0), _rr(0.90, 1.28), GRAIN_DEBRIS)
 		_reset_frame_aggregator()
 		return
 
-	var centroid := _frame_pos_sum / float(count)
+	var centroid := _fb_pos / float(count)
 	var spread_x := maxf(1.6, _frame_max_x - _frame_min_x)
 	var mass_norm := clampf(float(count) / 140.0, 0.0, 1.0)
 	var gain_boost := minf(2.6, log(float(maxi(1, count))) * 0.55)
@@ -443,14 +446,14 @@ func flush_frame_destruction() -> void:
 		_play_material_break(sec_mat, centroid + Vector3(_rr(-spread_x * 0.3, spread_x * 0.3), 0.0, 0.0), -5.8 + gain_boost * 0.6, heavy_pitch * _rr(0.94, 1.08))
 	if count >= 6:
 		_imp(&"cascade_bass", lerpf(-11.0, -5.8, mass_norm), lerpf(1.26, 0.92, mass_norm))
-	if count >= 10 or (_frame_source_mask & SRC_COLLAPSE) != 0:
+	if count >= 10 or (_fb_src & SRC_COLLAPSE) != 0:
 		_rumble(centroid, mass_norm)
 	_sched_rain(centroid, count, dom_mat, sec_mat if sec_cnt >= maxi(2, count / 5) else dom_mat, spread_x)
 	_reset_frame_aggregator()
 
 
 func tick(dt: float) -> void:
-	if _frame_break_count > 0:
+	if _fb_cnt > 0:
 		flush_frame_destruction()
 	if _is_silent_env or _active_grain_count <= 0:
 		return

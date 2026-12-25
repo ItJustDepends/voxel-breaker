@@ -99,6 +99,7 @@ func _run_all() -> void:
 	_test_n_milestone8_equipment_and_collection_save_hardening()
 	_test_o_milestone10_characters_save_hardening()
 	_test_p_milestone12_void_and_trials_save_hardening()
+	_test_q_milestone19_synergies_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2368,6 +2369,87 @@ func _test_p_milestone12_void_and_trials_save_hardening() -> void:
 		and tox_t.has("trial_blitz_90")
 		and tox_t.has("trial_zero_g"),
 		"(p3b) Toxic trials_completed allowlisted & deduplicated cleanly (%s)" % str(tox_t)
+	)
+
+
+# ==============================================================================
+# (q) Milestone 19 Projectile Synergy Discovery Persistence & Sanitization
+# ==============================================================================
+func _test_q_milestone19_synergies_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# (q1) Save & Reload Round-Trip for synergies_discovered & synergy_counts
+	var sim_q := MockSim.new()
+	sim_q.economy.collection.record_synergy("THERMAL_FRACTURE")
+	sim_q.economy.collection.record_synergy("THERMAL_FRACTURE")
+	sim_q.economy.collection.record_synergy("HYDRO_ARC")
+	sim_q.economy.collection.record_synergy("SINGULARITY_DETONATION")
+	SaveManagerScript.save_game(sim_q, null)
+
+	var sim_q2 := MockSim.new()
+	var load_q: Dictionary = SaveManagerScript.load_game(sim_q2, null)
+	_assert(
+		bool(load_q.get("loaded", false))
+		and sim_q2.economy.collection.synergies_discovered.size() == 3
+		and sim_q2.economy.collection.get_synergy_count("THERMAL_FRACTURE") == 2
+		and sim_q2.economy.collection.get_synergy_count("HYDRO_ARC") == 1
+		and is_equal_approx(sim_q2.economy.collection.get_synergy_scrap_mult(), 1.06),
+		"(q1) M19 Synergies round-trip through SaveManager (3 discovered, TF=2x, +6% mult)"
+	)
+
+	# (q2) Toxic / tampered synergy IDs, duplicates & negative/absurd counts sanitized cleanly
+	var tox_econ: Dictionary = sim_q.economy.to_dict()
+	var tox_col: Dictionary = tox_econ.get("collection", {}) as Dictionary
+	tox_col["synergies_discovered"] = ["THERMAL_FRACTURE", "THERMAL_FRACTURE", "FAKE_NUKE", 12345, "CRYO_SHATTER"]
+	tox_col["synergy_counts"] = {
+		"THERMAL_FRACTURE": 999999999,
+		"CRYO_SHATTER": -42,
+		"FAKE_NUKE": 500,
+	}
+	tox_econ["collection"] = tox_col
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_econ})
+	)
+	var san_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var san_c: Dictionary = san_e.get("collection", {}) as Dictionary
+	var san_disc: Array = san_c.get("synergies_discovered", []) as Array
+	var san_cnts: Dictionary = san_c.get("synergy_counts", {}) as Dictionary
+	_assert(
+		bool(tox_val.get("valid", false))
+		and san_disc.size() == 2
+		and san_disc.has("THERMAL_FRACTURE")
+		and san_disc.has("CRYO_SHATTER")
+		and not san_disc.has("FAKE_NUKE")
+		and int(san_cnts.get("THERMAL_FRACTURE", 0)) == 9999999
+		and not san_cnts.has("CRYO_SHATTER")
+		and not san_cnts.has("FAKE_NUKE"),
+		"(q2) M19 Toxic synergies_discovered & synergy_counts allowlisted, deduped & clamped (0..9999999)"
+	)
+
+	# (q3) Pre-M19 save lacking synergies_discovered / synergy_counts loads with 0 errors & empty defaults
+	var pre_econ: Dictionary = sim_q.economy.to_dict()
+	var pre_col: Dictionary = pre_econ.get("collection", {}) as Dictionary
+	pre_col.erase("synergies_discovered")
+	pre_col.erase("synergy_counts")
+	pre_econ["collection"] = pre_col
+	var pre_payload: Dictionary = {
+		"schema": 2,
+		"saved_unix": float(now_i),
+		"stage_number": 2,
+		"material_tier": 1,
+		"high_score": 500,
+		"economy": pre_econ,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_payload, now_i), "", true))
+	var sim_pre := MockSim.new()
+	var res_pre: Dictionary = SaveManagerScript.load_game(sim_pre, null)
+	_assert(
+		bool(res_pre.get("loaded", false))
+		and sim_pre.economy.collection.synergies_discovered.is_empty()
+		and sim_pre.economy.collection.synergy_counts.is_empty()
+		and is_equal_approx(sim_pre.economy.collection.get_synergy_scrap_mult(), 1.0),
+		"(q3) Pre-M19 save missing synergy fields loads cleanly with empty defaults & 1.0x mult"
 	)
 
 

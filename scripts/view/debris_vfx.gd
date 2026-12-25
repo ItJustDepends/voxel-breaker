@@ -1743,6 +1743,99 @@ func spawn_stadium_cataclysm(pos: Vector3) -> void:
 		_rubble_sim.wake_rubble_in_sphere(pos, 15.0, 18.0)
 
 
+func spawn_synergy_effect(ev: Dictionary) -> void:
+	_ensure_initialized()
+	var sid: String = str(ev.get("synergy_id", "")).to_upper()
+	var pos: Vector3 = ev.get("pos", Vector3.ZERO)
+	var phase: String = str(ev.get("phase", "")).to_lower()
+	match sid:
+		"THERMAL_FRACTURE":
+			var orange := Color(1.0, 0.55, 0.26, 1.0)
+			var ice := Color(0.45, 0.96, 1.0, 1.0)
+			spawn_blast_light(pos, orange, 18.0, 9.2, 0.28)
+			_spawn_flash_core(pos, 3.4, 0.16, Color(2.4, 1.8, 1.6))
+			_spawn_shockwave(pos + Vector3(0.0, 0.25, 0.0), Vector3.UP, 7.8, 0.42, orange)
+			_spawn_shockwave(pos, Vector3.BACK, 6.2, 0.36, ice)
+			_emit_shards(pos, ice, _scaled_count(22), 7.0, 18.5)
+			_emit_embers(pos, orange, _scaled_count(28), 8.0, 20.0)
+			if _can_spawn_smoke(pos):
+				_emit_smoke_cubes(pos, Color(0.82, 0.90, 0.94), _scaled_count(12), 1.8, 5.2, 0.95)
+		"HYDRO_ARC":
+			var cyan := Color(0.22, 0.91, 1.0, 1.0)
+			spawn_blast_light(pos, cyan, 16.0, 8.8, 0.24)
+			_spawn_shockwave(pos, Vector3.UP, 5.6, 0.32, cyan)
+			var pts_v: Variant = ev.get("arc_points", null)
+			if pts_v is PackedVector3Array and (pts_v as PackedVector3Array).size() >= 2:
+				var pts: PackedVector3Array = pts_v as PackedVector3Array
+				for k: int in range(mini(pts.size() - 1, 14)):
+					spawn_lightning_arc(pts[k], pts[k + 1], cyan)
+					_emit_metal_sparks(pts[k + 1], Vector3.UP, Color(0.75, 0.98, 1.0), _scaled_count(3), 5.0, 13.0)
+			else:
+				for k: int in range(4):
+					var ang: float = float(k) * (TAU * 0.25)
+					var dst: Vector3 = pos + Vector3(cos(ang) * 4.5, _rng.randf_range(-0.6, 1.8), sin(ang) * 4.5)
+					spawn_lightning_arc(pos, dst, cyan)
+			_emit_embers(pos, Color(0.80, 0.98, 1.0), _scaled_count(20), 6.5, 17.0)
+		"SINGULARITY_DETONATION":
+			var violet := Color(0.72, 0.36, 1.0, 1.0)
+			if phase == "implode":
+				spawn_blast_light(pos, violet, 16.0, 7.5, 0.28)
+				_spawn_shockwave(pos, Vector3.BACK, 4.2, 0.26, violet)
+				_emit_inward_ring(pos, 5.5, violet, _scaled_count(22))
+				if _can_spawn_smoke(pos):
+					_emit_smoke_cubes(pos, Color(0.18, 0.10, 0.28), _scaled_count(8), 1.0, 3.0, 0.85)
+			else:
+				var blaze := Color(1.0, 0.50, 0.16, 1.0)
+				spawn_blast_light(pos + Vector3(0.0, 1.5, 0.0), violet, 32.0, 13.5, 0.42)
+				_spawn_flash_core(pos, 5.4, 0.22, Color(2.4, 1.3, 2.9))
+				_spawn_shockwave(pos + Vector3(0.0, 0.3, 0.0), Vector3.UP, 12.5, 0.56, violet)
+				_spawn_shockwave(pos + Vector3(0.0, 0.5, 0.0), Vector3.BACK, 10.2, 0.46, blaze)
+				emit_collapse_dust_cloud(pos, 7.8, Color(0.46, 0.36, 0.54), 30)
+				_emit_fire_cubes(pos, blaze, _scaled_count(20), 4.0, 12.5, 1.45)
+				_emit_embers(pos, violet, _scaled_count(38), 9.0, 24.0)
+				if _rubble_sim != null:
+					_rubble_sim.wake_rubble_in_sphere(pos, 14.0, 18.0)
+		"MOLTEN_TUNNELER":
+			var molten := Color(1.0, 0.37, 0.10, 1.0)
+			var gold := Color(1.0, 0.80, 0.22, 1.0)
+			var end_p: Vector3 = ev.get("tunnel_end", pos + Vector3(0.0, 0.0, -10.0))
+			spawn_blast_light(pos, molten, 20.0, 10.0, 0.30)
+			_spawn_shockwave(pos, Vector3.BACK, 6.0, 0.36, molten)
+			for b: int in range(2):
+				spawn_lightning_arc(pos, end_p, gold if b == 0 else molten)
+			for s: int in range(5):
+				var p_step: Vector3 = pos.lerp(end_p, float(s) / 4.0)
+				_emit_fire_cubes(p_step, molten, _scaled_count(5), 2.5, 8.5, 1.15)
+				_emit_metal_sparks(p_step, Vector3.UP, gold, _scaled_count(5), 7.5, 19.0)
+		"CRYO_SHATTER":
+			var glacier := Color(0.49, 0.94, 1.0, 1.0)
+			spawn_blast_light(pos, glacier, 20.0, 9.6, 0.30)
+			_spawn_flash_core(pos, 3.8, 0.16, Color(1.4, 2.5, 2.9))
+			_spawn_shockwave(pos + Vector3(0.0, 0.25, 0.0), Vector3.UP, 8.4, 0.44, glacier)
+			_spawn_shockwave(pos, Vector3.BACK, 6.6, 0.36, Color(0.84, 0.98, 1.0, 0.96))
+			_emit_glass_panes(pos, Color(0.76, 0.96, 1.0, 0.78), _scaled_count(24), 6.5, 18.0)
+			_emit_shards(pos, glacier, _scaled_count(26), 7.5, 19.5)
+			_emit_metal_sparks(pos, Vector3.UP, Color(0.86, 0.99, 1.0), _scaled_count(14), 7.0, 18.0)
+		"CLUSTER_BARRAGE":
+			var amber := Color(1.0, 0.72, 0.18, 1.0)
+			spawn_blast_light(pos, amber, 18.0, 9.5, 0.28)
+			_spawn_flash_core(pos, 3.2, 0.15, Color(2.6, 1.8, 0.55))
+			_spawn_shockwave(pos, Vector3.UP, 6.2, 0.36, amber)
+			var subs_v: Variant = ev.get("sub_positions", null)
+			if subs_v is PackedVector3Array and not (subs_v as PackedVector3Array).is_empty():
+				var subs: PackedVector3Array = subs_v as PackedVector3Array
+				for k: int in range(mini(subs.size(), 6)):
+					_emit_fire_cubes(subs[k], amber, _scaled_count(5), 3.0, 9.5, 1.15)
+					_emit_metal_sparks(subs[k], Vector3.UP, Color(1.0, 0.88, 0.35), _scaled_count(6), 7.5, 19.0)
+					if _can_spawn_smoke(subs[k]):
+						_emit_smoke_cubes(subs[k], Color(0.30, 0.26, 0.24), _scaled_count(3), 1.4, 4.2, 0.85)
+			else:
+				_emit_fire_cubes(pos, amber, _scaled_count(14), 3.5, 10.5, 1.25)
+				_emit_metal_sparks(pos, Vector3.UP, Color(1.0, 0.88, 0.35), _scaled_count(16), 8.0, 21.0)
+		_:
+			spawn_explosion(pos, 3.8, VoxelTypes.Element.FIRE)
+
+
 static func _opportunity_kind_color(kind: int) -> Color:
 	match kind:
 		2: return Color(1.0, 0.30, 0.10) # UNSTABLE_REACTOR

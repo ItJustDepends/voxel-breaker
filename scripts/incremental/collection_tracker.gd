@@ -10,6 +10,8 @@ const TOTAL_BOSS_TROPHIES: int = 5
 const TOTAL_RARE_MATERIALS: int = 12
 const TOTAL_EQUIPMENT_ITEMS: int = 10
 const TOTAL_COSMETIC_TRAILS: int = 5
+const TOTAL_SYNERGY_ENTRIES: int = 6
+const SYNERGY_MASTERY_BONUS_EACH: float = 0.02
 
 const KNOWN_REACTIONS: PackedStringArray = [
 	"THERMAL_SHOCK",
@@ -19,9 +21,19 @@ const KNOWN_REACTIONS: PackedStringArray = [
 	"ACID_ARC",
 	"CRYO_BLIGHT",
 ]
+const KNOWN_SYNERGIES: PackedStringArray = [
+	"THERMAL_FRACTURE",
+	"HYDRO_ARC",
+	"SINGULARITY_DETONATION",
+	"MOLTEN_TUNNELER",
+	"CRYO_SHATTER",
+	"CLUSTER_BARRAGE",
+]
 
 var reactions_discovered: Array[String] = []
 var materials_discovered: Array[int] = []
+var synergies_discovered: Array[String] = []
+var synergy_counts: Dictionary = {}
 var lifetime_voxels_destroyed: int = 0
 var largest_collapse_voxels: int = 0
 var highest_combo: int = 0
@@ -30,9 +42,30 @@ var highest_combo: int = 0
 func reset() -> void:
 	reactions_discovered.clear()
 	materials_discovered.clear()
+	synergies_discovered.clear()
+	synergy_counts.clear()
 	lifetime_voxels_destroyed = 0
 	largest_collapse_voxels = 0
 	highest_combo = 0
+
+
+func record_synergy(synergy_id: String) -> bool:
+	var key: String = synergy_id.strip_edges().to_upper()
+	if not KNOWN_SYNERGIES.has(key):
+		return false
+	synergy_counts[key] = mini(9999999, int(synergy_counts.get(key, 0)) + 1)
+	if synergies_discovered.has(key):
+		return false
+	synergies_discovered.append(key)
+	return true
+
+
+func get_synergy_count(synergy_id: String) -> int:
+	return maxi(0, int(synergy_counts.get(synergy_id.strip_edges().to_upper(), 0)))
+
+
+func get_synergy_scrap_mult() -> float:
+	return 1.0 + float(mini(synergies_discovered.size(), TOTAL_SYNERGY_ENTRIES)) * SYNERGY_MASTERY_BONUS_EACH
 
 
 func record_reaction(reaction_name: String) -> bool:
@@ -122,6 +155,13 @@ func get_museum_summary(econ: Variant = null) -> Dictionary:
 		"rare_materials": {"found": mat_found, "total": TOTAL_RARE_MATERIALS, "list": materials_discovered.duplicate()},
 		"equipment": {"found": eq_found, "total": TOTAL_EQUIPMENT_ITEMS},
 		"cosmetic_trails": {"found": trail_found, "total": TOTAL_COSMETIC_TRAILS},
+		"synergies": {
+			"found": mini(synergies_discovered.size(), TOTAL_SYNERGY_ENTRIES),
+			"total": TOTAL_SYNERGY_ENTRIES,
+			"list": synergies_discovered.duplicate(),
+			"counts": synergy_counts.duplicate(),
+			"scrap_mult": get_synergy_scrap_mult(),
+		},
 		"records": {
 			"lifetime_voxels_destroyed": lifetime_voxels_destroyed,
 			"largest_collapse_voxels": largest_collapse_voxels,
@@ -139,6 +179,8 @@ func to_dict() -> Dictionary:
 	return {
 		"reactions_discovered": reactions_discovered.duplicate(),
 		"materials_discovered": materials_discovered.duplicate(),
+		"synergies_discovered": synergies_discovered.duplicate(),
+		"synergy_counts": synergy_counts.duplicate(),
 		"lifetime_voxels_destroyed": lifetime_voxels_destroyed,
 		"largest_collapse_voxels": largest_collapse_voxels,
 		"highest_combo": highest_combo,
@@ -157,6 +199,22 @@ func from_dict(d: Dictionary) -> void:
 	if md_v is Array:
 		for item: Variant in (md_v as Array):
 			record_material(int(item))
+	var sd_v: Variant = d.get("synergies_discovered", [])
+	if sd_v is Array:
+		for item: Variant in (sd_v as Array):
+			var sk: String = str(item).strip_edges().to_upper()
+			if KNOWN_SYNERGIES.has(sk) and not synergies_discovered.has(sk):
+				synergies_discovered.append(sk)
+	var sc_v: Variant = d.get("synergy_counts", {})
+	if sc_v is Dictionary:
+		for k: Variant in (sc_v as Dictionary).keys():
+			var sk: String = str(k).strip_edges().to_upper()
+			if KNOWN_SYNERGIES.has(sk):
+				var cnt: int = clampi(int((sc_v as Dictionary)[k]), 0, 9999999)
+				if cnt > 0:
+					synergy_counts[sk] = cnt
+					if not synergies_discovered.has(sk):
+						synergies_discovered.append(sk)
 	lifetime_voxels_destroyed = maxi(0, int(d.get("lifetime_voxels_destroyed", 0)))
 	largest_collapse_voxels = maxi(0, int(d.get("largest_collapse_voxels", 0)))
 	highest_combo = maxi(0, int(d.get("highest_combo", 0)))

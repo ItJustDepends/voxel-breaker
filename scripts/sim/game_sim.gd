@@ -29,6 +29,7 @@ const ImpactResolverScript := preload("res://scripts/sim/impact_resolver.gd")
 const DemolitionFinisherSystemScript := preload("res://scripts/sim/demolition_finisher_system.gd")
 const ComboMomentumSystemScript := preload("res://scripts/sim/combo_momentum_system.gd")
 const GoldenOpportunitySystemScript := preload("res://scripts/sim/golden_opportunity_system.gd")
+const ProjectileSynergySystemScript := preload("res://scripts/sim/projectile_synergy_system.gd")
 
 const STARTING_LIVES: int = 3
 const STAGE_CLEAR_BONUS: int = 2500
@@ -65,6 +66,7 @@ var demo_props: DemoPropsSystemScript
 var finisher: DemolitionFinisherSystemScript
 var combo_momentum: ComboMomentumSystemScript
 var opportunities: GoldenOpportunitySystemScript
+var synergies: ProjectileSynergySystemScript
 var trials: MasteryTrialStateScript
 var dps_dummy: DpsDummySimScript
 var active_modifier_id: String = ""
@@ -199,6 +201,7 @@ func _init() -> void:
 	finisher = DemolitionFinisherSystemScript.new()
 	combo_momentum = ComboMomentumSystemScript.new()
 	opportunities = GoldenOpportunitySystemScript.new()
+	synergies = ProjectileSynergySystemScript.new()
 	trials = MasteryTrialStateScript.new()
 	dps_dummy = DpsDummySimScript.new()
 	golden_pinata = VoxelTypes.GoldenPinataState.new()
@@ -665,6 +668,7 @@ func step(dt: float) -> Array[Dictionary]:
 	demo_props.step(self, dt, events)
 	combo_momentum.step(dt)
 	opportunities.step(self, dt, events)
+	synergies.step(self, dt, events)
 	for b_spd: VoxelTypes.BallState in balls:
 		if b_spd.active and b_spd.speed > stage_max_ball_speed:
 			stage_max_ball_speed = b_spd.speed
@@ -1028,6 +1032,7 @@ func _reset_stage_counters() -> void:
 	finisher.reset()
 	combo_momentum.reset()
 	opportunities.reset(stage_meta.seed if stage_meta != null else (1001 + stage_number * 7919))
+	synergies.reset()
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0
