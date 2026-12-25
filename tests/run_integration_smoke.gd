@@ -33,6 +33,7 @@ const DemolitionPhaseSystemScript := preload("res://scripts/sim/demolition_phase
 const ClubScript := preload("res://scripts/ui/clubhouse.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const UiUnlockDirectorScript := preload("res://scripts/ui/ui_unlock_director.gd")
+const TitleCardBuilderScript := preload("res://scripts/ui/title_card_builder.gd")
 
 const DT: float = 1.0 / 120.0
 const CLOUD_TEST_FILE := "qa_smoke_cloud_test.json"
@@ -2269,6 +2270,66 @@ func _run_all() -> void:
 		cyc_fresh == "shop" and ob_labels_ok and ob_mgr_ok,
 		"M23E Unlocked-Only Cycling & Management Overhaul Onboarding: freshCycle='%s' labels=%s mgrStepDone=%s (0 leaks)"
 		% [cyc_fresh, str(ob_labels_ok), str(ob_mgr_ok)]
+	)
+
+	# ==========================================================================
+	# Milestone 23 — Release 23F: Commercial Title Screen, Dimensional Voxel Logo,
+	# Stitched Play Button, Career Summary Card & TitleDioramaView (0 Leaks)
+	# ==========================================================================
+	# 1) Dimensional Voxel Logo, 60px Stitched Gold Play Button & Fresh vs Returning Career Summary Card
+	var trefs: Dictionary = main.hud._overlays.get_title_refs()
+	var logo_p: Control = trefs.get("logo_plate", null) as Control
+	var play_b: Button = trefs.get("play_btn", null) as Button
+	var career_c: Control = trefs.get("career_card", null) as Control
+	var title_mount_ok: bool = (logo_p != null and play_b != null and play_b.custom_minimum_size.y >= 60.0 and career_c != null)
+
+	var fresh_sim23f := GameSim.new()
+	fresh_sim23f.load_incremental_stage(0, 0, 1, false)
+	TitleCardBuilderScript.sync_career_summary(trefs, fresh_sim23f)
+	var fresh_title_ok: bool = (not career_c.visible and play_b.text == "PLAY")
+
+	var ret_sim23f := GameSim.new()
+	ret_sim23f.load_incremental_stage(2, 0, 1, false)
+	ret_sim23f.economy.scrap = 125000.0
+	ret_sim23f.economy.lifetime_scrap = 250000.0
+	ret_sim23f.economy.highest_stage_cleared = 2
+	ret_sim23f.economy.total_ascensions = 1
+	ret_sim23f.economy.levels["crew_rookie_batter"] = 2
+	ret_sim23f.economy.recompute_stats()
+	TitleCardBuilderScript.sync_career_summary(trefs, ret_sim23f)
+	var ret_title_ok: bool = (
+		career_c.visible
+		and play_b.text == "CONTINUE CAREER"
+		and (trefs["career_scrap_lbl"] as Label).text.contains("125")
+		and (trefs["career_crew_lbl"] as Label).text.contains("2")
+		and (trefs["career_asc_lbl"] as Label).text.contains("1")
+	)
+	_check(
+		title_mount_ok and fresh_title_ok and ret_title_ok,
+		"M23F Title Screen Logo, 60px Stitched Play CTA & Career Summary Card: mounted=%s fresh=%s returning=%s (0 leaks)"
+		% [str(title_mount_ok), str(fresh_title_ok), str(ret_title_ok)]
+	)
+
+	# 2) TitleDioramaView (TITLE-only visibility, grounded Leaning Batter in right 45%, pennants, motes, reduced_motion)
+	var td_view: Node3D = dugout23d.get_title_diorama_view() if dugout23d != null else null
+	var td_ok: bool = false
+	if td_view != null:
+		td_view.sync_for_phase(VoxelTypes.GamePhase.TITLE, 0.05, false)
+		var vis_on_title: bool = td_view.is_diorama_visible()
+		var bpos: Vector3 = td_view.get_batter_world_pos()
+		var grounded_right: bool = (absf(bpos.y - VoxelTypes.APRON_GROUND_Y) < 0.25 and bpos.x > 0.5)
+		var props_ok: bool = (td_view.get_pennant_count() >= 2 and td_view.get_mote_count() >= 20 and td_view._bulb_mats.size() >= 2)
+		var t_before_rm: float = td_view._time
+		td_view.sync_for_phase(VoxelTypes.GamePhase.TITLE, 0.05, true)
+		var rm_paused_ok: bool = is_equal_approx(td_view._time, t_before_rm)
+		td_view.sync_for_phase(VoxelTypes.GamePhase.PLAYING, 0.05, false)
+		var hidden_on_play: bool = not td_view.is_diorama_visible()
+		td_ok = (vis_on_title and grounded_right and props_ok and rm_paused_ok and hidden_on_play)
+	await process_frame
+	_check(
+		td_ok,
+		"M23F TitleDioramaView (Leaning Batter, Marquee, Pennants, 24 Motes, TITLE-only & reduced_motion): ok=%s (0 leaks)"
+		% str(td_ok)
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

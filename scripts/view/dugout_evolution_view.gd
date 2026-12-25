@@ -10,6 +10,7 @@ const RubbleSimScript := preload("res://scripts/view/voxel_rubble_sim.gd")
 const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd")
 const BalCfgScript := preload("res://scripts/config/balance_config.gd")
 const SalvageViewScript := preload("res://scripts/view/salvage_worker_view.gd")
+const TitleDioramaScript := preload("res://scripts/view/title_diorama_view.gd")
 
 var _built: bool = false
 var _tier: int = 0
@@ -22,6 +23,7 @@ var _tier_roots: Array[Node3D] = []
 var _radar_pivots: Array[Node3D] = []
 var _holo_mats: Array[StandardMaterial3D] = []
 var _salvage_view: SalvageViewScript = null
+var _title_diorama: TitleDioramaScript = null
 
 
 func _ready() -> void:
@@ -106,11 +108,19 @@ func sync_m17_frame(sim: GameSim, dt: float, vfx: DebrisVfx, aud: AudioManager) 
 		var workers_v: Variant = sim.get("workers")
 		var salvage_v: Variant = (workers_v as Object).get("salvage") if workers_v is Object else null
 		_salvage_view.sync_from_salvage(salvage_v as RefCounted if salvage_v is RefCounted else null, dt)
+	if _title_diorama != null:
+		var rm: bool = bool(vfx.get("_reduced_motion")) if vfx != null else false
+		_title_diorama.sync_for_phase(sim.phase, dt, rm)
 
 
 func get_salvage_worker_view() -> SalvageViewScript:
 	_ensure_built()
 	return _salvage_view
+
+
+func get_title_diorama_view() -> TitleDioramaScript:
+	_ensure_built()
+	return _title_diorama
 
 
 func _ensure_built() -> void:
@@ -136,6 +146,9 @@ func _ensure_built() -> void:
 	_salvage_view = SalvageViewScript.new()
 	_salvage_view.name = "SalvageWorkerView"
 	add_child(_salvage_view)
+	_title_diorama = TitleDioramaScript.new()
+	_title_diorama.name = "TitleDioramaView"
+	add_child(_title_diorama)
 	set_tier(_tier)
 
 

@@ -15,6 +15,7 @@ const FloatingPopupsScript := preload("res://scripts/ui/floating_popups.gd")
 const SteamBridgeScript := preload("res://scripts/steam/steam_bridge.gd")
 const IconFactoryScript := preload("res://scripts/ui/icon_factory.gd")
 const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
+const TitleCardBuilderScript := preload("res://scripts/ui/title_card_builder.gd")
 
 signal play_requested
 signal daily_challenge_requested
@@ -46,6 +47,7 @@ var _serve_label: Label
 var _pulse_time: float = 0.0
 
 # Full-screen Modals & Status Bars
+var _title_refs: Dictionary = {}
 var _title_overlay: ColorRect
 var _title_play_btn: Button
 var _title_daily_btn: Button
@@ -137,6 +139,10 @@ func sync_serve_hint(allowed: bool, guide_visible: bool) -> void:
 		_serve_prompt.visible = true
 	elif _last_phase != VoxelTypes.GamePhase.PLAYING:
 		_serve_prompt.visible = false
+
+
+func get_title_refs() -> Dictionary:
+	return _title_refs
 
 
 func focus_active_button(phase: int) -> void:
@@ -311,6 +317,9 @@ func sync_phase_and_cues(
 			_notifications.last_banner_stage = stage_num
 		show_stage_banner(stage_num, stage_upper, disp_tot_cores)
 
+	if phase == VoxelTypes.GamePhase.TITLE:
+		TitleCardBuilderScript.sync_career_summary(_title_refs, sim)
+
 	if phase == VoxelTypes.GamePhase.STAGE_CLEAR \
 			or phase == VoxelTypes.GamePhase.GAME_OVER \
 			or phase == VoxelTypes.GamePhase.VICTORY:
@@ -475,80 +484,17 @@ func _build_boss_and_modifier_bars() -> void:
 
 
 func _build_title_overlay() -> void:
-	_title_overlay = ColorRect.new()
-	_title_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_title_overlay.color = Color(0.012, 0.032, 0.075, 0.38)
-	add_child(_title_overlay)
-	var center := CenterContainer.new()
-	center.anchor_right = 0.55
-	center.anchor_bottom = 1.0
-	_title_overlay.add_child(center)
-	var card := PanelContainer.new()
-	card.custom_minimum_size.x = 494
-	card.add_theme_stylebox_override("panel", Club.box(Club.NAVY, Club.LINE, 32, 26, 2))
-	center.add_child(card)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 12)
-	card.add_child(v)
-	var brand := HBoxContainer.new()
-	brand.alignment = BoxContainer.ALIGNMENT_CENTER
-	brand.add_theme_constant_override("separation", 12)
-	v.add_child(brand)
-	brand.add_child(_make_icon("ball_standard", 32))
-	brand.add_child(Club.label("D E M O L I T I O N    C L U B", 15, Club.GOLD))
-	brand.add_child(_make_icon("bat", 32))
-	Club.seam(v)
-	var title := Club.label("VOXEL SLUGGER", 47)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_constant_override("outline_size", 5)
-	title.add_theme_color_override("font_outline_color", Color("285077"))
-	v.add_child(title)
-	var sub := Club.label("Swing for the cores. Build your crew.", 17, Club.MUTED)
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(sub)
-	_title_play_btn = Club.button("PLAY", Vector2(0, 56), 24, true)
-	_title_play_btn.pressed.connect(func() -> void: play_requested.emit())
-	v.add_child(_title_play_btn)
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
-	v.add_child(grid)
-	var names := ["Settings", "Controls", "Projectiles", "Player stats"]
-	var icons := ["tempo", "bat", "ball_fire", "core_shard"]
-	for i: int in range(names.size()):
-		var btn := Club.button(names[i], Vector2(200, 52), 17)
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.icon = IconFactoryScript.get_icon(icons[i])
-		btn.expand_icon = true
-		btn.add_theme_constant_override("icon_max_width", 26)
-		if i == 0:
-			btn.pressed.connect(func() -> void: settings_requested.emit())
-		else:
-			btn.pressed.connect(guide_requested.emit.bind(i))
-		grid.add_child(btn)
-	_title_daily_btn = Club.button(Club.daily_button_label(), Vector2(0, 42), 15)
-	_title_daily_btn.icon = IconFactoryScript.get_icon("ball_meteor")
-	_title_daily_btn.expand_icon = true
-	_title_daily_btn.add_theme_constant_override("icon_max_width", 22)
-	_title_daily_btn.pressed.connect(func() -> void: daily_challenge_requested.emit())
-	v.add_child(_title_daily_btn)
-	Club.seam(v)
-	var pill_center := CenterContainer.new()
-	v.add_child(pill_center)
-	var steam_pill := PanelContainer.new()
-	steam_pill.add_theme_stylebox_override("panel", _make_style(Color(0.028, 0.045, 0.085, 0.92), COL_BORDER, 14, 1, 14, 5))
-	pill_center.add_child(steam_pill)
-	var pill_row := HBoxContainer.new()
-	pill_row.add_theme_constant_override("separation", 8)
-	pill_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	steam_pill.add_child(pill_row)
-	_steam_status_dot = Panel.new()
-	_steam_status_dot.custom_minimum_size = Vector2(10, 10)
-	_steam_status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	pill_row.add_child(_steam_status_dot)
-	_steam_status_label = _make_label("OFFLINE MODE", 13, COL_MUTED)
-	pill_row.add_child(_steam_status_label)
+	_title_refs = TitleCardBuilderScript.build(self, {
+		"play": func() -> void: play_requested.emit(),
+		"settings": func() -> void: settings_requested.emit(),
+		"guide": func(page: int) -> void: guide_requested.emit(page),
+		"daily": func() -> void: daily_challenge_requested.emit(),
+	})
+	_title_overlay = _title_refs["overlay"] as ColorRect
+	_title_play_btn = _title_refs["play_btn"] as Button
+	_title_daily_btn = _title_refs["daily_btn"] as Button
+	_steam_status_dot = _title_refs["steam_dot"] as Panel
+	_steam_status_label = _title_refs["steam_label"] as Label
 
 
 func _build_stage_clear_overlay() -> void:
