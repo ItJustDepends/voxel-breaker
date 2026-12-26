@@ -508,13 +508,25 @@ static func apply_voxel_hit_events(
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
 	var starter := minf(1.0, crater_radius_mult)
+	var is_fresh_chip: bool = (econ == null or int(econ.total_ascensions) == 0) and crater_radius_mult <= 1.05 and tier == 0 and not ball.meteor
+	if is_fresh_chip and crater_radius_mult < 0.85:
+		pen_tier = 0
 	eff_mult *= starter
 	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75 and starter >= 0.5
 	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
+	if is_fresh_chip and grid != null and pre_mat > 0:
+		var pre_kind: int = VoxelPalettes.get_kind(pre_mat)
+		var pre_grade: int = MaterialResistanceSystemScript.classify_material(pre_mat)
+		if pre_kind == VoxelTypes.BrickKind.STANDARD and pre_grade <= MaterialResistanceSystemScript.Grade.CONCRETE:
+			var cell_hp: int = grid.get_hp(best_cell.x, best_cell.y, best_cell.z)
+			if cell_hp > 0 and cell_hp <= 6:
+				dmg = maxi(dmg, cell_hp)
 	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
 	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x
 	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
-	var footprint := clampf(crater_radius_mult, 0.18, 1.0)
+	var footprint := clampf(crater_radius_mult, 0.16, 1.0)
+	if is_fresh_chip:
+		footprint = minf(footprint, 0.72)
 	base_radius *= footprint
 	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0) + maxf(0.0, ball.crater_bonus) * footprint
 	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult * footprint

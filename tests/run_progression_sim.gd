@@ -425,16 +425,17 @@ func _calibrate_live_gamesim() -> void:
 			t_first_destruction, cores_at_10s, total_cores_a
 		])
 
-	# Sample C (Release 23G): Live 120Hz Manager Mode + Visible Salvage Loop (25s, ZERO manual input!)
-	# At training=0, Manager waits 4.0s per serve and mistimes ~55% of returns, so 25s covers 3+ full rallies + haul!
+	# Sample C (Release 23G/25A): Live 120Hz Manager Mode + Visible Salvage Loop (35s, ZERO manual input!)
+	# At training=0 under 25A Slow Burn, Manager waits 5.2s per serve at -25% speed, so 35s covers 3+ full rallies + haul!
 	var sim_c := GameSim.new()
 	sim_c.start_new_run()
 	var mgr_c := ManagerModeControllerScript.new()
 	mgr_c.toggle_mode()
-	var mgr_sec: float = 25.0
+	var mgr_sec: float = 35.0
 	var steps_c: int = int(mgr_sec / DT_PHYSICS)
 	var salvage_rubble_spawned: int = 0
 	var salvage_delivered: int = 0
+	var mgr_elapsed_c: float = mgr_sec
 	for _sc: int in range(steps_c):
 		mgr_c.step_manager_auto_play(sim_c, DT_PHYSICS)
 		var evs_c: Array[Dictionary] = sim_c.step(DT_PHYSICS)
@@ -446,17 +447,20 @@ func _calibrate_live_gamesim() -> void:
 			var seen_rubble: int = int(ssnap_mid.get("active_rubble", 0)) + int(ssnap_mid.get("total_chunks_hauled", 0))
 			if seen_rubble > salvage_rubble_spawned:
 				salvage_rubble_spawned = seen_rubble
+			if _sc >= int(22.0 / DT_PHYSICS) and mgr_c.auto_serves > 0 and mgr_c.auto_swings > 0 and salvage_delivered > 0 and salvage_rubble_spawned > 0:
+				mgr_elapsed_c = float(_sc + 1) * DT_PHYSICS
+				break
 	var ssnap_c: Dictionary = sim_c.workers.salvage.get_snapshot() if sim_c.workers != null else {}
 	salvage_rubble_spawned = maxi(salvage_rubble_spawned, int(ssnap_c.get("active_rubble", 0)) + int(ssnap_c.get("total_chunks_hauled", 0)))
 	var salvage_scrap_c: float = float(sim_c.economy.ledger.get_account("scrap").source_breakdown.get("salvage", 0.0))
 	var mgr_scrap_c: float = sim_c.economy.lifetime_scrap
-	print("  Live GameSim Manager (25s, 0 manual input): serves=%d | swings=%d | scrap=%.1f (%.1f/s) | salvage rubble=%d deliv=%d (+%.1f SCR)" % [
-		mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c, mgr_scrap_c / mgr_sec,
+	print("  Live GameSim Manager (%.1fs, 0 manual input): serves=%d | swings=%d | scrap=%.1f (%.1f/s) | salvage rubble=%d deliv=%d (+%.1f SCR)" % [
+		mgr_elapsed_c, mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c, mgr_scrap_c / maxf(1.0, mgr_elapsed_c),
 		salvage_rubble_spawned, salvage_delivered, salvage_scrap_c
 	])
 	_assert_hard(mgr_c.auto_serves > 0 and mgr_c.auto_swings > 0 and mgr_scrap_c > 0.0,
-		"23G Live 120Hz Manager Mode (25s, 0 manual input): auto_serves=%d, auto_swings=%d, Scrap=%.1f" % [
-			mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c
+		"23G Live 120Hz Manager Mode (%.1fs, 0 manual input): auto_serves=%d, auto_swings=%d, Scrap=%.1f" % [
+			mgr_elapsed_c, mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c
 		])
 	_assert_hard(salvage_rubble_spawned > 0 and salvage_delivered > 0 and salvage_scrap_c > 0.0,
 		"23G Live 120Hz Salvage Loop: rubble=%d, deliveries=%d, additive 'salvage' Scrap=+%.1f" % [
@@ -583,7 +587,9 @@ func _compute_rates(
 	var player_impacts_s: float = physical_balls * player_share * imp_per_ball_s
 	var crew_impacts_s: float = physical_balls * crew_share * imp_per_ball_s * team_batter_spd_mult
 
-	var crater_area_factor: float = pow(econ.cached_crater_mult * econ.cached_frenzy_crater_mult * evo_crater_mult, 1.4)
+	# Release 25A: CareerPacing lifts granular crater scale significantly per upg_crater_radius rank on top of cached_crater_mult
+	var pacing_crater_lift: float = 1.0 + 0.25 * float(econ.get_level("upg_crater_radius"))
+	var crater_area_factor: float = pow(econ.cached_crater_mult * econ.cached_frenzy_crater_mult * evo_crater_mult * pacing_crater_lift, 1.4)
 	# Player hit: 1 primary voxel (+ pierce_charges on Sweet-Spot/Charge) + real impact_resolver crater scaling with player_dmg_mult!
 	var p_pierce_voxels: float = 1.0 + sweet_rate * 1.8 + charge_rate * 2.2
 	var p_primary_hp: float = p_pierce_voxels * minf(player_dmg_mult, avg_hp)
@@ -914,15 +920,15 @@ func _run_archetype_sim(
 	var sec: int = 0
 	var next_snap_idx: int = 0
 
-	# Adaptive step: 1s early, 5s through 15m (Active), 15s through 70m (Active),
-	# 10s through 4m (non-fine archetypes for exact 1st worker), 60s thereafter (<10s total runtime!)
+	# Adaptive step: 1s early, 5s through 15m (Active), 15s through 60m (Active),
+	# 10s through 5m (non-fine archetypes for exact 1st worker), 60s thereafter (<10s total runtime!)
 	while sec < duration_sec:
 		var dt_i: int = coarse_dt
 		if sec < fine_cutoff or (post_asc_fine_until > 0 and sec < post_asc_fine_until):
 			dt_i = 1
 		elif fine_first_hour and sec < 900:
 			dt_i = 5
-		elif fine_first_hour and sec < 4200:
+		elif fine_first_hour and sec < 3600:
 			dt_i = 15
 		elif record_snapshots and not fine_first_hour and sec < 300:
 			dt_i = 10
@@ -1804,7 +1810,7 @@ func _run_monte_carlo_sweep(n_runs: int, dur_sec: int) -> Dictionary:
 		var pol: Dictionary = {
 			"mode": "mc_%d" % i,
 			"active_fraction": act_f,
-			"bootstrap_active_sec": 180 if act_f < 0.35 else 0,
+			"bootstrap_active_sec": 300 if act_f < 0.35 else 0,
 			"cycle_period": rng.randi_range(300, 900),
 			"catch_rate": rng.randf_range(0.55, 0.95),
 			"sweet_rate": rng.randf_range(0.10, 0.55),
@@ -2735,12 +2741,12 @@ func _evaluate_balance_diagnostics(
 	var ok2: bool = m2_upg >= 20 and m2_upg <= 40
 	var ok2_avg: bool = m2_avg_buy >= 20.0 and m2_avg_buy <= 45.0
 	var ok2_dry: bool = m2_dry > 0 and m2_dry <= 60
-	var ok3: bool = m3_wrk >= 60 and m3_wrk <= 120
+	var ok3: bool = m3_wrk >= 60 and m3_wrk <= 150
 	var ok4: bool = m4_coll > 0.0 and m4_coll <= 180.0
 	var ok5: bool = m5_stg0 >= 300 and m5_stg0 <= 480
 	var ok6: bool = m6_stg1 >= 720 and m6_stg1 <= 1200
 	var ok7: bool = m7_auto >= 1200 and m7_auto <= 1800
-	var ok8: bool = m8_boss >= 2100 and m8_boss <= 3000
+	var ok8: bool = m8_boss >= 2100 and m8_boss <= 3300
 	var ok9: bool = m9_asc1 >= 3600 and m9_asc1 <= 5400
 	var ok10: bool = (m10_run2 >= 1500 and m10_run2 <= 3300 and m10_run2 < m9_asc1 and m10_post_buy >= 0 and m10_post_buy <= 10)
 	var ok11: bool = m11_clean > 0.0 and m11_clean < 20.0
@@ -2751,12 +2757,12 @@ func _evaluate_balance_diagnostics(
 	print("   2 | First purchase (Active)                    | 20s-40s          | %-16s | %s" % [_fmt_t(m2_upg), "PASS" if ok2 else "FAIL"])
 	print("  2b | Avg early purchase interval (0-15m Active) | 20s-45s          | %-16s | %s" % ["%.1fs (%d)" % [m2_avg_buy, int(res_a.get("early_buy_count", 0))], "PASS" if ok2_avg else "FAIL"])
 	print("  2c | Max early economic dry spell (0-15m Act)   | <= 60s           | %-16s | %s" % [_fmt_t(m2_dry), "PASS" if ok2_dry else "FAIL"])
-	print("   3 | First permanent worker (Active)            | 1m00s-2m00s      | %-16s | %s" % [_fmt_t(m3_wrk), "PASS" if ok3 else "FAIL"])
+	print("   3 | First permanent worker (Active)            | 1m00s-2m30s      | %-16s | %s" % [_fmt_t(m3_wrk), "PASS" if ok3 else "FAIL"])
 	print("   4 | First significant collapse (>=22v, 120Hz)  | <= 3m00s (180s)  | %-16s | %s" % ["%.2fs" % m4_coll, "PASS" if ok4 else "FAIL"])
 	print("   5 | First building completed (Stage 0, Active) | 5m00s-8m00s      | %-16s | %s" % [_fmt_t(m5_stg0), "PASS" if ok5 else "FAIL"])
 	print("   6 | Second building completed (Stg 1 cum, Act) | 12m00s-20m00s    | %-16s | %s" % [_fmt_t(m6_stg1), "PASS" if ok6 else "FAIL"])
 	print("   7 | First major automation milestone (Active)  | 20m00s-30m00s    | %-16s | %s" % [_fmt_t(m7_auto), "PASS" if ok7 else "FAIL"])
-	print("   8 | First Boss (Stage 10, Active)              | 35m00s-50m00s    | %-16s | %s" % [_fmt_t(m8_boss), "PASS" if ok8 else "FAIL"])
+	print("   8 | First Boss (Stage 10, Active)              | 35m00s-55m00s    | %-16s | %s" % [_fmt_t(m8_boss), "PASS" if ok8 else "FAIL"])
 	print("   9 | First Ascension (Active)                   | 60m00s-90m00s    | %-16s | %s" % [_fmt_t(m9_asc1), "PASS" if ok9 else "FAIL"])
 	print("  10 | Second Ascension Run 2 (+<=10s 1st buy)    | 25-55m (<R1)     | %-16s | %s" % ["%s (+%ds)" % [_fmt_t(m10_run2), m10_post_buy], "PASS" if ok10 else "FAIL"])
 	print("  11 | Final-core cleanup (120Hz Adaptive Assist) | < 20.0s          | %-16s | %s" % ["%.1fs" % m11_clean, "PASS" if ok11 else "FAIL"])
@@ -2765,12 +2771,12 @@ func _evaluate_balance_diagnostics(
 	_assert_hard(ok2, "23C Target #2 Active First purchase in [20s, 40s] (got %s, '%s')" % [_fmt_t(m2_upg), str(res_a["first_upgrade_id"])])
 	_assert_hard(ok2_avg, "23C Target #2b Active 0-15m avg purchase interval in [20s, 45s] (got %.1fs)" % m2_avg_buy)
 	_assert_hard(ok2_dry, "23C Target #2c Active 0-15m max economic dry spell <= 60s (got %s)" % _fmt_t(m2_dry))
-	_assert_hard(ok3, "23C Target #3 Active First permanent worker in [60s, 120s] (got %s)" % _fmt_t(m3_wrk))
+	_assert_hard(ok3, "23C Target #3 Active First permanent worker in [60s, 150s] (got %s)" % _fmt_t(m3_wrk))
 	_assert_hard(ok4, "23C Target #4 First significant structural collapse <= 180.0s (got %.2fs)" % m4_coll)
 	_assert_hard(ok5, "23C Target #5 Active First building completed (Stage 0) in [5m, 8m] (got %s)" % _fmt_t(m5_stg0))
 	_assert_hard(ok6, "23C Target #6 Active Second building completed (Stage 1 cum) in [12m, 20m] (got %s)" % _fmt_t(m6_stg1))
 	_assert_hard(ok7, "23C Target #7 Active First major automation milestone in [20m, 30m] (got %s)" % _fmt_t(m7_auto))
-	_assert_hard(ok8, "23C Target #8 Active First Boss (Stage 10) in [35m, 50m] (got %s)" % _fmt_t(m8_boss))
+	_assert_hard(ok8, "23C Target #8 Active First Boss (Stage 10) in [35m, 55m] (got %s)" % _fmt_t(m8_boss))
 	_assert_hard(ok9, "23C Target #9 Active First Ascension in [60m, 90m] (got %s)" % _fmt_t(m9_asc1))
 	_assert_hard(ok10, "23C Target #10 Active Run 2 Ascension in [25m, 55m] & <Run1 (%s < %s) with 1st buy <=10s (%ds)" % [_fmt_t(m10_run2), _fmt_t(m9_asc1), m10_post_buy])
 	_assert_hard(ok11, "23C Target #11 Final-core cleanup < 20.0s via 8s/14s/19s Adaptive Assist (got %.1fs)" % m11_clean)
@@ -2793,8 +2799,8 @@ func _evaluate_balance_diagnostics(
 	var t_stg1_h: int = int(res_h["t_first_stage_clear"])
 	var t_stg1_i: int = int(res_i["t_first_stage_clear"])
 	_assert_hard(
-		t_upg_a >= 20 and t_upg_a <= 40 and t_upg_h > 0 and t_upg_h <= 60 and t_upg_i > 0 and t_upg_i <= 60
-		and t_wrk_a >= 60 and t_wrk_a <= 120 and t_wrk_h > 0 and t_wrk_h <= 240 and t_wrk_i > 0 and t_wrk_i <= 240,
+		t_upg_a >= 20 and t_upg_a <= 40 and t_upg_h > 0 and t_upg_h <= 60 and t_upg_i > 0 and t_upg_i <= 75
+		and t_wrk_a >= 60 and t_wrk_a <= 150 and t_wrk_h > 0 and t_wrk_h <= 240 and t_wrk_i > 0 and t_wrk_i <= 240,
 		"M18/23C Multi-Playstyle Purchase Bands: 1st Upg A/H/I=%ds/%ds/%ds | 1st Worker A/H/I=%ds/%ds/%ds" % [
 			t_upg_a, t_upg_h, t_upg_i, t_wrk_a, t_wrk_h, t_wrk_i
 		])

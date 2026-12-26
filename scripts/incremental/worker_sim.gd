@@ -36,7 +36,7 @@ const TOTAL_CREW_SLOTS: int = 17
 const LOANER_TRIGGER_SEC: float = 18.0
 const LOANER_TRIGGER_SWINGS: int = 3
 const LOANER_DURATION_SEC: float = 75.0
-const LOANER_FIRE_INTERVAL: float = 2.8
+const LOANER_FIRE_INTERVAL: float = 4.2
 
 var crew: Array[VoxelTypes.CrewMemberState] = []
 var split_gates: Array[VoxelTypes.SplitGateState] = []
@@ -499,11 +499,11 @@ static func get_drone_salvage_mult(econ: Variant) -> float:
 
 func get_cannon_cadence(econ: EconomyStateScript, hype_mult: float = 1.0) -> float:
 	if econ == null:
-		return 1.15
+		return 3.4
 	var n_cannon: int = maxi(1, econ.unit_counts[VoxelTypes.CrewUnitId.PITCHING_CANNON])
 	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
-	var early_pace: float = lerpf(1.20, 1.0, clampf(float(n_cannon - 1) / 7.0, 0.0, 1.0))
-	return maxf(0.08, (1.15 * early_pace) / ((1.0 + 0.30 * float(n_cannon - 1)) * clampf(hype_mult, 1.0, 2.5) * twin_mult))
+	var spd_mult: float = 1.0 + 0.12 * float(maxi(0, econ.get_level("upg_worker_speed")))
+	return maxf(0.55, 3.4 / ((1.0 + 0.24 * float(n_cannon - 1)) * spd_mult * clampf(hype_mult, 1.0, 2.5) * twin_mult))
 
 
 func _tag_player_reserved_balls(

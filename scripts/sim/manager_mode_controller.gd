@@ -31,7 +31,7 @@ func _plan_shot() -> void:
 	_attempt += 1
 	_precision = fmod(float(_attempt) * 0.61803398875, 1.0) < lerpf(0.45, 0.98, training)
 
-const AUTO_SWING_COOLDOWN_SEC: float = 0.42
+const AUTO_SWING_COOLDOWN_SEC: float = 0.62
 const RELAXED_MOVE_CAP: float = 0.82
 
 var mode: int = PlayMode.SLUGGER
@@ -88,7 +88,7 @@ func get_snapshot() -> Dictionary:
 		"training": training,
 		"accuracy": lerpf(0.45, 0.98, training),
 		"power": lerpf(0.35, 1.50, training),
-		"serve_interval": lerpf(4.0, 0.5, training),
+		"serve_interval": lerpf(5.2, 0.85, training),
 	}
 
 
@@ -132,7 +132,7 @@ func step_manager_auto_play(sim: Variant, dt: float, is_editor_test: bool = fals
 	if sim.phase == VoxelTypes.GamePhase.SERVE:
 		sim.set_move_input(Vector2.ZERO)
 		_serve_timer += dt
-		if _serve_timer >= lerpf(4.0, 0.5, training):
+		if _serve_timer >= lerpf(5.2, 0.85, training):
 			_serve_timer = 0.0
 			sim.launch_serve()
 			sim.ball.dmg_mult *= power

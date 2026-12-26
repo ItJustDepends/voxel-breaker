@@ -22,7 +22,11 @@ static func _career(sim: Variant) -> bool:
 func radius_scale(sim: Variant) -> float:
 	if sim.stage_number > 6 or sim.economy.total_ascensions > 0 or not _career(sim):
 		return 1.0
-	var base := 0.20 + 0.12 * float(maxi(0, sim.stage_number - 2))
+	var upg_crater: int = int(sim.economy.get_level("upg_crater_radius"))
+	var upg_dmg: int = int(sim.economy.get_level("upg_ball_dmg"))
+	var upg_chg: int = int(sim.economy.get_level("upg_charge_swing"))
+	var upg_boost: float = 0.12 * float(upg_crater) + 0.04 * float(upg_dmg) + 0.05 * float(upg_chg)
+	var base := 0.16 + 0.10 * float(maxi(0, sim.stage_number - 1)) + upg_boost
 	var assist := 0.22 * smoothstep(40.0, 84.0, core_drought) + 0.58 * smoothstep(95.0, 150.0, core_drought)
 	return minf(1.0, base + assist)
 

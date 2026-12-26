@@ -1755,8 +1755,8 @@ func _run_all() -> void:
 	main.arena.audio.play_window_shatter(opp_pos, 6)
 	await process_frame
 	_check(
-		dust_full >= 4.0 and dust_full <= 8.0 and dust_rm < dust_full,
-		"M21A DebrisVfx & AudioManager Weight Cues: dustSettle=%.2fs(rm=%.2fs) loose/ceiling/glass/groan/crack OK (0 leaks)"
+		dust_full >= 4.0 and dust_full <= 9.0 and dust_rm < dust_full,
+		"M21A+M25A DebrisVfx & AudioManager Weight Cues: dustSettle=%.2fs(rm=%.2fs) loose/ceiling/glass/groan/crack OK (0 leaks)"
 		% [dust_full, dust_rm]
 	)
 
@@ -2330,6 +2330,29 @@ func _run_all() -> void:
 		td_ok,
 		"M23F TitleDioramaView (Leaning Batter, Marquee, Pennants, 24 Motes, TITLE-only & reduced_motion): ok=%s (0 leaks)"
 		% str(td_ok)
+	)
+
+	# ==========================================================================
+	# Milestone 25 — Release 25A (The Slow Burn): Deliberate Collapse & Debris Settle
+	# ==========================================================================
+	vfx14.set_reduced_motion(false)
+	var dust_25a: float = vfx14.get_dust_settle_lifetime()
+	vfx14.set_reduced_motion(true)
+	var dust_25a_rm: float = vfx14.get_dust_settle_lifetime()
+	vfx14.set_reduced_motion(false)
+	var m25a_vfx_ok: bool = (
+		FallingBodyPoolScript.BUCKLE_DUR_MAX >= 1.0
+		and FallingBodyPoolScript.TOPPLE_DUR_MAX >= 2.5
+		and FallingBodyPoolScript.MAX_FALL_AGE >= 8.0
+		and FallingBodyPoolScript.GRAVITY_HEAVY <= 10.0
+		and VoxelRubbleSimScript.GRAVITY <= 19.0
+		and VoxelRubbleSimScript.SLEEP_TIME_REQ >= 0.50
+		and dust_25a >= 6.0 and dust_25a_rm <= 4.0
+	)
+	_check(
+		m25a_vfx_ok,
+		"M25A Deliberate Collapse & Debris Settle: buckle=%.2fs topple=%.2fs fallAge=%.1fs gravH=%.1f rubbleG=%.1f sleep=%.2fs dust=%.2fs/%.2fs (0 leaks)"
+		% [FallingBodyPoolScript.BUCKLE_DUR_MAX, FallingBodyPoolScript.TOPPLE_DUR_MAX, FallingBodyPoolScript.MAX_FALL_AGE, FallingBodyPoolScript.GRAVITY_HEAVY, VoxelRubbleSimScript.GRAVITY, VoxelRubbleSimScript.SLEEP_TIME_REQ, dust_25a, dust_25a_rm]
 	)
 
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)

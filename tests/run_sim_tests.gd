@@ -77,6 +77,7 @@ const DailySluggerGeneratorScript := preload("res://scripts/incremental/daily_sl
 const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect_system.gd")
 const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_controller.gd")
 const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
+const CareerPacingScript := preload("res://scripts/sim/career_pacing.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -132,6 +133,7 @@ func _init() -> void:
 	_test_milestone24_career()
 	_test_milestone23c_siege_lifespan_and_core_protection()
 	_test_milestone23d_salvage_workers_and_recovery_loop()
+	_test_milestone25a_slow_burn_physics_and_cadence()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -555,7 +557,7 @@ func _test_50_ball_rust_batch_split_gates_and_coalescing() -> void:
 	arrived_flag.resize(50)
 	arrived_flag.fill(0)
 
-	for _step: int in range(420):
+	for _step: int in range(900):
 		SweptPhysics.step_balls(balls, grid, DT, ppos, tempo)
 		for i: int in range(50):
 			var b: VoxelTypes.BallState = balls[i]
@@ -5235,14 +5237,14 @@ func _test_milestone21a_weight_velocity_windows_and_collapse() -> void:
 	# 1) Deliberate starter velocity (snappy player/swing preserved) & 21A crater ladder
 	var bal: Dictionary = BalanceConfigScript.TEMPO_PRESETS[VoxelTypes.TempoPreset.BALANCED]
 	var vel_ok: bool = (
-		is_equal_approx(float(bal.get("outbound_base_speed", 0.0)), 19.8)
+		is_equal_approx(float(bal.get("outbound_base_speed", 0.0)), 14.8)
 		and is_equal_approx(float(bal.get("run_speed", 0.0)), 12.8)
 		and is_equal_approx(float(bal.get("sweet_spot_window", 0.0)), 0.068)
-		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_STANDARD, 2.0)
-		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CHARGED, 3.2)
-		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_PERFECT, 4.0)
-		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_METEOR, 6.2)
-		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CATACLYSM, 9.5)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_STANDARD, 1.45)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CHARGED, 2.45)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_PERFECT, 3.25)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_METEOR, 5.4)
+		and is_equal_approx(BalanceConfigScript.CRATER_RADIUS_CATACLYSM, 8.5)
 	)
 	var ladder_counts: Array[int] = []
 	var radii: Array[float] = [
@@ -5262,7 +5264,7 @@ func _test_milestone21a_weight_velocity_windows_and_collapse() -> void:
 		var cr: Dictionary = gl.carve_crater(gl.cell_to_world_center(Vector3i(32, 11, 32)), radii[k], pwrs[k], VoxelTypes.Element.NONE, 2100 + k)
 		ladder_counts.append(int(cr.get("destroyed_count", 0)))
 	var ladder_ok: bool = (
-		ladder_counts[0] >= 10
+		ladder_counts[0] >= 6
 		and ladder_counts[0] < ladder_counts[1]
 		and ladder_counts[1] < ladder_counts[2]
 		and ladder_counts[2] < ladder_counts[3]
@@ -5270,7 +5272,7 @@ func _test_milestone21a_weight_velocity_windows_and_collapse() -> void:
 	)
 	_assert(
 		vel_ok and ladder_ok,
-		"M21A Velocity & Crater Ladder: balOut=19.8 run=12.8 sweet=0.068 ladder=%s" % str(ladder_counts)
+		"M21A+M25A Velocity & Crater Ladder: balOut=14.8 run=12.8 sweet=0.068 ladder=%s" % str(ladder_counts)
 	)
 
 	# 2) Sympathetic Window Shattering (ImpactResolver)
@@ -5998,6 +6000,78 @@ func _test_milestone23d_salvage_workers_and_recovery_loop() -> void:
 		and CurrencyLedgerScript.IDS.size() == 5 and EconomyCatalogScript.get_all_entries().size() == 64,
 		"M23D SalvageSystem: initW=%d cluster=%s tiers=%d/%d/%d/%d conv=%s maxW=%d deliv=%s hauled=%d scrap=+%.1f resetRubble=%d"
 		% [init_workers, str(rubble_clustered_ok), t0, t1, t2, t3, str(conv_t2), max_w, str(saw_delivered), chunks_hauled, scrap_salvaged, int(snap_reset.get("active_rubble", -1))]
+	)
+
+
+# ==============================================================================
+# 26q. Milestone 25 — Release 25A (The Slow Burn): Tempo Parity, Granular Scaling & Cadence
+# ==============================================================================
+func _test_milestone25a_slow_burn_physics_and_cadence() -> void:
+	print("--- Milestone 25A: The Slow Burn (-25% Tempo Parity, Granular CareerPacing & Slower Cadence) ---")
+
+	# 1) All 3 Tempo presets synced 1:1 between BalanceConfig.TEMPO_PRESETS and VoxelTypes.TempoConfig.for_preset()
+	var tempo_sync_ok: bool = true
+	var exp_out: Dictionary = {
+		VoxelTypes.TempoPreset.FAST: 18.6,
+		VoxelTypes.TempoPreset.BALANCED: 14.8,
+		VoxelTypes.TempoPreset.DELIBERATE: 12.4,
+	}
+	for preset_id: int in exp_out.keys():
+		var cfg_d: Dictionary = BalanceConfigScript.TEMPO_PRESETS[preset_id]
+		var tc: VoxelTypes.TempoConfig = VoxelTypes.TempoConfig.for_preset(preset_id)
+		if (
+			not is_equal_approx(float(cfg_d["outbound_base_speed"]), float(exp_out[preset_id]))
+			or not is_equal_approx(tc.outbound_base_speed, float(cfg_d["outbound_base_speed"]))
+			or not is_equal_approx(tc.outbound_max_speed, float(cfg_d["outbound_max_speed"]))
+			or not is_equal_approx(tc.return_speed_min, float(cfg_d["return_speed_min"]))
+			or not is_equal_approx(tc.return_speed_max, float(cfg_d["return_speed_max"]))
+			or not is_equal_approx(tc.return_gravity, float(cfg_d["return_gravity"]))
+			or not is_equal_approx(tc.bunt_speed, float(cfg_d["bunt_speed"]))
+		):
+			tempo_sync_ok = false
+	_assert(
+		tempo_sync_ok
+		and is_equal_approx(BalanceConfigScript.RETURN_SPEED_MIN, 8.8)
+		and is_equal_approx(BalanceConfigScript.RETURN_SPEED_MAX, 12.2),
+		"M25A Tempo Parity (FAST=18.6 / BALANCED=14.8 / DELIBERATE=12.4 & Return 8.8..12.2): synced=%s" % str(tempo_sync_ok)
+	)
+
+	# 2) CareerPacing.radius_scale() granular start (<=0.20), upgrade growth, and instant 1.0 after Ascension
+	var sim_cp := GameSim.new()
+	sim_cp.load_incremental_stage(0, 0, 1, false)
+	var cp := CareerPacingScript.new()
+	var r_fresh: float = cp.radius_scale(sim_cp)
+	sim_cp.economy.levels["upg_crater_radius"] = 2
+	sim_cp.economy.levels["upg_ball_dmg"] = 3
+	sim_cp.economy.levels["upg_charge_swing"] = 2
+	var r_upg: float = cp.radius_scale(sim_cp)
+	sim_cp.economy.total_ascensions = 1
+	var r_asc: float = cp.radius_scale(sim_cp)
+	_assert(
+		r_fresh <= 0.20 and r_upg > r_fresh + 0.30 and is_equal_approx(r_asc, 1.0),
+		"M25A CareerPacing Granular Scaling: fresh=%.2f -> upgraded=%.2f -> ascended=%.2f" % [r_fresh, r_upg, r_asc]
+	)
+
+	# 3) Slower automated pitch cadence (WorkerSim cannons & loaner + ManagerModeController serve/swing)
+	var econ_c := EconomyStateScript.new()
+	var ws_c := WorkerSimScript.new()
+	econ_c.levels["crew_pitching_cannon"] = 1
+	econ_c.recompute_stats()
+	var cad_1: float = ws_c.get_cannon_cadence(econ_c, 1.0)
+	econ_c.levels["crew_pitching_cannon"] = 12
+	econ_c.levels["upg_worker_speed"] = 8
+	econ_c.levels["syn_twin_cannons"] = 1
+	econ_c.recompute_stats()
+	var cad_heavy: float = ws_c.get_cannon_cadence(econ_c, 1.0)
+	var mgr_c := ManagerModeControllerScript.new()
+	var mgr_snap: Dictionary = mgr_c.get_snapshot()
+	var mgr_serve_0: float = float(mgr_snap.get("serve_interval", 0.0))
+	_assert(
+		cad_1 >= 3.0 and cad_heavy <= 1.2 and cad_heavy < cad_1
+		and WorkerSimScript.LOANER_FIRE_INTERVAL >= 4.0
+		and mgr_serve_0 >= 5.0 and ManagerModeControllerScript.AUTO_SWING_COOLDOWN_SEC >= 0.60,
+		"M25A Slow Automated Cadence: cannon1=%.2fs heavy=%.2fs loaner=%.2fs mgrServe=%.2fs mgrSwingCd=%.2fs"
+		% [cad_1, cad_heavy, WorkerSimScript.LOANER_FIRE_INTERVAL, mgr_serve_0, ManagerModeControllerScript.AUTO_SWING_COOLDOWN_SEC]
 	)
 
 

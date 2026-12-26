@@ -2,18 +2,18 @@ class_name FallingBodyPool
 extends Node3D
 
 const MAX_BODIES: int = 10
-const GRAVITY: float = 15.5
-const GRAVITY_SMALL: float = 15.5
-const GRAVITY_HEAVY: float = 11.5
-const MAX_FALL_AGE: float = 6.5
+const GRAVITY: float = 12.8
+const GRAVITY_SMALL: float = 12.8
+const GRAVITY_HEAVY: float = 9.2
+const MAX_FALL_AGE: float = 8.5
 const SHATTER_SPEED_Y: float = 3.2
 const CRUSH_MIN_VOXELS: int = 28
 const CRUSH_MIN_SPEED_Y: float = 3.8
 const TOPPLE_MIN_VOXELS: int = 22
-const BUCKLE_DUR_MIN: float = 0.32
-const BUCKLE_DUR_MAX: float = 0.78
-const TOPPLE_DUR_MIN: float = 0.42
-const TOPPLE_DUR_MAX: float = 1.92
+const BUCKLE_DUR_MIN: float = 0.45
+const BUCKLE_DUR_MAX: float = 1.05
+const TOPPLE_DUR_MIN: float = 0.65
+const TOPPLE_DUR_MAX: float = 2.55
 const TOPPLE_ANGLE_MIN: float = 0.88
 const TOPPLE_ANGLE_MAX: float = 1.18
 const SURFACE_FLAGS: int = (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
@@ -120,15 +120,15 @@ func get_active_count() -> int:
 
 static func get_expected_collapse_duration(voxel_count: int) -> float:
 	if voxel_count < TOPPLE_MIN_VOXELS:
-		return 0.55
+		return 0.70
 	if voxel_count < 80:
 		var t_wall: float = clampf(float(voxel_count - TOPPLE_MIN_VOXELS) / 58.0, 0.0, 1.0)
-		return lerpf(0.95, 1.50, t_wall)
+		return lerpf(1.25, 1.80, t_wall)
 	if voxel_count < 250:
 		var t_tower: float = clampf(float(voxel_count - 80) / 170.0, 0.0, 1.0)
-		return lerpf(2.15, 3.85, t_tower)
+		return lerpf(2.55, 4.35, t_tower)
 	var t_major: float = clampf(float(voxel_count - 250) / 200.0, 0.0, 1.0)
-	return lerpf(3.95, 5.65, t_major)
+	return lerpf(4.45, 6.45, t_major)
 
 
 # Spawns a falling rigid voxel chunk from a collapse event dictionary (or directly from a grid + cell list).
@@ -195,16 +195,16 @@ func spawn_from_collapse_event(ev: Dictionary, blast_origin: Vector3) -> bool:
 		slot.size_t = clampf(float(slot.voxel_count - TOPPLE_MIN_VOXELS) / 428.0, 0.0, 1.0)
 		if slot.voxel_count < 80:
 			var t_w: float = clampf(float(slot.voxel_count - TOPPLE_MIN_VOXELS) / 58.0, 0.0, 1.0)
-			slot.buckle_dur = lerpf(BUCKLE_DUR_MIN, 0.44, t_w)
-			slot.topple_dur = lerpf(TOPPLE_DUR_MIN, 0.65, t_w)
+			slot.buckle_dur = lerpf(BUCKLE_DUR_MIN, 0.62, t_w)
+			slot.topple_dur = lerpf(TOPPLE_DUR_MIN, 1.05, t_w)
 		elif slot.voxel_count < 250:
 			var t_t: float = clampf(float(slot.voxel_count - 80) / 170.0, 0.0, 1.0)
-			slot.buckle_dur = lerpf(0.44, 0.62, t_t)
-			slot.topple_dur = lerpf(0.75, 1.35, t_t)
+			slot.buckle_dur = lerpf(0.62, 0.84, t_t)
+			slot.topple_dur = lerpf(1.05, 1.85, t_t)
 		else:
 			var t_m: float = clampf(float(slot.voxel_count - 250) / 200.0, 0.0, 1.0)
-			slot.buckle_dur = lerpf(0.62, BUCKLE_DUR_MAX, t_m)
-			slot.topple_dur = lerpf(1.35, TOPPLE_DUR_MAX, t_m)
+			slot.buckle_dur = lerpf(0.84, BUCKLE_DUR_MAX, t_m)
+			slot.topple_dur = lerpf(1.85, TOPPLE_DUR_MAX, t_m)
 		slot.buckle_elapsed = 0.0
 		slot.base_centroid = centroid
 		slot.topple_elapsed = 0.0

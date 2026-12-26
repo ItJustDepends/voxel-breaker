@@ -171,8 +171,8 @@ func set_reduced_motion(enabled: bool) -> void:
 
 func get_dust_settle_lifetime() -> float:
 	if _reduced_motion:
-		return 3.2
-	return lerpf(4.5, 6.8, _debris_density)
+		return 3.5
+	return lerpf(6.0, 8.5, _debris_density)
 
 
 func _refresh_dust_lifetime() -> void:
