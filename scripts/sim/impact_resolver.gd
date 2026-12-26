@@ -507,13 +507,17 @@ static func apply_voxel_hit_events(
 	var eff_mult: float = ball.dmg_mult * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x * mat_dmg_mult * leg_acc_mult
 	if overcharge_dmg_mult > 1.0 and (ball.overcharged or ball.element == VoxelTypes.Element.LIGHTNING):
 		eff_mult *= overcharge_dmg_mult
-	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75
+	var starter := minf(1.0, crater_radius_mult)
+	eff_mult *= starter
+	var allow_force: bool = (ball.meteor or tier >= 3 or evo_mods.z > 0.5) and boss_dmg_mult >= 0.75 and starter >= 0.5
 	var dmg: int = 99 if allow_force else maxi(1, int(roundf(eff_mult)))
 	var base_radius: float = BalanceConfigScript.get_crater_radius_for_tier(tier)
 	var power_mult: float = BalanceConfigScript.get_crater_power_mult_for_tier(tier) * corridor_m * armor_pen * evo_mods.x * boss_dmg_mult * p_mods.x
 	var eff_crater_mult: float = maxf(1.0, crater_radius_mult) * evo_mods.y
-	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0) + maxf(0.0, ball.crater_bonus)
-	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult
+	var footprint := clampf(crater_radius_mult, 0.18, 1.0)
+	base_radius *= footprint
+	var crater_bonus: float = base_radius * (eff_crater_mult - 1.0) + maxf(0.0, ball.crater_bonus) * footprint
+	var crater_power: float = (16.5 + float(maxi(1, dmg)) * 4.5) * power_mult * footprint
 	var pen_vel: Vector3 = impact_inward_vel(impact_vel, ball.vel, hit_normal)
 	var dmg_res: Dictionary = grid.apply_ball_impact(
 		best_cell, hit_pos, dmg, allow_force, ball.element, ball.overcharged,

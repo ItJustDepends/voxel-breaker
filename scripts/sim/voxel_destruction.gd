@@ -469,7 +469,9 @@ func carve_crater(
 	var d_chunks := PackedInt32Array()
 
 	var kernel: Object = grid.get_kernel()
-	if kernel != null:
+	# A tunneling shot can leave the grid. The native kernel casts negative
+	# upper bounds to unsigned indices. Use the signed fallback beyond the blast.
+	if kernel != null and center_grid.is_finite() and center_grid[center_grid.min_axis_index()] >= -eff_r:
 		var kres: Dictionary = kernel.call(
 			&"carve_crater",
 			Vector3i(grid.width, grid.height, grid.depth),
@@ -477,7 +479,8 @@ func carve_crater(
 			eff_r,
 			eff_power,
 			element,
-			use_seed,
+			# Godot randi() is unsigned. Preserve its low 32 bits as a Rust i32.
+			((use_seed + 0x80000000) & 0xffffffff) - 0x80000000,
 			grid.materials,
 			grid.hp,
 			grid.soot,

@@ -129,6 +129,7 @@ func _init() -> void:
 	_test_milestone21c_architecture_materials_phases_and_districts()
 	_test_milestone22_heart_and_soul_roster_newspaper_and_legendaries()
 	_test_milestone23a_manager_mode_controller()
+	_test_milestone24_career()
 	_test_milestone23c_siege_lifespan_and_core_protection()
 	_test_milestone23d_salvage_workers_and_recovery_loop()
 	_test_wave1_polish_and_architecture_hygiene()
@@ -5782,6 +5783,33 @@ func _test_milestone22_heart_and_soul_roster_newspaper_and_legendaries() -> void
 # ==============================================================================
 # 26n. Milestone 23 — Release 23A: ManagerModeController (Relaxed Auto-Play & Speed Preservation)
 # ==============================================================================
+func _test_milestone24_career() -> void:
+	var sim := GameSim.new()
+	sim.start_new_run()
+	var mgr := ManagerModeControllerScript.new()
+	mgr.toggle_mode()
+	mgr.step_manager_auto_play(sim, DT)
+	var rookie := mgr.get_snapshot()
+	sim.launch_serve()
+	sim.ball.is_split_echo = true
+	sim.ball.echo_life = DT * 0.5
+	sim.step(DT)
+	_assert(sim.phase == VoxelTypes.GamePhase.SERVE and sim.active_ball_count == 0,
+		"M24 Expiry of the final temporary ball restores Serve")
+	var grid := sim.grid
+	var outside := grid.origin - Vector3(0, 0, 20)
+	var miss := grid.carve_crater(outside, 2.5, 44.0, VoxelTypes.Element.FIRE, 29)
+	_assert(miss.get("destroyed_count", -1) == 0, "M24 Tunneler past the rear boundary is harmless")
+	var crater := grid.carve_crater(grid.origin, 2.5, 44.0, VoxelTypes.Element.NONE, 0xffffffff)
+	_assert(crater.has("destroyed_count"), "M24 Unsigned reward seeds fit the crater kernel")
+	sim.economy.total_ascensions = 4
+	mgr.step_manager_auto_play(sim, DT)
+	var veteran := mgr.get_snapshot()
+	_assert(rookie.accuracy < veteran.accuracy and rookie.power < veteran.power
+		and rookie.serve_interval > veteran.serve_interval and sim.pacing.radius_scale(sim) == 1.0,
+		"M24 Veteran Manager gains accuracy, power, faster serves and full impacts")
+
+
 func _test_milestone23a_manager_mode_controller() -> void:
 	print("--- Milestone 23A: ManagerModeController (Slugger <-> Manager & 2.0x Speed Preservation) ---")
 	var mgr := ManagerModeControllerScript.new()

@@ -41,6 +41,7 @@ var phase_timer: float = 0.0
 var swing_progress: float = 0.0
 
 var input_buffer_timer: float = 0.0
+var _swing_power_scale := 1.0
 var coyote_timer: float = 0.0
 var bunt_held: bool = false
 var has_hit_this_swing: bool = false
@@ -98,6 +99,7 @@ func apply_character_archetype(archetype: int) -> void:
 
 
 func reset() -> void:
+	_swing_power_scale = 1.0
 	swing_phase = VoxelTypes.SwingPhase.IDLE
 	phase_timer = 0.0
 	swing_progress = 0.0
@@ -177,6 +179,7 @@ func set_charge_held(
 		return {}
 
 	if charge_held:
+		_swing_power_scale = 1.0
 		var held_dur: float = charge_time
 		var was_coiled: bool = (held_dur >= CHARGE_MIN_HOLD or instant_charge)
 		_released_charge_ratio = 1.0 if instant_charge else charge_ratio
@@ -220,8 +223,10 @@ func trigger_swing_3d(
 	player: PlayerController,
 	balls: Array[VoxelTypes.BallState],
 	hazards: Array[VoxelTypes.HazardOrbState],
-	meteor_ready: bool = false
+	meteor_ready: bool = false,
+	power_scale: float = 1.0
 ) -> Dictionary:
+	_swing_power_scale = power_scale
 	input_buffer_timer = INPUT_BUFFER_TIME
 	if swing_phase == VoxelTypes.SwingPhase.IDLE:
 		_begin_windup()
@@ -817,7 +822,7 @@ func _try_resolve_swing_hit_3d(
 		ball.pierce_charges += 2
 		ball.armor_pen_mult = maxf(ball.armor_pen_mult, 1.35)
 	var derby_dmg_m: float = 1.50 if is_demo_derby else 1.0
-	ball.dmg_mult = maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult) * _leg_dmg_mult * derby_dmg_m)
+	ball.dmg_mult = _swing_power_scale * maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult) * _leg_dmg_mult * derby_dmg_m)
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, strike_z - 0.05))
 	ball.speed = minf(out_speed, speed_cap)

@@ -1,0 +1,74 @@
+extends RefCounted
+
+# Career-only starting equipment. Prestige keeps full-size impacts from the first pitch.
+var core_drought := 0.0
+var last_cores := -1
+var salvage_clock := 0.0
+var dry_time := 0.0
+var last_structure := -1
+
+func reset() -> void:
+	core_drought = 0.0
+	last_cores = -1
+	salvage_clock = 0.0
+	dry_time = 0.0
+	last_structure = -1
+
+# Replay applies the same damage curve as the career that recorded it.
+static func _career(sim: Variant) -> bool:
+	return sim.temporary_mode_id == 0 and not sim.is_daily_challenge_active() and not sim.trials.active
+
+
+func radius_scale(sim: Variant) -> float:
+	if sim.stage_number > 6 or sim.economy.total_ascensions > 0 or not _career(sim):
+		return 1.0
+	var base := 0.20 + 0.12 * float(maxi(0, sim.stage_number - 2))
+	var assist := 0.22 * smoothstep(40.0, 84.0, core_drought) + 0.58 * smoothstep(95.0, 150.0, core_drought)
+	return minf(1.0, base + assist)
+
+static func reward_scale(sim: Variant) -> float:
+	if sim.stage_number > 4 or sim.economy.total_ascensions > 0 or not _career(sim):
+		return 1.0
+	return 0.16 + 0.15 * float(sim.stage_number - 1)
+
+func after_physics(sim: Variant, dt: float, had_ball: bool) -> void:
+	if sim.phase != VoxelTypes.GamePhase.PLAYING or not _career(sim):
+		return
+	# Expiring split balls and trial pitches do not emit ball_missed.
+	if had_ball and sim.active_ball_count == 0 and sim.economy.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) == 0:
+		sim._reset_ball_for_serve()
+		sim.phase = VoxelTypes.GamePhase.SERVE
+	if sim.stage_number > 2 or sim.grid.remaining_cores <= 1 or sim.economy.total_ascensions > 0:
+		return
+	if last_cores != sim.grid.remaining_cores:
+		last_cores = sim.grid.remaining_cores
+		core_drought = 0.0
+	core_drought += dt
+	var left: int = sim.grid.remaining_structure_voxels
+	# Sweep up residual scrap while the player is working the first site.
+	# Only bridge low-income intervals before the first permanent hire.
+	if sim.stage_number == 1 and sim.economy.get_total_crew_count() == 0 and left < sim.grid.building_voxels_initial:
+		salvage_clock += dt
+		if salvage_clock >= 1.0:
+			salvage_clock -= 1.0
+			var reserve := maxf(0.0, 6000.0 - float(sim.economy.lifetime_scrap))
+			var gap := clampf(110.0 - float(sim.economy.ema_scrap_per_sec), 0.0, reserve)
+			if gap > 0.0:
+				sim.economy.ledger.grant_raw("scrap", gap, "salvage")
+	if last_structure < 0 or left < last_structure - 8:
+		last_structure = left
+		dry_time = 0.0
+		return
+	dry_time += dt
+	if dry_time < 9.0 and core_drought < 45.0:
+		return
+	var targets: Array[Vector3] = sim.grid.get_core_world_positions()
+	if targets.is_empty():
+		return
+	var aim := targets[int(core_drought / 15.0) % targets.size()]
+	for ball in sim.balls:
+		if not ball.active or ball.vel.z > -2.0 or ball.pos.z <= aim.z + 1.2:
+			continue
+		var speed: float = ball.vel.length()
+		var direction: Vector3 = ball.vel / speed
+		ball.vel = direction.slerp((aim - ball.pos).normalized(), minf(1.0, dt * 3.0)) * speed

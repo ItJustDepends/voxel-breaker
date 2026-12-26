@@ -80,6 +80,21 @@ static func build_t0_grand_timber_mill(grid: VoxelGrid, seed_val: int) -> void:
 
 	Landmarks.mill(grid)
 
+	# Independent mill piers carry the two occupied lofts. Keep the windows,
+	# stream and gate open, with two load paths behind each arch.
+	for x in [9, 21, 49, 55]:
+		for z in [16, 26]:
+			grid.fill_box(x, 4, z, x + 1, 14, z + 1, P.MAT_STONE_MASONRY)
+			grid.fill_box(x, 15, z, x + 1, 20, z + 1, P.MAT_TIMBER_DARK)
+	for x in [10, 22, 39, 51]:
+		grid.fill_box(x, 4, 37, x + 2, 16, 39, P.MAT_STONE_MASONRY)
+		grid.fill_box(x - 1, 14, 36, x + 3, 15, 39, P.MAT_SANDSTONE)
+	# Offset cross walls stop shallow ricochets from gutting all three wings.
+	for x in [12, 38]:
+		grid.fill_box(x, 4, 32, x + 13, 9, 34, P.MAT_BRICK_RED)
+		grid.fill_box(x + 5, 4, 32, x + 8, 7, 34, 0)
+		grid.fill_box(x, 10, 32, x + 13, 10, 34, P.MAT_TIMBER_DARK)
+
 	# Crates, pine trees, Fire + Frost Infusers (plinth z = 53..56 <= 57), courtyard Prism
 	_Kit.place_crate_stack(grid, 27, 4, 33, 4, seed_val + 50)
 	_Kit.build_voxel_tree(grid, 5, 4, 34, 5, true, seed_val + 51)
@@ -194,6 +209,11 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 	_Kit.place_infuser(grid, 31, 4, 54, P.MAT_INFUSER_VOLT)
 	_Kit.place_infuser(grid, 51, 4, 54, P.MAT_INFUSER_FIRE)
 
+	# Reinforce the existing furnace faces and chimney bases against the first crew volley.
+	for x in [12, 49]:
+		grid.fill_box(x - 2, 4, 49, x + 3, 10, 49, P.MAT_STONE_MASONRY)
+		grid.fill_box(x - 2, 4, 26, x + 3, 12, 26, P.MAT_STONE_MASONRY)
+	grid.fill_box(31, 8, 44, 32, 13, 44, P.MAT_STEEL_REBAR)
 	# 7 Armored-Vault Core Reactors
 	_Kit.place_core_cluster(grid, 12, 7, 44, P.MAT_CORE_CYAN, P.MAT_MAGMA_SLAG, true)        # Front-Left Furnace
 	_Kit.place_core_cluster(grid, 49, 7, 44, P.MAT_CORE_CYAN, P.MAT_MAGMA_SLAG, true)        # Front-Right Furnace

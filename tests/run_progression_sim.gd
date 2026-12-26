@@ -22,6 +22,7 @@ const PrestigeTreeScript := preload("res://scripts/incremental/prestige_tree.gd"
 const AutoForemanScript := preload("res://scripts/incremental/auto_foreman.gd")
 const EquipmentSystemScript := preload("res://scripts/incremental/equipment_system.gd")
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
+const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_controller.gd")
 
 const SIM_DURATION_SEC: int = 14400 # 4 simulated hours
 const MC_RUNS: int = 50
@@ -51,14 +52,15 @@ func _init() -> void:
 	_calibrate_live_gamesim()
 	var t2: int = Time.get_ticks_msec()
 
-	# 3 Player Archetypes (4-hour runs each, Contracts ON, fine first-hour stepping)
-	var res_active: Dictionary = _run_archetype_sim("ACTIVE PLAYER", _make_active_policy(true), SIM_DURATION_SEC, 101, true, true)
-	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID PLAYER", _make_hybrid_policy(true), SIM_DURATION_SEC, 202, true, true)
-	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(true), SIM_DURATION_SEC + 1800, 303, true, true)
+	# 4 Player Archetypes (4-hour runs each, Contracts ON; fine first-hour stepping on Active)
+	var res_active: Dictionary = _run_archetype_sim("ACTIVE SLUGGER", _make_active_policy(true), SIM_DURATION_SEC, 101, true, true)
+	var res_manager: Dictionary = _run_archetype_sim("MANAGER MODE (COFFEE-SIPPING)", _make_manager_policy(true), SIM_DURATION_SEC, 404, true, false)
+	var res_hybrid: Dictionary = _run_archetype_sim("HYBRID (65% MGMT / 35% SLUGGER)", _make_hybrid_policy(true), SIM_DURATION_SEC, 202, true, false)
+	var res_idle: Dictionary = _run_archetype_sim("IDLE-HEAVY PLAYER", _make_idle_policy(true), SIM_DURATION_SEC + 1800, 303, true, false)
 	var t3: int = Time.get_ticks_msec()
 
-	_print_archetype_summary([res_active, res_hybrid, res_idle])
-	_print_active_vs_idle_table(res_active, res_hybrid, res_idle)
+	_print_archetype_summary([res_active, res_manager, res_hybrid, res_idle])
+	_print_active_vs_idle_table(res_active, res_manager, res_hybrid, res_idle)
 	_run_per_upgrade_roi_audit()
 	var t4: int = Time.get_ticks_msec()
 	var mc_summary: Dictionary = _run_monte_carlo_sweep(MC_RUNS, MC_DURATION_SEC)
@@ -70,10 +72,10 @@ func _init() -> void:
 	_verify_m5_m8_progression_systems()
 	var t8: int = Time.get_ticks_msec()
 	_verify_ascension_threshold_math()
-	_evaluate_balance_diagnostics(res_active, res_hybrid, res_idle, mc_summary)
+	_evaluate_balance_diagnostics(res_active, res_manager, res_hybrid, res_idle, mc_summary)
 
 	var elapsed_ms: int = Time.get_ticks_msec() - t_start_ms
-	print("  [TIMING] stages=%dms | live_cal=%dms | 3x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | m5_m8=%dms | TOTAL=%dms" % [
+	print("  [TIMING] stages=%dms | live_cal=%dms | 4x4h_sim=%dms | roi=%dms | %dx1h_mc=%dms | contracts_sens=%dms | m5_m8=%dms | TOTAL=%dms" % [
 		t1 - t0, t2 - t1, t3 - t2, t4 - t3, MC_RUNS, t5 - t4, t6 - t5, t8 - t7, elapsed_ms
 	])
 	if elapsed_ms > 5000:
@@ -259,7 +261,7 @@ func _get_stage_profile(stage_num: int, plot_tier: int) -> Dictionary:
 # ==============================================================================
 func _calibrate_live_gamesim() -> void:
 	print("\n--- 2. LIVE HEADLESS GAMESIM CALIBRATION (Real 120Hz Physics + Rust Kernel) ---")
-	# Sample A: Active starter player batting on Stage 0 for 8 simulated seconds (960 real 120Hz steps)
+	# Sample A: Active starter player batting on Stage 0 for 20 simulated seconds (2400 real 120Hz steps)
 	# Captures real M15 Rust FLAG_LOAD_BEARING collapses + M16 effective_collapse_scrap_voxels + Finisher!
 	var sim_a := GameSim.new()
 	sim_a.phase = VoxelTypes.GamePhase.SERVE
@@ -273,7 +275,9 @@ func _calibrate_live_gamesim() -> void:
 	var active_fever_sum: float = 0.0
 	var t_first_destruction: float = -1.0
 	var t_first_meaningful_collapse: float = -1.0
-	var active_sec: float = 8.0
+	var cores_at_10s: int = -1
+	var total_cores_a: int = sim_a.grid.total_cores
+	var active_sec: float = 20.0
 	var steps_a: int = int(active_sec / DT_PHYSICS)
 	var swing_cd: float = 0.0
 
@@ -297,6 +301,8 @@ func _calibrate_live_gamesim() -> void:
 
 		var evs: Array[Dictionary] = sim_a.step(DT_PHYSICS)
 		var cur_t_a: float = float(_s + 1) * DT_PHYSICS
+		if cores_at_10s < 0 and cur_t_a >= 10.0:
+			cores_at_10s = sim_a.grid.remaining_cores
 		active_fever_sum += sim_a.economy.rally_fever
 		for ev: Dictionary in evs:
 			var t: String = str(ev.get("type", ""))
@@ -320,7 +326,7 @@ func _calibrate_live_gamesim() -> void:
 	var cal_active_fever: float = active_fever_sum / float(maxi(1, steps_a))
 	var emp_active_eff_coll_s: float = active_eff_collapse_vox / active_sec
 
-	# Sample B: Pure Idle early crew (1 Pitching Cannon + 1 Rookie Batter + 3 Max Balls) on Stage 0 for 8s
+	# Sample B: Pure Idle early crew (1 Pitching Cannon + 1 Rookie Batter + 3 Max Balls) on Stage 0 for 20s
 	var sim_b := GameSim.new()
 	sim_b.phase = VoxelTypes.GamePhase.SERVE
 	sim_b.economy.scrap = 100000.0
@@ -400,10 +406,10 @@ func _calibrate_live_gamesim() -> void:
 	var cal_ratio_a: float = model_a_s / maxf(0.1, emp_active_scrap_s)
 	var cal_ratio_b: float = model_b_s / maxf(0.1, emp_idle_scrap_s)
 
-	print("  Live GameSim Active (8s, 1 ball):  scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
+	print("  Live GameSim Active (20s, 1 ball):  scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
 		emp_active_scrap_s, active_collapses, active_collapse_vox, cal_active_fever, model_a_s, cal_ratio_a
 	])
-	print("  Live GameSim Idle   (8s, 3 balls + 1 Can + 1 Rook): scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
+	print("  Live GameSim Idle   (20s, 3 balls + 1 Can + 1 Rook): scrap/s=%.2f | collapses=%d (%dvox) | avgFev=%.2fx | Model=%.2f/s (ratio=%.2fx)" % [
 		emp_idle_scrap_s, idle_collapses, idle_collapse_vox, cal_idle_fever, model_b_s, cal_ratio_b
 	])
 	_assert_hard(sim_a.economy.lifetime_scrap > 0.0 and sim_b.economy.lifetime_scrap > 0.0,
@@ -413,6 +419,48 @@ func _calibrate_live_gamesim() -> void:
 	_assert_hard(cal_ratio_a >= 0.20 and cal_ratio_a <= 3.0 and cal_ratio_b >= 0.20 and cal_ratio_b <= 3.0,
 		"Live 120Hz Physics-to-Model Sync: Active (%.2fx) & Idle (%.2fx) stay tightly anchored within [0.20x, 3.0x]" % [
 			cal_ratio_a, cal_ratio_b
+		])
+	_assert_hard(cores_at_10s == total_cores_a and t_first_destruction > 0.0 and t_first_destruction <= 5.0,
+		"Live 120Hz Stage 0 Precision Targeting: tFirstBreak=%.2fs <= 5.0s & cores@10s=%d/%d intact (no 1.01s core pop)" % [
+			t_first_destruction, cores_at_10s, total_cores_a
+		])
+
+	# Sample C (Release 23G): Live 120Hz Manager Mode + Visible Salvage Loop (25s, ZERO manual input!)
+	# At training=0, Manager waits 4.0s per serve and mistimes ~55% of returns, so 25s covers 3+ full rallies + haul!
+	var sim_c := GameSim.new()
+	sim_c.start_new_run()
+	var mgr_c := ManagerModeControllerScript.new()
+	mgr_c.toggle_mode()
+	var mgr_sec: float = 25.0
+	var steps_c: int = int(mgr_sec / DT_PHYSICS)
+	var salvage_rubble_spawned: int = 0
+	var salvage_delivered: int = 0
+	for _sc: int in range(steps_c):
+		mgr_c.step_manager_auto_play(sim_c, DT_PHYSICS)
+		var evs_c: Array[Dictionary] = sim_c.step(DT_PHYSICS)
+		for evc: Dictionary in evs_c:
+			if str(evc.get("type", "")) == "salvage_delivered":
+				salvage_delivered += 1
+		if (_sc % 30) == 29 and sim_c.workers != null:
+			var ssnap_mid: Dictionary = sim_c.workers.salvage.get_snapshot()
+			var seen_rubble: int = int(ssnap_mid.get("active_rubble", 0)) + int(ssnap_mid.get("total_chunks_hauled", 0))
+			if seen_rubble > salvage_rubble_spawned:
+				salvage_rubble_spawned = seen_rubble
+	var ssnap_c: Dictionary = sim_c.workers.salvage.get_snapshot() if sim_c.workers != null else {}
+	salvage_rubble_spawned = maxi(salvage_rubble_spawned, int(ssnap_c.get("active_rubble", 0)) + int(ssnap_c.get("total_chunks_hauled", 0)))
+	var salvage_scrap_c: float = float(sim_c.economy.ledger.get_account("scrap").source_breakdown.get("salvage", 0.0))
+	var mgr_scrap_c: float = sim_c.economy.lifetime_scrap
+	print("  Live GameSim Manager (25s, 0 manual input): serves=%d | swings=%d | scrap=%.1f (%.1f/s) | salvage rubble=%d deliv=%d (+%.1f SCR)" % [
+		mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c, mgr_scrap_c / mgr_sec,
+		salvage_rubble_spawned, salvage_delivered, salvage_scrap_c
+	])
+	_assert_hard(mgr_c.auto_serves > 0 and mgr_c.auto_swings > 0 and mgr_scrap_c > 0.0,
+		"23G Live 120Hz Manager Mode (25s, 0 manual input): auto_serves=%d, auto_swings=%d, Scrap=%.1f" % [
+			mgr_c.auto_serves, mgr_c.auto_swings, mgr_scrap_c
+		])
+	_assert_hard(salvage_rubble_spawned > 0 and salvage_delivered > 0 and salvage_scrap_c > 0.0,
+		"23G Live 120Hz Salvage Loop: rubble=%d, deliveries=%d, additive 'salvage' Scrap=+%.1f" % [
+			salvage_rubble_spawned, salvage_delivered, salvage_scrap_c
 		])
 
 
@@ -729,6 +777,25 @@ func _make_active_policy(contracts_on: bool = true) -> Dictionary:
 	}
 
 
+func _make_manager_policy(contracts_on: bool = true) -> Dictionary:
+	return {
+		"mode": "manager",
+		"active_fraction": 1.0, # ManagerModeController auto-serves & auto-swings continuously
+		"cycle_period": 600,
+		"catch_rate": 0.80,     # Relaxed auto-batting intercept (between Idle 0.55 & Active 0.92)
+		"sweet_rate": 0.14,     # Occasional precision return via Manager training, no manual Sweet-Spot timing
+		"charge_rate": 0.0,     # Zero manual charged swings
+		"pinata_rate": 0.30,    # Occasional casual Piñata tap while sipping coffee
+		"buy_style": "crew_first",
+		"prefer_active_bias": 0.65,
+		"prefer_crew_bias": 1.50,
+		"ascend_min_permits": 1,
+		"contracts_enabled": contracts_on,
+		"contract_accept_prob": 0.30,
+		"contract_complete_prob": 0.40,
+	}
+
+
 func _make_hybrid_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "hybrid",
@@ -751,8 +818,8 @@ func _make_hybrid_policy(contracts_on: bool = true) -> Dictionary:
 func _make_idle_policy(contracts_on: bool = true) -> Dictionary:
 	return {
 		"mode": "idle",
-		"active_fraction": 0.05, # Active up to ~4m at start until Cannon unlocked, then 95% pure idle (1m check-in / 20m)
-		"bootstrap_active_sec": 240,
+		"active_fraction": 0.05, # Active up to ~5m at start until Cannon unlocked, then 95% pure idle (1m check-in / 20m)
+		"bootstrap_active_sec": 300,
 		"cycle_period": 1200,
 		"catch_rate": 0.55,
 		"sweet_rate": 0.10,
@@ -842,21 +909,23 @@ func _run_archetype_sim(
 	var boot_sec: int = int(policy.get("bootstrap_active_sec", 0))
 	var active_frac: float = float(policy.get("active_fraction", 1.0))
 	var cycle_period: int = maxi(60, int(policy.get("cycle_period", 600)))
-	var coarse_dt: int = 60 if record_snapshots else 180
-	var fine_cutoff: int = 90 if record_snapshots else 45
+	var coarse_dt: int = 60 if record_snapshots else 240
+	var fine_cutoff: int = 90 if record_snapshots else 25
 	var sec: int = 0
 	var next_snap_idx: int = 0
 
-	# Adaptive step: 1s early, 5s through 15m (exact early buy cadence & dry spells),
-	# 15s through 90m (exact automation/boss/ascension), 60s thereafter (<10s total runtime!)
+	# Adaptive step: 1s early, 5s through 15m (Active), 15s through 70m (Active),
+	# 10s through 4m (non-fine archetypes for exact 1st worker), 60s thereafter (<10s total runtime!)
 	while sec < duration_sec:
 		var dt_i: int = coarse_dt
 		if sec < fine_cutoff or (post_asc_fine_until > 0 and sec < post_asc_fine_until):
 			dt_i = 1
 		elif fine_first_hour and sec < 900:
 			dt_i = 5
-		elif fine_first_hour and sec < 5400:
+		elif fine_first_hour and sec < 4200:
 			dt_i = 15
+		elif record_snapshots and not fine_first_hour and sec < 300:
+			dt_i = 10
 		if record_snapshots and next_snap_idx < snap_times.size():
 			var rem_to_snap: int = snap_times[next_snap_idx] - sec
 			if rem_to_snap > 0 and rem_to_snap < dt_i:
@@ -878,14 +947,18 @@ func _run_archetype_sim(
 
 		# Active player maintains Rally Fever & Team Hype through consistent batting / Sweet-Spots
 		if is_active_now:
-			var sweet_p: float = float(policy.get("sweet_rate", 0.35))
-			var catch_p: float = float(policy.get("catch_rate", 0.80))
-			if rng.randf() < minf(0.98, catch_p * 0.55 * dt_f):
-				if rng.randf() < minf(0.95, sweet_p * (1.0 + 0.35 * (dt_f - 1.0))):
-					econ.bump_rally_fever(0.50 * dt_f * 0.55)
-					econ.trigger_team_hype(4)
-				else:
-					econ.bump_rally_fever(0.22 * dt_f * 0.55)
+			if str(policy.get("mode", "")) == "manager":
+				# Manager Mode auto-batting maintains calm crew momentum (capped at 5.0x, no manual Slugger Hype)
+				econ.bump_crew_rally_fever(0.18 * dt_f, 5.0)
+			else:
+				var sweet_p: float = float(policy.get("sweet_rate", 0.35))
+				var catch_p: float = float(policy.get("catch_rate", 0.80))
+				if rng.randf() < minf(0.98, catch_p * 0.55 * dt_f):
+					if rng.randf() < minf(0.95, sweet_p * (1.0 + 0.35 * (dt_f - 1.0))):
+						econ.bump_rally_fever(0.50 * dt_f * 0.55)
+						econ.trigger_team_hype(4)
+					else:
+						econ.bump_rally_fever(0.22 * dt_f * 0.55)
 		elif econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) + econ.get_unit_count(VoxelTypes.CrewUnitId.PRO_SLUGGER) + econ.get_unit_count(VoxelTypes.CrewUnitId.PITCHING_CANNON) > 0:
 			econ.bump_crew_rally_fever(0.10 * dt_f, 4.0)
 
@@ -1354,8 +1427,8 @@ func _execute_shop_policy(
 			if bool(cres.get("ok", false)):
 				policy["_last_bought_id"] = "crew_pitching_cannon"
 				return true
-		# Still buy Rookie Batter / 1st cheap upgrade to help bootstrap, then save for Cannon
-		if econ.get_unit_count(VoxelTypes.CrewUnitId.ROOKIE_BATTER) >= 1 and econ.get_level("upg_ball_dmg") >= 1 and econ.scrap >= 1000.0:
+		# Still buy 1st cheap upgrade to help bootstrap, then save directly for Pitching Cannon
+		if econ.get_level("upg_ball_dmg") >= 1 and econ.scrap >= 1000.0:
 			return bought_any
 
 	# Fast O(1) per-candidate marginal ROI scan (zero recompute_stats() churn!)
@@ -1547,27 +1620,27 @@ func _print_archetype_summary(results: Array[Dictionary]) -> void:
 		_assert_hard(int(r["t_first_upgrade"]) > 0, "%s: reached first upgrade cleanly" % str(r["label"]))
 
 
-func _print_active_vs_idle_table(res_a: Dictionary, res_h: Dictionary, res_i: Dictionary) -> void:
-	print("\n--- 4. ACTIVE vs. HYBRID vs. IDLE EARNINGS RATIO (5m / 15m / 30m / 60m / 120m / 240m) ---")
-	print("  Time   | Active Life   | Hybrid Life   | Idle Life     | Act/Idle Life | Act/Idle Rate | Stg(A/H/I)")
-	print("  -------+---------------+---------------+---------------+---------------+---------------+-----------")
+func _print_active_vs_idle_table(res_a: Dictionary, res_m: Dictionary, res_h: Dictionary, res_i: Dictionary) -> void:
+	print("\n--- 4. ACTIVE vs. MANAGER vs. HYBRID vs. IDLE EARNINGS RATIO (5m / 15m / 30m / 60m / 120m / 240m) ---")
+	print("  Time   | Active Life   | Manager Life  | Hybrid Life   | Idle Life     | Act/Mgr | Act/Idle | Stg(A/M/H/I)")
+	print("  -------+---------------+---------------+---------------+---------------+---------+----------+-------------")
 	var marks: PackedInt32Array = PackedInt32Array([300, 900, 1800, 3600, 7200, 14400])
 	for m: int in marks:
 		var sa: Dictionary = (res_a["snapshots"] as Dictionary).get(m, {})
+		var sm: Dictionary = (res_m["snapshots"] as Dictionary).get(m, {})
 		var sh: Dictionary = (res_h["snapshots"] as Dictionary).get(m, {})
 		var si: Dictionary = (res_i["snapshots"] as Dictionary).get(m, {})
 		var la: float = float(sa.get("lifetime_scrap", 0.0))
+		var lm: float = float(sm.get("lifetime_scrap", 0.0))
 		var lh: float = float(sh.get("lifetime_scrap", 0.0))
 		var li: float = float(si.get("lifetime_scrap", 0.0))
-		var ra: float = float(sa.get("scrap_s", 0.0))
-		var ri: float = float(si.get("scrap_s", 0.0))
+		var am_ratio: float = la / maxf(1.0, lm)
 		var life_ratio: float = la / maxf(1.0, li)
-		var rate_ratio: float = ra / maxf(0.01, ri)
-		print("  %-6s | %-13s | %-13s | %-13s | %11.2fx  | %11.2fx  | %d / %d / %d" % [
+		print("  %-6s | %-13s | %-13s | %-13s | %-13s | %6.2fx | %7.2fx | %d / %d / %d / %d" % [
 			"%dm" % (m / 60),
-			BigNumScript.fmt(la), BigNumScript.fmt(lh), BigNumScript.fmt(li),
-			life_ratio, rate_ratio,
-			int(sa.get("stage", 1)), int(sh.get("stage", 1)), int(si.get("stage", 1))
+			BigNumScript.fmt(la), BigNumScript.fmt(lm), BigNumScript.fmt(lh), BigNumScript.fmt(li),
+			am_ratio, life_ratio,
+			int(sa.get("stage", 1)), int(sm.get("stage", 1)), int(sh.get("stage", 1)), int(si.get("stage", 1))
 		])
 
 
@@ -1835,10 +1908,10 @@ func _run_contracts_sensitivity_analysis(
 	res_idle_on: Dictionary
 ) -> void:
 	print("\n--- 6B. DEMOLITION CONTRACTS PHASE 3 SENSITIVITY ANALYSIS (ON vs. OFF) ---")
-	# Use identical integration stepping (record_snapshots=true, fine_first_hour=true for matched ON vs OFF)
+	# Use identical integration stepping to primary runs for exact matched ON vs OFF comparison
 	var res_active_off: Dictionary = _run_archetype_sim("ACTIVE (OFF)", _make_active_policy(false), SIM_DURATION_SEC, 101, true, true)
-	var res_hybrid_off: Dictionary = _run_archetype_sim("HYBRID (OFF)", _make_hybrid_policy(false), SIM_DURATION_SEC, 202, true, true)
-	var res_idle_off: Dictionary = _run_archetype_sim("IDLE (OFF)", _make_idle_policy(false), SIM_DURATION_SEC + 1800, 303, true, true)
+	var res_hybrid_off: Dictionary = _run_archetype_sim("HYBRID (OFF)", _make_hybrid_policy(false), SIM_DURATION_SEC, 202, true, false)
+	var res_idle_off: Dictionary = _run_archetype_sim("IDLE (OFF)", _make_idle_policy(false), SIM_DURATION_SEC + 1800, 303, true, false)
 
 	# 3-seed Active median Time-to-First-Ascension sensitivity (seeds 101, 102, 103; matched stepping)
 	var asc_on_vals: Array[float] = [float(res_active_on["t_first_ascension"])]
@@ -2637,6 +2710,7 @@ func _verify_ascension_threshold_math() -> void:
 # ==============================================================================
 func _evaluate_balance_diagnostics(
 	res_a: Dictionary,
+	res_m: Dictionary,
 	res_h: Dictionary,
 	res_i: Dictionary,
 	mc: Dictionary
@@ -2765,6 +2839,26 @@ func _evaluate_balance_diagnostics(
 
 	_assert_hard(ratio5 >= 1.5 and ratio5 <= 12.0 and ratio60 >= 1.5,
 		"P0-3/21D Active/Idle Ratio: 5m same-run in [1.5x, 12.0x] (%.2fx) & 60m >= 1.5x (%.2fx)" % [ratio5, ratio60])
+
+	# Release 23G: 4th Archetype MANAGER MODE (COFFEE-SIPPING) playability & hierarchy verification
+	var m_upg: int = int(res_m["t_first_upgrade"])
+	var m_wrk: int = int(res_m["t_first_worker"])
+	var m_stg0: int = int(res_m["t_first_stage_clear"])
+	var m_asc1: int = int(res_m["t_first_ascension"])
+	var m_dz: int = int(res_m["max_dead_zone_sec"])
+	var m60: float = float(((res_m["snapshots"] as Dictionary).get(3600, {}) as Dictionary).get("lifetime_scrap", 0.0))
+	var act_vs_mgr_60m: float = a60 / maxf(1.0, m60)
+	var mgr_vs_idle_60m: float = m60 / maxf(1.0, i60)
+	_assert_hard(
+		m_upg >= 15 and m_upg <= 60 and m_wrk >= 45 and m_wrk <= 240
+		and m_stg0 >= 300 and m_stg0 <= 1200 and m_asc1 > 0 and m_asc1 <= SIM_DURATION_SEC and m_dz <= 600,
+		"23G Manager Mode Playability: 1stUpg=%ds [15-60s] | 1stWrk=%s [45-240s] | Stg0=%s [5-20m] | Asc1=%s (<=4h) | DZ=%s (<=10m)" % [
+			m_upg, _fmt_t(m_wrk), _fmt_t(m_stg0), _fmt_t(m_asc1), _fmt_t(m_dz)
+		])
+	_assert_hard(act_vs_mgr_60m >= 1.35 and mgr_vs_idle_60m > 1.0,
+		"23G Active > Manager > Idle Hierarchy (60m): Active/Manager=%.2fx (>=1.35x) & Manager/Idle=%.2fx (>1.0x)" % [
+			act_vs_mgr_60m, mgr_vs_idle_60m
+		])
 	_assert_hard(_balance_warnings.is_empty(),
 		"P0-3/P0-4 Zero [BALANCE] diagnostic warnings across full progression & ROI sweep (got %d)" % _balance_warnings.size())
 

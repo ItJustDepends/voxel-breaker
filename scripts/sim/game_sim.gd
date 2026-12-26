@@ -165,6 +165,7 @@ var sweet_spot_imminent: bool = false
 var return_arc_points: PackedVector3Array = PackedVector3Array()
 var secondary_return_points: PackedVector3Array = PackedVector3Array()
 
+var pacing := preload("res://scripts/sim/career_pacing.gd").new()
 var stage_elapsed: float = 0.0
 var stage_elapsed_sec: float = 0.0
 var stage_voxels_destroyed: int = 0
@@ -183,7 +184,6 @@ var _clear_avalanche_timer: float = 0.0
 var _extra_ball_launch_cd: float = 0.0
 var _earthquake_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
-
 
 func _init() -> void:
 	_rng.seed = 20261220
@@ -251,7 +251,6 @@ func _init() -> void:
 	_reset_ball_for_serve()
 	phase = VoxelTypes.GamePhase.TITLE
 
-
 func start_new_run() -> void:
 	score = 0
 	combo = 0
@@ -269,7 +268,6 @@ func start_new_run() -> void:
 	plot_tier = clampi(economy.plot_tier_unlocked, 0, 3)
 	material_tier = maxi(1, 1 + (stage_number - 1) / 3)
 	load_incremental_stage(stage_number - 1, plot_tier, material_tier, false)
-
 
 func load_incremental_stage(
 	stage_zero_idx: int,
@@ -667,7 +665,7 @@ func step(dt: float) -> Array[Dictionary]:
 
 	var phys_events: Array[Dictionary] = SweptPhysics.step_balls(
 		balls, grid, dt, player.state.pos, tempo, workers.split_gates,
-		_get_superconduct_grid_mult(), _get_effective_crater_mult(),
+		_get_superconduct_grid_mult(), pacing.radius_scale(self) * _get_effective_crater_mult(),
 		get_active_modifier_gravity_mult(), boss, _get_prestige_combat_vec()
 	)
 	_ingestor.ingest_physics_events(self, phys_events, events)
@@ -688,6 +686,7 @@ func step(dt: float) -> Array[Dictionary]:
 		_ingestor.step_auto_foreman(self, dt, events)
 	_ingestor.step_legendary_equipment(self, dt, events)
 	_step_world_destruction_and_hazards(dt, events)
+	var had_ball := active_ball_count > 0
 	active_ball_count = _count_active_balls()
 
 	if phase == VoxelTypes.GamePhase.PLAYING:
@@ -696,6 +695,7 @@ func step(dt: float) -> Array[Dictionary]:
 		contracts.on_tick_end_check_eligibility(grid.get_turret_cells().size() > 0, grid.is_called_shot_target_intact())
 		_intercept.update(self, events)
 		_ingestor.check_stage_clear(self, events)
+		pacing.after_physics(self, dt, had_ball)
 	else:
 		_intercept.clear_projection(self)
 	if trials.active:
@@ -1043,6 +1043,7 @@ func _reset_stage_counters() -> void:
 	combo_momentum.reset()
 	opportunities.reset(stage_meta.seed if stage_meta != null else (1001 + stage_number * 7919))
 	synergies.reset()
+	pacing.reset()
 	stage_elapsed = 0.0
 	stage_elapsed_sec = 0.0
 	stage_voxels_destroyed = 0
@@ -1126,7 +1127,7 @@ func _award_voxel_scrap(base_points: float, source_mult: float, source_tag: Stri
 		return 0.0
 	var tier_scale: float = pow(1.38, float(maxi(0, material_tier - 1)))
 	var combo_m: float = combo_momentum.get_scrap_mult() if (combo_momentum != null and source_tag == "manual") else 1.0
-	return economy.add_scrap(base_points * tier_scale * get_active_modifier_scrap_mult(), source_mult * combo_m, source_tag)
+	return economy.add_scrap(base_points * tier_scale * get_active_modifier_scrap_mult() * pacing.reward_scale(self), source_mult * combo_m, source_tag)
 
 
 func _get_effective_crater_mult() -> float:
