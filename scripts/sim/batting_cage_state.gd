@@ -9,12 +9,27 @@ extends RefCounted
 
 const StageBuilderScript := preload("res://scripts/levels/stage_builder.gd")
 const BalanceConfigScript := preload("res://scripts/config/balance_config.gd")
+const TrainingGroundsActivitiesScript := preload("res://scripts/sim/training_grounds_activities.gd")
+
+enum Activity {
+	BATTING_PRACTICE = 0,
+	HOME_RUN_DERBY = 1,
+	DEMOLITION_LAB = 2,
+}
+
+const ACTIVITY_NAMES: Array[String] = [
+	"BATTING PRACTICE",
+	"HOME RUN DERBY",
+	"DEMOLITION LAB",
+]
 
 const ROLLING_WINDOW_SEC: float = 5.0
 const UNLIMITED_TARGET_BALLS: int = 10
 const VALID_SLOW_MO: Array[float] = [1.0, 0.5, 0.25]
 
 var active: bool = false
+var activity: int = Activity.DEMOLITION_LAB
+var activities: TrainingGroundsActivitiesScript = TrainingGroundsActivitiesScript.new()
 var stage_idx: int = 0
 var unlimited_balls: bool = true
 var forced_element: int = -1 # -1 = Loadout, 0..5 = Standard/Fire/Frost/Lightning/Poison/Void
@@ -55,17 +70,67 @@ static func get_available_stages(econ: Variant) -> Array[Dictionary]:
 	return out
 
 
-func start(sim: Variant, stage_index: int = 0) -> Dictionary:
+func start(sim: Variant, stage_index: int = 0, start_activity: int = Activity.DEMOLITION_LAB) -> Dictionary:
 	active = true
-	unlimited_balls = true
 	forced_element = -1
 	slow_mo_scale = 1.0
 	baseline_a.clear()
-	return spawn_stage(sim, stage_index)
+	stage_idx = maxi(0, stage_index)
+	return set_activity(sim, start_activity)
+
+
+func set_activity(sim: Variant, new_activity: int) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "null_sim"}
+	activity = clampi(new_activity, Activity.BATTING_PRACTICE, Activity.DEMOLITION_LAB)
+	_reset_live_metrics()
+	if activity == Activity.DEMOLITION_LAB:
+		unlimited_balls = true
+		return spawn_stage(sim, stage_idx)
+	unlimited_balls = false
+	var is_derby: bool = (activity == Activity.HOME_RUN_DERBY)
+	var meta: VoxelTypes.StageMetadata = StageBuilderScript.build_training_grounds_stage(sim.grid, is_derby, 2601)
+	sim.plot_tier = 0
+	sim.stage_meta = meta
+	sim.stage_name = meta.name
+	sim.stage_voxels_destroyed = 0
+	sim.stage_max_collapse = 0
+	sim._clear_avalanche_timer = 0.0
+	sim._clear_orbs_and_hazards()
+	for b: VoxelTypes.BallState in sim.balls:
+		b.active = false
+		b.recycle_timer = 0.0
+	sim.active_ball_count = 0
+	sim.player.reset()
+	sim.player.state.pos = Vector3(0.0, VoxelTypes.APRON_GROUND_Y, 0.8)
+	sim.player.state.prev_pos = sim.player.state.pos
+	sim.phase = VoxelTypes.GamePhase.PLAYING
+	activities.reset_for_activity(is_derby)
+	return {
+		"ok": true,
+		"activity": activity,
+		"activity_name": ACTIVITY_NAMES[activity],
+		"stage_idx": stage_idx,
+		"stage_name": sim.stage_name,
+		"is_boss": false,
+	}
+
+
+func start_new_derby_round(sim: Variant) -> Dictionary:
+	return set_activity(sim, Activity.HOME_RUN_DERBY)
+
+
+func request_pitch_now() -> void:
+	activities.request_pitch_now()
+
+
+func export_session_records() -> Dictionary:
+	return activities.export_session_records()
 
 
 func stop() -> void:
 	active = false
+	activity = Activity.DEMOLITION_LAB
 	slow_mo_scale = 1.0
 	_reset_live_metrics()
 	baseline_a.clear()
@@ -92,6 +157,8 @@ func spawn_stage(sim: Variant, stage_index: int) -> Dictionary:
 func reset_structure(sim: Variant) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "error": "null_sim"}
+	if activity != Activity.DEMOLITION_LAB:
+		return set_activity(sim, activity)
 	return spawn_stage(sim, stage_idx)
 
 
@@ -167,8 +234,10 @@ func get_comparison() -> Dictionary:
 
 
 func get_snapshot() -> Dictionary:
-	return {
+	var out: Dictionary = {
 		"active": active,
+		"activity": activity,
+		"activity_name": ACTIVITY_NAMES[clampi(activity, 0, ACTIVITY_NAMES.size() - 1)],
 		"stage_idx": stage_idx,
 		"unlimited_balls": unlimited_balls,
 		"forced_element": forced_element,
@@ -182,6 +251,10 @@ func get_snapshot() -> Dictionary:
 		"elapsed_sec": elapsed_sec,
 		"comparison": get_comparison(),
 	}
+	var act_snap: Dictionary = activities.get_activity_snapshot()
+	for k: Variant in act_snap.keys():
+		out[k] = act_snap[k]
+	return out
 
 
 func step(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
@@ -190,6 +263,13 @@ func step(sim: Variant, dt: float, out_events: Array[Dictionary]) -> void:
 	elapsed_sec += dt
 	_ingest_events(out_events)
 	_recompute_rolling_rates()
+
+	if activity != Activity.DEMOLITION_LAB:
+		if sim.phase == VoxelTypes.GamePhase.STAGE_CLEAR or sim.phase == VoxelTypes.GamePhase.EXPANDING or sim.phase == VoxelTypes.GamePhase.SERVE:
+			sim.phase = VoxelTypes.GamePhase.PLAYING
+			sim._clear_avalanche_timer = 0.0
+		activities.step(sim, activity == Activity.HOME_RUN_DERBY, dt, out_events)
+		return
 
 	if forced_element >= 0 and sim.economy != null:
 		var forced_evo: String = sim.economy.get_active_evolution_id(forced_element)

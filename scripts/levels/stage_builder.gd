@@ -7,6 +7,7 @@ const _StagesLate := preload("res://scripts/levels/stages_late.gd")
 const _Proc := preload("res://scripts/levels/procedural_stage_builder.gd")
 const _Boss := preload("res://scripts/levels/boss_stage_builder.gd")
 const _Districts := preload("res://scripts/levels/district_catalog.gd")
+const _Training := preload("res://scripts/levels/training_grounds_builder.gd")
 
 const STAGE_NAMES: Array[String] = [
 	"Timber Mill & Stone Viaduct",
@@ -114,6 +115,14 @@ static func build_boss_stage(
 	material_tier: int = 1
 ) -> Dictionary:
 	return _Boss.build_boss_stage(grid, boss_id, tier, stage_num, material_tier)
+
+
+static func build_training_grounds_stage(
+	grid: VoxelGrid,
+	is_derby: bool = false,
+	seed_val: int = 2601
+) -> VoxelTypes.StageMetadata:
+	return _Training.build_training_grounds(grid, is_derby, seed_val)
 
 
 static func _roman_mk(mat_tier: int) -> String:

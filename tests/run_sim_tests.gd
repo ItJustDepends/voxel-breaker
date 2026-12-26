@@ -79,6 +79,7 @@ const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_con
 const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
 const CareerPacingScript := preload("res://scripts/sim/career_pacing.gd")
 const BuildingMilestoneSystemScript := preload("res://scripts/sim/building_milestone_system.gd")
+const TrainingGroundsActivitiesScript := preload("res://scripts/sim/training_grounds_activities.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -137,6 +138,7 @@ func _init() -> void:
 	_test_milestone25a_slow_burn_physics_and_cadence()
 	_test_milestone25b_building_sub_milestones()
 	_test_milestone25d_slow_burn_e2e_integration()
+	_test_milestone26a_training_grounds_facility_and_activities()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6174,6 +6176,127 @@ func _test_milestone25d_slow_burn_e2e_integration() -> void:
 		and CurrencyLedgerScript.IDS.size() == 5,
 		"M25D Live 120Hz Slow Burn E2E: milestones=%d evScrap=+%.1f ledgerMilestones=+%.1f resetOnNext=%d"
 		% [ms_live_cnt, ms_ev_scrap, ledger_ms_scrap, ms_after_next]
+	)
+
+
+# ==============================================================================
+# 26t. Milestone 26 — Release 26A: The Training Grounds Facility & 3-Activity Sim
+# ==============================================================================
+func _test_milestone26a_training_grounds_facility_and_activities() -> void:
+	print("--- Milestone 26A: The Training Grounds (Voxel Facility, Batting Practice, Home Run Derby & Lab) ---")
+
+	# 1) Dedicated Voxel Baseball Facility (BP & Derby on Tier 0 64x48x80)
+	var g_bp := VoxelGrid.new()
+	StageBuilder.build_training_grounds_stage(g_bp, false, 2601)
+	var g_db := VoxelGrid.new()
+	StageBuilder.build_training_grounds_stage(g_db, true, 2601)
+	var bp_struct: int = 0
+	var bp_max_hp: int = 0
+	var bp_glass_hp: int = 0
+	var bp_infield_obstr: int = 0
+	for z: int in range(g_bp.depth):
+		for y: int in range(g_bp.height):
+			for x: int in range(g_bp.width):
+				var i: int = g_bp.idx(x, y, z)
+				var mid: int = g_bp.materials[i]
+				if mid == 0 or (g_bp.flags[i] & VoxelGrid.FLAG_TERRAIN) != 0:
+					continue
+				if x >= 4 and x <= 59 and z >= 62 and y >= 4:
+					bp_infield_obstr += 1
+				var kind: int = VoxelPalettes.get_kind(mid)
+				if kind != VoxelTypes.BrickKind.CORE:
+					bp_struct += 1
+					bp_max_hp = maxi(bp_max_hp, int(g_bp.hp[i]))
+				if mid == VoxelPalettes.MAT_GLASS:
+					bp_glass_hp = maxi(bp_glass_hp, int(g_bp.hp[i]))
+	var db_struct: int = 0
+	for i: int in range(g_db.materials.size()):
+		var mid: int = g_db.materials[i]
+		if mid != 0 and (g_db.flags[i] & VoxelGrid.FLAG_TERRAIN) == 0 and VoxelPalettes.get_kind(mid) != VoxelTypes.BrickKind.CORE:
+			db_struct += 1
+	_assert(
+		g_bp.width == 64 and g_bp.height == 48 and g_bp.depth == 80
+		and bp_struct >= 8000 and g_bp.total_cores >= 3 and g_db.total_cores >= 3
+		and bp_max_hp <= 4 and bp_glass_hp == 1 and bp_infield_obstr == 0
+		and db_struct > bp_struct,
+		"M26A Training Grounds Facility: bp=%dvox/cores=%d derby=%dvox/cores=%d maxHP=%d glassHP=%d obstr=%d"
+		% [bp_struct, g_bp.total_cores, db_struct, g_db.total_cores, bp_max_hp, bp_glass_hp, bp_infield_obstr]
+	)
+
+	# 2) Activity 0: Batting Practice (windup -> single pitch -> live swing grade -> no premature STAGE_CLEAR)
+	var sim_tg := GameSim.new()
+	sim_tg.load_incremental_stage(0, 0, 1, false)
+	var mc_tg := GameModeControllerScript.new()
+	var enter_bp: Dictionary = mc_tg.enter_batting_cage(sim_tg, 0, BattingCageStateScript.Activity.BATTING_PRACTICE)
+	var saw_windup: bool = false
+	var swung_bp: bool = false
+	for _tk: int in range(600):
+		var act_bp := sim_tg.batting_cage.activities
+		if act_bp.pitch_windup_t > 0.0:
+			saw_windup = true
+		if not swung_bp and sim_tg.ball != null and sim_tg.ball.active and sim_tg.ball.vel.z > 0.5 and sim_tg.ball.pos.z >= -1.8:
+			sim_tg.set_aim(0.0, 0.22, Vector3(0.0, 6.0, -24.0))
+			sim_tg.trigger_swing()
+			swung_bp = true
+		sim_tg.step(DT)
+		if act_bp.bp_hits >= 1 and _tk > 180:
+			break
+	var bp_snap: Dictionary = sim_tg.batting_cage.get_snapshot()
+	var bp_ok: bool = (
+		bool(enter_bp.get("ok", false))
+		and saw_windup and swung_bp
+		and int(bp_snap.get("bp_hits", 0)) >= 1
+		and str(bp_snap.get("bp_last_grade", "")) in ["PERFECT", "GREAT", "SOLID", "BUNT"]
+		and float(bp_snap.get("bp_last_exit_mph", 0.0)) >= 68.0
+		and float(bp_snap.get("bp_last_distance_ft", 0.0)) >= 120.0
+		and int(bp_snap.get("bp_best_streak", 0)) >= 1
+		and sim_tg.phase != VoxelTypes.GamePhase.STAGE_CLEAR
+	)
+	_assert(
+		bp_ok,
+		"M26A Batting Practice: windup=%s hits=%d grade=%s mph=%.1f dist=%.0fft streak=%d"
+		% [str(saw_windup), int(bp_snap.get("bp_hits", 0)), str(bp_snap.get("bp_last_grade", "")), float(bp_snap.get("bp_last_exit_mph", 0.0)), float(bp_snap.get("bp_last_distance_ft", 0.0)), int(bp_snap.get("bp_best_streak", 0))]
+	)
+
+	# 3) Activity 1: Home Run Derby (full 10-pitch round, scoring, medal event, export & reset)
+	sim_tg.batting_cage.set_activity(sim_tg, BattingCageStateScript.Activity.HOME_RUN_DERBY)
+	var saw_derby_done: bool = false
+	var derby_ev_medal: int = -1
+	var swing_cd_d: float = 0.0
+	for _tk: int in range(6000):
+		swing_cd_d = maxf(0.0, swing_cd_d - DT)
+		var act_d := sim_tg.batting_cage.activities
+		if act_d.pitch_state == TrainingGroundsActivitiesScript.PitchState.COOLDOWN and not act_d.derby_round_complete:
+			sim_tg.batting_cage.request_pitch_now()
+		if swing_cd_d <= 0.0 and sim_tg.ball != null and sim_tg.ball.active and sim_tg.ball.vel.z > 0.5 and sim_tg.ball.pos.z >= -1.8:
+			sim_tg.set_aim(0.0, 0.24, Vector3(0.0, 7.0, -28.0))
+			sim_tg.trigger_swing()
+			swing_cd_d = 0.40
+		var evs: Array[Dictionary] = sim_tg.step(DT)
+		for ev: Dictionary in evs:
+			if str(ev.get("type", "")) == "training_derby_complete":
+				saw_derby_done = true
+				derby_ev_medal = int(ev.get("medal", -1))
+		if saw_derby_done:
+			break
+	var d_act := sim_tg.batting_cage.activities
+	var exp_medal: int = TrainingGroundsActivitiesScript.compute_derby_medal(d_act.derby_score)
+	var rec_export: Dictionary = sim_tg.batting_cage.export_session_records()
+	sim_tg.batting_cage.start_new_derby_round(sim_tg)
+	var derby_reset_ok: bool = (d_act.derby_pitch_num == 0 and not d_act.derby_round_complete and d_act.derby_score == 0)
+
+	# 4) Demolition Lab default parity & clean exit back to Career
+	var exit_ok: bool = mc_tg.exit_to_career(sim_tg) and mc_tg.is_career_mode()
+	var lab_cage := BattingCageStateScript.new()
+	var sim_lab := GameSim.new()
+	sim_lab.load_incremental_stage(0, 0, 1, false)
+	lab_cage.start(sim_lab, 0)
+	var lab_default_ok: bool = (lab_cage.activity == BattingCageStateScript.Activity.DEMOLITION_LAB and lab_cage.unlimited_balls)
+	_assert(
+		saw_derby_done and derby_ev_medal == exp_medal and int(rec_export.get("derby_best_score", 0)) > 0
+		and derby_reset_ok and exit_ok and lab_default_ok,
+		"M26A Home Run Derby & Lab Parity: done=%s medal=%d(exp=%d) best=%d reset=%s exitCareer=%s labDefault=%s"
+		% [str(saw_derby_done), derby_ev_medal, exp_medal, int(rec_export.get("derby_best_score", 0)), str(derby_reset_ok), str(exit_ok), str(lab_default_ok)]
 	)
 
 

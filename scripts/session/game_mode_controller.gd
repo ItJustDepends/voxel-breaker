@@ -229,12 +229,13 @@ func enter_editor_test(
 	return res
 
 
-func enter_batting_cage(sim: GameSimScript, stage_idx: int = 0) -> Dictionary:
+func enter_batting_cage(sim: GameSimScript, stage_idx: int = 0, activity: int = -1) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "error": "null_sim"}
 	_prepare_enter_temporary(sim, Mode.BATTING_CAGE)
 	_install_sandbox_economy(sim)
-	var res: Dictionary = sim.batting_cage.start(sim, stage_idx)
+	var act: int = activity if activity >= 0 else sim.batting_cage.Activity.DEMOLITION_LAB
+	var res: Dictionary = sim.batting_cage.start(sim, stage_idx, act)
 	if not bool(res.get("ok", false)):
 		exit_to_career(sim)
 		return res
@@ -243,6 +244,7 @@ func enter_batting_cage(sim: GameSimScript, stage_idx: int = 0) -> Dictionary:
 		"stage_idx": int(res.get("stage_idx", stage_idx)),
 		"stage_name": str(res.get("stage_name", "")),
 		"is_boss": bool(res.get("is_boss", false)),
+		"activity": int(res.get("activity", act)),
 	}
 	return res
 
