@@ -12,6 +12,7 @@ const PrestigeTreePanelScript := preload("res://scripts/ui/prestige_tree_panel.g
 const MuseumPanelScript := preload("res://scripts/ui/museum_panel.gd")
 const TrialsPanelScript := preload("res://scripts/ui/trials_panel.gd")
 const BattingCagePanelScript := preload("res://scripts/ui/batting_cage_panel.gd")
+const BuildingMilestoneStripScript := preload("res://scripts/ui/building_milestone_strip.gd")
 const AscensionCeremonyScript := preload("res://scripts/ui/ascension_ceremony_overlay.gd")
 const UpgradePreviewScript := preload("res://scripts/incremental/upgrade_preview.gd")
 const ManagerModeScript := preload("res://scripts/sim/manager_mode_controller.gd")
@@ -41,6 +42,7 @@ var prestige_panel: PrestigeTreePanelScript
 var museum_panel: MuseumPanelScript
 var trials_panel: TrialsPanelScript
 var batting_cage_panel: BattingCagePanelScript
+var milestone_strip: BuildingMilestoneStripScript
 var ascension_ceremony: AscensionCeremonyScript
 var stage_editor_ui: StageEditorUiScript
 var stage_editor_session: StageEditorSessionScript
@@ -67,6 +69,7 @@ func mount_panels(parent: Node) -> void:
 	museum_panel = _mount_script_node(parent, "MuseumPanel", MuseumPanelScript) as MuseumPanelScript
 	trials_panel = _mount_script_node(parent, "TrialsPanel", TrialsPanelScript) as TrialsPanelScript
 	batting_cage_panel = _mount_script_node(parent, "BattingCagePanel", BattingCagePanelScript) as BattingCagePanelScript
+	milestone_strip = _mount_script_node(parent, "BuildingMilestoneStrip", BuildingMilestoneStripScript) as BuildingMilestoneStripScript
 	ascension_ceremony = _mount_script_node(parent, "AscensionCeremonyOverlay", AscensionCeremonyScript) as AscensionCeremonyScript
 	stage_editor_ui = _mount_script_node(parent, "StageEditorUi", StageEditorUiScript) as StageEditorUiScript
 	command_deck = _mount_script_node(parent, "CommandDeckBar", CommandDeckBarScript) as CommandDeckBarScript
@@ -447,6 +450,8 @@ func try_skip_intro_sweep(arena: ArenaController, hud: HudController) -> bool:
 
 
 func sync_batting_cage(sim: GameSim, mode_ctrl: GameModeControllerScript) -> void:
+	if milestone_strip != null:
+		milestone_strip.sync_from_sim(sim, is_shop_open(), is_modal_panel_open() or stage_editor_open)
 	if batting_cage_panel == null or sim == null or mode_ctrl == null:
 		return
 	var in_cage: bool = (mode_ctrl.active_mode == GameModeControllerScript.Mode.BATTING_CAGE) and sim.batting_cage != null and sim.batting_cage.active
@@ -1120,8 +1125,12 @@ static func sync_high_score(sim: GameSim, steam: SteamBridgeScript, score: int, 
 	if submit_lb: steam.submit_score(score)
 
 
-static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript) -> bool:
+static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript, aud: Variant = null) -> bool:
 	match str(ev.get("type", "")):
+		"building_milestone_reached":
+			if aud != null: aud.play_contract_progress()
+			if steam != null: steam.trigger_rumble(0.30, 0.52, 0.12, 2)
+			return true
 		"combo_tier_reached":
 			if steam != null:
 				var t: int = clampi(int(ev.get("tier", 1)), 1, 5)
@@ -1163,7 +1172,7 @@ static func dispatch_sim_events(
 	var aud := arena.audio if arena != null else null
 	var wants_save: bool = false
 	for ev: Dictionary in events:
-		if _dispatch_spectacle_event(ev, steam):
+		if _dispatch_spectacle_event(ev, steam, aud):
 			continue
 		match str(ev.get("type", "")):
 			"bat_hit":

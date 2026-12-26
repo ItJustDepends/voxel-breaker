@@ -78,6 +78,7 @@ const EquipmentEffectSystemScript := preload("res://scripts/sim/equipment_effect
 const ManagerModeControllerScript := preload("res://scripts/sim/manager_mode_controller.gd")
 const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
 const CareerPacingScript := preload("res://scripts/sim/career_pacing.gd")
+const BuildingMilestoneSystemScript := preload("res://scripts/sim/building_milestone_system.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -134,6 +135,7 @@ func _init() -> void:
 	_test_milestone23c_siege_lifespan_and_core_protection()
 	_test_milestone23d_salvage_workers_and_recovery_loop()
 	_test_milestone25a_slow_burn_physics_and_cadence()
+	_test_milestone25b_building_sub_milestones()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6072,6 +6074,66 @@ func _test_milestone25a_slow_burn_physics_and_cadence() -> void:
 		and mgr_serve_0 >= 5.0 and ManagerModeControllerScript.AUTO_SWING_COOLDOWN_SEC >= 0.60,
 		"M25A Slow Automated Cadence: cannon1=%.2fs heavy=%.2fs loaner=%.2fs mgrServe=%.2fs mgrSwingCd=%.2fs"
 		% [cad_1, cad_heavy, WorkerSimScript.LOANER_FIRE_INTERVAL, mgr_serve_0, ManagerModeControllerScript.AUTO_SWING_COOLDOWN_SEC]
+	)
+
+
+# ==============================================================================
+# 26r. Milestone 25 — Release 25B: 5 Building Sub-Milestones Per Building
+# ==============================================================================
+func _test_milestone25b_building_sub_milestones() -> void:
+	print("--- Milestone 25B: BuildingMilestoneSystem (5 Sub-Milestones, Additive Scrap & Temp-Mode Guard) ---")
+	var bms := BuildingMilestoneSystemScript.new()
+	var econ_b := EconomyStateScript.new()
+	var g_b := VoxelGrid.new()
+	g_b.set_plot_tier(0)
+	StageBuilder.build_incremental_stage(0, 0, 1, g_b)
+	var b_evs: Array[Dictionary] = []
+
+	# 1) All 5 milestones trigger strictly once with additive stage-scaled Scrap via "milestones"
+	var scrap0: float = econ_b.scrap
+	# Carve >100 building voxels to trigger breach_exterior (index 0)
+	g_b.carve_crater(g_b.cell_to_world_center(Vector3i(32, 8, 42)), 5.0, 40.0, VoxelTypes.Element.NONE, 2501)
+	bms.evaluate(g_b, VoxelTypes.GamePhase.PLAYING, false, 0, false, b_evs, econ_b, 1, false)
+	bms.evaluate(g_b, VoxelTypes.GamePhase.PLAYING, false, 14, false, b_evs, econ_b, 1, false)
+	bms.evaluate(g_b, VoxelTypes.GamePhase.PLAYING, false, 14, true, b_evs, econ_b, 1, false)
+	bms.evaluate(g_b, VoxelTypes.GamePhase.PLAYING, false, 36, true, b_evs, econ_b, 1, false)
+	bms.evaluate(g_b, VoxelTypes.GamePhase.STAGE_CLEAR, true, 36, true, b_evs, econ_b, 1, false)
+	# Re-evaluating after all 5 are done must emit 0 duplicate events
+	var ev_cnt_before_dup: int = b_evs.size()
+	bms.evaluate(g_b, VoxelTypes.GamePhase.STAGE_CLEAR, true, 60, true, b_evs, econ_b, 1, false)
+	var no_dups_ok: bool = (b_evs.size() == ev_cnt_before_dup and ev_cnt_before_dup == 5)
+	var ids_ok: bool = true
+	var rewards_ok: bool = true
+	for k: int in range(mini(5, b_evs.size())):
+		if str(b_evs[k].get("type", "")) != "building_milestone_reached" or str(b_evs[k].get("id", "")) != BuildingMilestoneSystemScript.IDS[k]:
+			ids_ok = false
+		if float(b_evs[k].get("reward_scrap", 0.0)) <= 0.0 or int(b_evs[k].get("completed_count", 0)) != k + 1:
+			rewards_ok = false
+	var scrap_gained: float = econ_b.scrap - scrap0
+
+	# 2) Temporary mode guard: 0.0 Career Scrap credited when is_temp_mode == true
+	bms.reset()
+	var snap_reset: Dictionary = bms.get_snapshot()
+	var scrap_before_temp: float = econ_b.scrap
+	var temp_evs: Array[Dictionary] = []
+	bms.evaluate(g_b, VoxelTypes.GamePhase.STAGE_CLEAR, true, 40, true, temp_evs, econ_b, 1, true)
+	var temp_zero_scrap: bool = is_equal_approx(econ_b.scrap, scrap_before_temp) and temp_evs.size() == 5 and is_equal_approx(float(temp_evs[0].get("reward_scrap", -1.0)), 0.0)
+
+	# 3) Reset on stage change in live GameSim (via DemolitionPhaseSystem.milestones)
+	var sim_b := GameSim.new()
+	sim_b.load_incremental_stage(0, 0, 1, false)
+	sim_b._ingestor.demo_phases.milestones.completed_mask = 0b00111
+	sim_b.load_incremental_stage(1, 0, 1, false)
+	sim_b.phase = VoxelTypes.GamePhase.PLAYING
+	sim_b.step(DT)
+	var sim_reset_ok: bool = (sim_b._ingestor.demo_phases.milestones.completed_mask == 0)
+	_assert(
+		no_dups_ok and ids_ok and rewards_ok and scrap_gained > 0.0
+		and int(snap_reset.get("completed_count", -1)) == 0
+		and temp_zero_scrap and sim_reset_ok
+		and CurrencyLedgerScript.IDS.size() == 5 and EconomyCatalogScript.get_all_entries().size() == 64,
+		"M25B BuildingMilestoneSystem: 5/5 once=%s ids=%s rewards=%s scrap=+%.1f tempZero=%s simReset=%s"
+		% [str(no_dups_ok), str(ids_ok), str(rewards_ok), scrap_gained, str(temp_zero_scrap), str(sim_reset_ok)]
 	)
 
 

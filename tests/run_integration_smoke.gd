@@ -2355,6 +2355,39 @@ func _run_all() -> void:
 		% [FallingBodyPoolScript.BUCKLE_DUR_MAX, FallingBodyPoolScript.TOPPLE_DUR_MAX, FallingBodyPoolScript.MAX_FALL_AGE, FallingBodyPoolScript.GRAVITY_HEAVY, VoxelRubbleSimScript.GRAVITY, VoxelRubbleSimScript.SLEEP_TIME_REQ, dust_25a, dust_25a_rm]
 	)
 
+	# ==========================================================================
+	# Milestone 25 — Release 25B: BuildingMilestoneStrip (5 Pips, Dugout Dock & Toast)
+	# ==========================================================================
+	var mstrip := main.panel_deck.milestone_strip
+	var strip_ok: bool = (mstrip != null and mstrip._pip_lbls.size() == 5)
+	if strip_ok:
+		var saved_ph25b: int = main.sim.phase
+		main.sim.phase = VoxelTypes.GamePhase.TITLE
+		mstrip.sync_from_sim(main.sim, false, false)
+		var hidden_title: bool = not mstrip.is_strip_visible()
+		main.sim.phase = VoxelTypes.GamePhase.PLAYING
+		mstrip.sync_from_sim(main.sim, false, true)
+		var hidden_modal: bool = not mstrip.is_strip_visible()
+		# Docked Dugout constraint + live milestone progress & toast activation
+		var bms_live := main.sim._ingestor.demo_phases.milestones
+		bms_live.reset()
+		mstrip.sync_from_sim(main.sim, true, false)
+		var vis_play: bool = mstrip.is_strip_visible()
+		var docked_ok: bool = (mstrip._strip_wrap.offset_right <= -420.0)
+		var next_txt_0: String = mstrip.get_next_label_text()
+		var live_evs25b: Array[Dictionary] = []
+		bms_live.evaluate(main.sim.grid, VoxelTypes.GamePhase.PLAYING, false, 15, false, live_evs25b, main.sim.economy, 1, false)
+		mstrip.sync_from_sim(main.sim, true, false)
+		await process_frame
+		var toast_ok: bool = mstrip.is_toast_active() and mstrip.get_completed_count() >= 1
+		mstrip.sync_from_sim(main.sim, false, false)
+		main.sim.phase = saved_ph25b
+		strip_ok = (hidden_title and hidden_modal and vis_play and docked_ok and next_txt_0.contains("0/5") and toast_ok)
+	_check(
+		strip_ok,
+		"M25B BuildingMilestoneStrip: 5 pips, hidden on TITLE/modal, docked right<=-420, next label & toast OK (0 leaks)"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

@@ -189,7 +189,7 @@ func _sync_demo_phase(sim: Variant, out_events: Array[Dictionary], core_hit: boo
 		_demo_core_damaged = true
 	var fin_armed: bool = sim.finisher != null and bool(sim.finisher.armed)
 	var fin_trig: bool = sim.finisher != null and bool(sim.finisher.triggered)
-	demo_phases.evaluate(g, sim.phase, fin_armed, fin_trig, int(sim.stage_max_collapse), _demo_core_damaged, out_events)
+	demo_phases.evaluate(g, sim.phase, fin_armed, fin_trig, int(sim.stage_max_collapse), _demo_core_damaged, out_events, sim.economy, int(sim.stage_number), sim.is_temporary_mode_active())
 
 
 func _ingest_phys_brick_break(

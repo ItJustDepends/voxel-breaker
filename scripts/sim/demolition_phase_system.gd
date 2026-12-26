@@ -4,6 +4,8 @@ extends RefCounted
 ## Release 21C: 6 Emergent Demolition Phases per building (strictly monotonic forward progression).
 ## Pure RefCounted simulation module (zero Node or rendering dependencies).
 
+const BuildingMilestoneSystemScript := preload("res://scripts/sim/building_milestone_system.gd")
+
 enum DemoPhase {
 	BREACH = 0,
 	EXPOSURE = 1,
@@ -41,10 +43,12 @@ const PHASE_COLORS: Array[Color] = [
 ]
 
 var current_phase: int = DemoPhase.BREACH
+var milestones: BuildingMilestoneSystemScript = BuildingMilestoneSystemScript.new()
 
 
 func reset() -> void:
 	current_phase = DemoPhase.BREACH
+	milestones.reset()
 
 
 func evaluate(
@@ -54,7 +58,10 @@ func evaluate(
 	finisher_triggered: bool,
 	max_collapse: int,
 	core_damaged: bool,
-	out_events: Array[Dictionary]
+	out_events: Array[Dictionary],
+	econ: Variant = null,
+	stage_num: int = 1,
+	is_temp_mode: bool = false
 ) -> int:
 	var destroyed_pct: float = 0.0
 	var rem_cores: int = 0
@@ -85,6 +92,10 @@ func evaluate(
 			"hint": PHASE_HINTS[current_phase],
 			"color": PHASE_COLORS[current_phase],
 		})
+	var ms_events: Array[Dictionary] = []
+	if econ != null:
+		ms_events = out_events
+	milestones.evaluate(grid, game_phase, finisher_triggered, max_collapse, core_damaged, ms_events, econ, stage_num, is_temp_mode)
 	return current_phase
 
 
