@@ -136,6 +136,7 @@ func _init() -> void:
 	_test_milestone23d_salvage_workers_and_recovery_loop()
 	_test_milestone25a_slow_burn_physics_and_cadence()
 	_test_milestone25b_building_sub_milestones()
+	_test_milestone25d_slow_burn_e2e_integration()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6134,6 +6135,45 @@ func _test_milestone25b_building_sub_milestones() -> void:
 		and CurrencyLedgerScript.IDS.size() == 5 and EconomyCatalogScript.get_all_entries().size() == 64,
 		"M25B BuildingMilestoneSystem: 5/5 once=%s ids=%s rewards=%s scrap=+%.1f tempZero=%s simReset=%s"
 		% [str(no_dups_ok), str(ids_ok), str(rewards_ok), scrap_gained, str(temp_zero_scrap), str(sim_reset_ok)]
+	)
+
+
+# ==============================================================================
+# 26s. Milestone 25 — Release 25D: Live 120Hz Slow Burn End-to-End Integration
+# ==============================================================================
+func _test_milestone25d_slow_burn_e2e_integration() -> void:
+	print("--- Milestone 25D: Live 120Hz Slow Burn End-to-End Integration ---")
+	var sim_e2e := GameSim.new()
+	sim_e2e.start_new_run()
+	var mgr_e2e := ManagerModeControllerScript.new()
+	mgr_e2e.toggle_mode()
+
+	var saw_ms_ev: bool = false
+	var ms_ev_scrap: float = 0.0
+	for _tk: int in range(3600):
+		mgr_e2e.step_manager_auto_play(sim_e2e, DT)
+		var evs: Array[Dictionary] = sim_e2e.step(DT)
+		for ev: Dictionary in evs:
+			if str(ev.get("type", "")) == "building_milestone_reached":
+				saw_ms_ev = true
+				ms_ev_scrap += float(ev.get("reward_scrap", 0.0))
+		if saw_ms_ev:
+			break
+
+	var ms_live_cnt: int = sim_e2e._ingestor.demo_phases.milestones.get_completed_count()
+	var ledger_ms_scrap: float = float(sim_e2e.economy.ledger.get_account("scrap").source_breakdown.get("milestones", 0.0))
+	sim_e2e.next_stage()
+	sim_e2e.phase = VoxelTypes.GamePhase.PLAYING
+	sim_e2e.step(DT)
+	var ms_after_next: int = sim_e2e._ingestor.demo_phases.milestones.get_completed_count()
+	_assert(
+		saw_ms_ev and ms_live_cnt >= 1 and ms_ev_scrap > 0.0 and ledger_ms_scrap > 0.0
+		and ms_after_next == 0
+		and is_equal_approx(BalanceConfigScript.ASCENSION_SCRAP_BASE, 100_000_000.0)
+		and EconomyCatalogScript.get_all_entries().size() == 64
+		and CurrencyLedgerScript.IDS.size() == 5,
+		"M25D Live 120Hz Slow Burn E2E: milestones=%d evScrap=+%.1f ledgerMilestones=+%.1f resetOnNext=%d"
+		% [ms_live_cnt, ms_ev_scrap, ledger_ms_scrap, ms_after_next]
 	)
 
 
