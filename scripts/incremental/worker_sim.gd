@@ -444,7 +444,7 @@ func _step_loaner_automation(
 		b.vel = SweptPhysics.enforce_speed_and_min_vz(dir * spd, spd)
 		b.radius = VoxelTypes.BALL_RADIUS
 		b.return_gravity = sim.tempo.return_gravity
-		b.dmg_mult = maxf(1.5, float(sim.economy.cached_ball_dmg) * 1.5)
+		b.dmg_mult = maxf(0.55, float(sim.economy.cached_ball_dmg) * 0.55)
 		b.pierce_charges = 0
 		b.meteor = false
 		b.impact_tier = 0
@@ -550,7 +550,7 @@ func _step_ai_batters(
 		maxi(0, counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER])
 		+ maxi(0, counts[VoxelTypes.CrewUnitId.PRO_SLUGGER])
 	)
-	var team_batter_dmg_mult: float = 1.0 + 0.12 * float(total_batter_heads)
+	var team_batter_dmg_mult: float = 1.0 + 0.05 * float(total_batter_heads)
 	var team_batter_spd_mult: float = minf(1.35, 1.0 + 0.12 * float(total_batter_heads) * 0.25)
 	var base_ball_dmg: float = float(econ.cached_ball_dmg)
 	var tempo: VoxelTypes.TempoConfig = sim.tempo
@@ -657,7 +657,7 @@ func _step_ai_batters(
 				target_ball.forecourt_bounces = 0
 				target_ball.split_gen = 0
 				target_ball.return_gravity = tempo.return_gravity
-				target_ball.dmg_mult = maxf(2.0, base_ball_dmg * 2.0 * stack_mult * rank_mult * team_batter_dmg_mult * (2.5 if is_pro else 1.0))
+				target_ball.dmg_mult = maxf(0.65, base_ball_dmg * (0.65 + 0.12 * float(maxi(0, m.stack_count - 1))) * rank_mult * team_batter_dmg_mult * (2.5 if is_pro else 1.0))
 				target_ball.pierce_charges = 1 if is_pro else 0
 				target_ball.meteor = false
 				target_ball.impact_tier = 0
@@ -744,7 +744,7 @@ func _step_pitching_cannons(
 		maxi(0, counts[VoxelTypes.CrewUnitId.ROOKIE_BATTER])
 		+ maxi(0, counts[VoxelTypes.CrewUnitId.PRO_SLUGGER])
 	)
-	var team_batter_dmg_mult: float = 1.0 + 0.12 * float(total_batter_heads)
+	var team_batter_dmg_mult: float = 1.0 + 0.05 * float(total_batter_heads)
 	var team_batter_spd_mult: float = minf(1.35, 1.0 + 0.12 * float(total_batter_heads) * 0.25)
 
 	var twin_mult: float = maxf(1.0, econ.get_twin_cannons_mult())
@@ -774,7 +774,7 @@ func _step_pitching_cannons(
 			dir = Vector3(dir.x, dir.y, -0.55).normalized()
 
 		var spd: float = minf(sim.tempo.outbound_max_speed, sim.tempo.outbound_base_speed * team_batter_spd_mult)
-		var shot_dmg: float = maxf(2.0, float(econ.cached_ball_dmg) * 2.0 * team_batter_dmg_mult * (1.0 + 0.15 * float(n_cannon - 1)) * twin_mult)
+		var shot_dmg: float = maxf(0.65, float(econ.cached_ball_dmg) * (0.65 + 0.14 * float(maxi(0, n_cannon - 1))) * team_batter_dmg_mult * twin_mult)
 		ready_ball.active = true
 		ready_ball.is_split_echo = false
 		ready_ball.echo_life = 0.0

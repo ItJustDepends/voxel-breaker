@@ -209,14 +209,21 @@ static func build_t0_fortified_brick_foundry(grid: VoxelGrid, seed_val: int) -> 
 	_Kit.place_infuser(grid, 31, 4, 54, P.MAT_INFUSER_VOLT)
 	_Kit.place_infuser(grid, 51, 4, 54, P.MAT_INFUSER_FIRE)
 
-	# Reinforce the existing furnace faces and chimney bases against the first crew volley.
+	# Reinforce furnace vaults & chimney bases against chain-blast insta-kills (Release 27B):
+	# Grounded MAT_REINFORCED plinths, inner blast bulkheads (x=16..18 & 45..47) shielding cores
+	# from outer Fuel Barrels & Rocket Tanks, and thick front reinforced furnace shields (z=48..49).
+	grid.fill_box(16, 4, 41, 18, 11, 48, P.MAT_REINFORCED)
+	grid.fill_box(45, 4, 41, 47, 11, 48, P.MAT_REINFORCED)
 	for x in [12, 49]:
-		grid.fill_box(x - 2, 4, 49, x + 3, 10, 49, P.MAT_STONE_MASONRY)
+		grid.fill_box(x - 2, 4, 42, x + 3, 6, 47, P.MAT_REINFORCED)
+		grid.fill_box(x - 2, 4, 48, x + 3, 11, 49, P.MAT_REINFORCED)
 		grid.fill_box(x - 2, 4, 26, x + 3, 12, 26, P.MAT_STONE_MASONRY)
+		grid.fill_box(x - 1, 4, 19, x + 2, 8, 22, P.MAT_REINFORCED)
+	grid.fill_box(30, 4, 35, 33, 8, 38, P.MAT_REINFORCED)
 	grid.fill_box(31, 8, 44, 32, 13, 44, P.MAT_STEEL_REBAR)
 	# 7 Armored-Vault Core Reactors
-	_Kit.place_core_cluster(grid, 12, 7, 44, P.MAT_CORE_CYAN, P.MAT_MAGMA_SLAG, true)        # Front-Left Furnace
-	_Kit.place_core_cluster(grid, 49, 7, 44, P.MAT_CORE_CYAN, P.MAT_MAGMA_SLAG, true)        # Front-Right Furnace
+	_Kit.place_core_cluster(grid, 12, 7, 44, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Front-Left Furnace
+	_Kit.place_core_cluster(grid, 49, 7, 44, P.MAT_CORE_CYAN, P.MAT_REINFORCED, true)        # Front-Right Furnace
 	_Kit.place_core_cluster(grid, 31, 9, 36, P.MAT_CORE_MAGENTA, P.MAT_ARMORED_STEEL, true)  # Casting Hall Core
 	_Kit.place_core_cluster(grid, 12, 9, 20, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Left Smokestack
 	_Kit.place_core_cluster(grid, 49, 9, 20, P.MAT_CORE_CYAN, P.MAT_ARMORED_STEEL, true)     # Right Smokestack

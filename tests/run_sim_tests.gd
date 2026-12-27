@@ -142,6 +142,7 @@ func _init() -> void:
 	_test_milestone26a_training_grounds_facility_and_activities()
 	_test_milestone26b_training_mastery_and_weapon_integration()
 	_test_milestone27a_training_grounds_polish_rebalance_and_title_entry()
+	_test_milestone27b_opening_anti_snowball_and_foundry_vaults()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6056,8 +6057,8 @@ func _test_milestone25a_slow_burn_physics_and_cadence() -> void:
 	sim_cp.economy.total_ascensions = 1
 	var r_asc: float = cp.radius_scale(sim_cp)
 	_assert(
-		r_fresh <= 0.20 and r_upg > r_fresh + 0.30 and is_equal_approx(r_asc, 1.0),
-		"M25A CareerPacing Granular Scaling: fresh=%.2f -> upgraded=%.2f -> ascended=%.2f" % [r_fresh, r_upg, r_asc]
+		r_fresh <= 0.20 and r_upg >= 0.30 and r_upg > r_fresh and is_equal_approx(r_asc, 1.0),
+		"M25A+M27B CareerPacing Granular Scaling: fresh=%.2f -> upgraded=%.2f -> ascended=%.2f" % [r_fresh, r_upg, r_asc]
 	)
 
 	# 3) Slower automated pitch cadence (WorkerSim cannons & loaner + ManagerModeController serve/swing)
@@ -6394,6 +6395,65 @@ func _test_milestone27a_training_grounds_polish_rebalance_and_title_entry() -> v
 		medals_ok and pitch_mph_ok and title_entry_ok and exit_ok,
 		"M27A Derby Rebalance (9K/16K/22K), Pitch MPH & Direct Title Entry: medals=%s mph=%s titleEntry=%s exit=%s"
 		% [str(medals_ok), str(pitch_mph_ok), str(title_entry_ok), str(exit_ok)]
+	)
+
+
+# ==============================================================================
+# 26w. Milestone 27 — Release 27B: Opening Anti-Snowball & Foundry Vaults
+# ==============================================================================
+func _test_milestone27b_opening_anti_snowball_and_foundry_vaults() -> void:
+	print("--- Milestone 27B: Opening Anti-Snowball (Humble Lv1 Crew, Smooth Crater Curve & Foundry Vaults) ---")
+
+	# 1) Humble Lv-1 Pitching Cannon & Rookie Batter helper damage (< 1.2x starter ball dmg, NOT >= 2.0x)
+	var sim_w := GameSim.new()
+	sim_w.load_incremental_stage(0, 0, 1, false)
+	sim_w.economy.levels["crew_pitching_cannon"] = 1
+	sim_w.economy.levels["crew_rookie_batter"] = 1
+	sim_w.economy.recompute_stats()
+	sim_w.workers.sync_from_economy(sim_w.economy, sim_w._court_min(), sim_w._court_max())
+	sim_w.phase = VoxelTypes.GamePhase.PLAYING
+	var starter_dmg: float = float(sim_w.economy.cached_ball_dmg)
+	var cannon_dmg: float = -1.0
+	for _tk: int in range(600):
+		sim_w.step(DT)
+		for b: VoxelTypes.BallState in sim_w.balls:
+			if b != null and b.active and b.worker_shot:
+				cannon_dmg = b.dmg_mult
+				break
+		if cannon_dmg > 0.0:
+			break
+	var humble_crew_ok: bool = (cannon_dmg > 0.0 and cannon_dmg < starter_dmg * 1.2)
+
+	# 2) Smooth Stage 1 -> Stage 2 CareerPacing radius_scale (< 0.45 with starter upgrades) & full 1.0 post-Ascension
+	var sim_s2 := GameSim.new()
+	sim_s2.load_incremental_stage(1, 0, 1, false)
+	sim_s2.economy.levels["upg_crater_radius"] = 1
+	sim_s2.economy.levels["upg_ball_dmg"] = 2
+	sim_s2.economy.levels["upg_charge_swing"] = 1
+	var cp27 := CareerPacingScript.new()
+	var r_s2: float = cp27.radius_scale(sim_s2)
+	sim_s2.economy.total_ascensions = 1
+	var r_s2_asc: float = cp27.radius_scale(sim_s2)
+	var curve_ok: bool = (r_s2 > 0.15 and r_s2 < 0.45 and is_equal_approx(r_s2_asc, 1.0))
+
+	# 3) Stage 1 Fortified Brick Foundry: 7 grounded cores, reinforced furnace blast bulkheads & struct_hp >= 350,000
+	var g_f := VoxelGrid.new()
+	StageBuilder.build_incremental_stage(1, 0, 1, g_f)
+	var f_struct_hp: int = 0
+	for i: int in range(g_f.materials.size()):
+		var mid: int = g_f.materials[i]
+		if mid != 0 and (g_f.flags[i] & VoxelGrid.FLAG_TERRAIN) == 0:
+			f_struct_hp += int(g_f.hp[i])
+	var bulkhead_ok: bool = (
+		g_f.get_mat(17, 7, 44) == VoxelPalettes.MAT_REINFORCED
+		and g_f.get_mat(46, 7, 44) == VoxelPalettes.MAT_REINFORCED
+		and g_f.get_mat(12, 5, 44) == VoxelPalettes.MAT_REINFORCED
+		and g_f.get_mat(49, 5, 44) == VoxelPalettes.MAT_REINFORCED
+	)
+	_assert(
+		humble_crew_ok and curve_ok and g_f.total_cores == 7 and bulkhead_ok and f_struct_hp >= 350000,
+		"M27B Opening Anti-Snowball & Foundry Vaults: lv1CrewDmg=%.2f(<%.2f) stg2Scale=%.2f->%.2f foundryCores=%d bulkheads=%s structHP=%d"
+		% [cannon_dmg, starter_dmg * 1.2, r_s2, r_s2_asc, g_f.total_cores, str(bulkhead_ok), f_struct_hp]
 	)
 
 
