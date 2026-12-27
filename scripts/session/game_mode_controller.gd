@@ -38,6 +38,11 @@ const MODE_NAMES: PackedStringArray = [
 var active_mode: int = Mode.CAREER
 var _career_snapshot: Dictionary = {}
 var _mode_meta: Dictionary = {}
+var _last_training_merge: Dictionary = {}
+
+
+func get_last_training_merge() -> Dictionary:
+	return _last_training_merge.duplicate(true)
 
 
 func get_mode() -> int:
@@ -278,12 +283,26 @@ func exit_to_career(sim: GameSimScript) -> bool:
 		sim.trials.clear()
 	if sim.dps_dummy != null:
 		sim.dps_dummy.reset_stats()
+	var training_rec: Dictionary = {}
+	if active_mode == Mode.BATTING_CAGE and sim.batting_cage != null:
+		training_rec = sim.batting_cage.export_session_records()
 	if sim.batting_cage != null:
 		sim.batting_cage.stop()
 
 	active_mode = Mode.CAREER
 	sim.set_temporary_mode(Mode.CAREER)
 	_restore_career_snapshot(sim)
+	_last_training_merge.clear()
+	var has_training_activity: bool = (
+		int(training_rec.get("bp_hits", 0)) > 0
+		or int(training_rec.get("derby_rounds_completed", 0)) > 0
+		or int(training_rec.get("derby_best_medal", 0)) > 0
+		or int(training_rec.get("derby_best_score", 0)) > 0
+	)
+	if has_training_activity and sim.economy != null and sim.economy.meta != null and sim.economy.meta.training_mastery != null:
+		_last_training_merge = sim.economy.meta.training_mastery.merge_session_records(training_rec)
+		if bool(_last_training_merge.get("unlocked_gold_trail", false)) or sim.economy.meta.training_mastery.mastery_rank >= 3:
+			sim.economy.unlock_cosmetic_trail("gold_bullion")
 	_mode_meta.clear()
 	return true
 

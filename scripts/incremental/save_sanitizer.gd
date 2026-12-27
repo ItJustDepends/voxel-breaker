@@ -10,6 +10,7 @@ extends RefCounted
 ##   bosses, prestige ranks, AutoForeman config, equipment, contracts, and collection data.
 
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
+const TrainingMasteryScript := preload("res://scripts/incremental/training_mastery.gd")
 
 const SAVE_SCHEMA_VERSION: int = 2
 const MAX_UPGRADE_LEVEL_FALLBACK: int = 100000
@@ -425,6 +426,7 @@ static func _sanitize_meta_sections(
 		"build_presets": _sanitize_build_presets(raw_econ.get("build_presets", src.get("build_presets", []))),
 		"crew_roster": _sanitize_crew_roster(raw_econ.get("crew_roster", src.get("crew_roster", {}))),
 		"ascension_history": _sanitize_ascension_history(raw_econ.get("ascension_history", src.get("ascension_history", []))),
+		"training_grounds": TrainingMasteryScript.sanitize_dict(raw_econ.get("training_grounds", src.get("training_grounds", {}))),
 	}
 
 
@@ -478,6 +480,7 @@ static func _build_clean_econ(
 		"build_presets": meta["build_presets"],
 		"crew_roster": meta["crew_roster"],
 		"ascension_history": meta["ascension_history"],
+		"training_grounds": meta["training_grounds"],
 		"levels": meta["levels"],
 	}
 

@@ -102,6 +102,7 @@ func _run_all() -> void:
 	_test_q_milestone19_synergies_save_hardening()
 	_test_r_milestone20_qol_save_hardening()
 	_test_s_milestone22_heart_and_soul_save_hardening()
+	_test_t_milestone26b_training_mastery_save_hardening()
 
 	# Clean up all isolated files and restore SaveManager default path
 	SaveManagerScript.clear_save_path_override()
@@ -2620,6 +2621,83 @@ func _test_s_milestone22_heart_and_soul_save_hardening() -> void:
 		and sim_pre.economy.meta.crew_roster.get_roster().is_empty()
 		and sim_pre.economy.meta.ascension_history.is_empty(),
 		"(s3) Pre-M22 save missing crew_roster & ascension_history loads with clean empty defaults"
+	)
+
+
+# ==============================================================================
+# (t) Milestone 26B Training Grounds Mastery Save Hardening & Ascension Persistence
+# ==============================================================================
+func _test_t_milestone26b_training_mastery_save_hardening() -> void:
+	_reset_isolated()
+	var now_i: int = int(Time.get_unix_time_from_system())
+
+	# (t1) Round-trip of "training_grounds" & survival across Ascension
+	var sim_t := MockSim.new()
+	sim_t.economy.meta.training_mastery.merge_session_records({
+		"bp_hits": 60, "bp_sweet_spots": 22, "bp_best_streak": 14, "bp_best_score": 4800,
+		"derby_rounds_completed": 2, "derby_best_score": 11500, "derby_best_distance_ft": 472.5,
+		"derby_best_voxels": 340, "derby_best_medal": 3,
+	})
+	sim_t.economy.scrap = 200_000_000.0
+	sim_t.economy.lifetime_scrap = 200_000_000.0
+	sim_t.economy.perform_ascension()
+	SaveManagerScript.save_game(sim_t, null)
+
+	var sim_t2 := MockSim.new()
+	var load_t: Dictionary = SaveManagerScript.load_game(sim_t2, null)
+	var tm2: Variant = sim_t2.economy.meta.training_mastery
+	_assert(
+		bool(load_t.get("loaded", false))
+		and tm2.mastery_rank == 3 and tm2.bp_total_hits == 60
+		and tm2.derby_best_medal == 3 and tm2.derby_best_score == 11500
+		and is_equal_approx(tm2.derby_best_distance_ft, 472.5),
+		"(t1) M26B training_grounds round-trips cleanly and survives Ascension (rank=%d hits=%d medal=%d)"
+		% [tm2.mastery_rank, tm2.bp_total_hits, tm2.derby_best_medal]
+	)
+
+	# (t2) Toxic negative / NaN / absurdly tampered rank, medal & distance fields clamped cleanly
+	var tox_e: Dictionary = sim_t.economy.to_dict()
+	tox_e["training_grounds"] = {
+		"bp_total_hits": -999,
+		"bp_total_sweet_spots": "NaN",
+		"bp_best_streak": -40,
+		"bp_best_score": -100,
+		"derby_rounds_completed": -5,
+		"derby_best_score": 999999999999,
+		"derby_best_distance_ft": 99999.0,
+		"derby_best_voxels": -12,
+		"derby_best_medal": 99,
+		"mastery_rank": 99,
+	}
+	var tox_val: Dictionary = SaveManagerScript.validate_import_string(
+		SaveManagerScript.export_save_string({"schema": 2, "saved_unix": float(now_i), "economy": tox_e})
+	)
+	var san_e: Dictionary = (tox_val.get("payload", {}) as Dictionary).get("economy", {}) as Dictionary
+	var san_tg: Dictionary = san_e.get("training_grounds", {}) as Dictionary
+	_assert(
+		bool(tox_val.get("valid", false))
+		and int(san_tg.get("bp_total_hits", -1)) == 0
+		and int(san_tg.get("derby_best_medal", 99)) <= 3
+		and float(san_tg.get("derby_best_distance_ft", 9999.0)) <= 2000.0
+		and int(san_tg.get("mastery_rank", 99)) <= 5,
+		"(t2) M26B Toxic training_grounds (neg/NaN/tampered rank/medal/dist) sanitized cleanly"
+	)
+
+	# (t3) Pre-M26B save missing training_grounds loads cleanly at Rank 0
+	var pre_e: Dictionary = sim_t.economy.to_dict()
+	pre_e.erase("training_grounds")
+	var pre_payload: Dictionary = {
+		"schema": 2, "saved_unix": float(now_i), "stage_number": 2,
+		"material_tier": 1, "high_score": 500, "economy": pre_e,
+	}
+	_write_text(TEST_SAVE_PATH, JSON.stringify(SaveManagerScript.wrap_envelope(pre_payload, now_i), "", true))
+	var sim_pre := MockSim.new()
+	var res_pre: Dictionary = SaveManagerScript.load_game(sim_pre, null)
+	_assert(
+		bool(res_pre.get("loaded", false))
+		and sim_pre.economy.meta.training_mastery.mastery_rank == 0
+		and sim_pre.economy.meta.training_mastery.bp_total_hits == 0,
+		"(t3) Pre-M26B save missing training_grounds loads cleanly at Rank 0"
 	)
 
 

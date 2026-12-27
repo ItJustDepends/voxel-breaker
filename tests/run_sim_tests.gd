@@ -80,6 +80,7 @@ const SalvageSystemScript := preload("res://scripts/sim/salvage_system.gd")
 const CareerPacingScript := preload("res://scripts/sim/career_pacing.gd")
 const BuildingMilestoneSystemScript := preload("res://scripts/sim/building_milestone_system.gd")
 const TrainingGroundsActivitiesScript := preload("res://scripts/sim/training_grounds_activities.gd")
+const TrainingMasteryScript := preload("res://scripts/incremental/training_mastery.gd")
 
 const DT: float = 1.0 / 120.0
 const TEST_SAVE_PATH := "user://qa_sim_save_isolated.json"
@@ -139,6 +140,7 @@ func _init() -> void:
 	_test_milestone25b_building_sub_milestones()
 	_test_milestone25d_slow_burn_e2e_integration()
 	_test_milestone26a_training_grounds_facility_and_activities()
+	_test_milestone26b_training_mastery_and_weapon_integration()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6297,6 +6299,59 @@ func _test_milestone26a_training_grounds_facility_and_activities() -> void:
 		and derby_reset_ok and exit_ok and lab_default_ok,
 		"M26A Home Run Derby & Lab Parity: done=%s medal=%d(exp=%d) best=%d reset=%s exitCareer=%s labDefault=%s"
 		% [str(saw_derby_done), derby_ev_medal, exp_medal, int(rec_export.get("derby_best_score", 0)), str(derby_reset_ok), str(exit_ok), str(lab_default_ok)]
+	)
+
+
+# ==============================================================================
+# 26u. Milestone 26 — Release 26B: TrainingMastery Ladder & WeaponSolver Integration
+# ==============================================================================
+func _test_milestone26b_training_mastery_and_weapon_integration() -> void:
+	print("--- Milestone 26B: TrainingMastery (Rank 0..5 Ladder, Zero-Drift Rank 0 & WeaponSolver Hook) ---")
+	var tm := TrainingMasteryScript.new()
+	var r0_ok: bool = (
+		tm.mastery_rank == 0
+		and is_equal_approx(tm.get_swing_power_mult(), 1.0)
+		and is_equal_approx(tm.get_manual_scrap_mult(), 1.0)
+		and is_equal_approx(tm.get_sweet_spot_bonus_sec(), 0.0)
+	)
+	tm.merge_session_records({"bp_hits": 10})
+	var r1_ok: bool = (tm.mastery_rank == 1 and is_equal_approx(tm.get_swing_power_mult(), 1.02) and is_equal_approx(tm.get_sweet_spot_bonus_sec(), 0.002))
+	tm.merge_session_records({"bp_hits": 15})
+	var r2_ok: bool = (tm.mastery_rank == 2 and is_equal_approx(tm.get_swing_power_mult(), 1.04) and is_equal_approx(tm.get_manual_scrap_mult(), 1.03))
+	tm.merge_session_records({"bp_hits": 25, "derby_best_medal": 3, "derby_best_score": 12500})
+	var s3: Dictionary = tm.get_rank_summary()
+	var r3_ok: bool = (tm.mastery_rank == 3 and bool(s3.get("unlocks_gold_trail", false)) and is_equal_approx(tm.get_swing_power_mult(), 1.06) and is_equal_approx(tm.get_manual_scrap_mult(), 1.05))
+	tm.merge_session_records({"bp_hits": 50})
+	var r4_ok: bool = (tm.mastery_rank == 4 and is_equal_approx(tm.get_swing_power_mult(), 1.08) and is_equal_approx(tm.get_sweet_spot_bonus_sec(), 0.004))
+	tm.merge_session_records({"bp_hits": 100})
+	var s5: Dictionary = tm.get_rank_summary()
+	var r5_ok: bool = (
+		tm.mastery_rank == 5
+		and bool(s5.get("hall_of_fame", false))
+		and str(s5.get("rank_title", "")) == "HALL OF FAME"
+		and is_equal_approx(tm.get_swing_power_mult(), 1.10)
+		and is_equal_approx(tm.get_manual_scrap_mult(), 1.08)
+		and is_equal_approx(tm.get_sweet_spot_bonus_sec(), 0.005)
+	)
+
+	# Live WeaponSolver integration via EquipmentEffectSystem (Rank 0 = 1.0/0.0; Rank 5 = 1.10/0.005)
+	var sim_tm := GameSim.new()
+	sim_tm.load_incremental_stage(0, 0, 1, false)
+	sim_tm.step(DT)
+	var ws_r0_ok: bool = (
+		is_equal_approx(sim_tm.weapon_solver._training_power_mult, 1.0)
+		and is_equal_approx(sim_tm.weapon_solver._training_sweet_bonus_sec, 0.0)
+	)
+	sim_tm.economy.meta.training_mastery.merge_session_records({"bp_hits": 200, "derby_best_medal": 3})
+	sim_tm.step(DT)
+	var ws_r5_ok: bool = (
+		is_equal_approx(sim_tm.weapon_solver._training_power_mult, 1.10)
+		and is_equal_approx(sim_tm.weapon_solver._training_sweet_bonus_sec, 0.005)
+	)
+	_assert(
+		r0_ok and r1_ok and r2_ok and r3_ok and r4_ok and r5_ok and ws_r0_ok and ws_r5_ok,
+		"M26B TrainingMastery & WeaponSolver: ranks(0..5)=%s/%s/%s/%s/%s/%s ws(R0/R5)=%s/%s"
+		% [str(r0_ok), str(r1_ok), str(r2_ok), str(r3_ok), str(r4_ok), str(r5_ok), str(ws_r0_ok), str(ws_r5_ok)]
 	)
 
 

@@ -58,6 +58,8 @@ var _leg_wrecking_ball: bool = false
 var _leg_bell_ringer: bool = false
 var _leg_dmg_mult: float = 1.0
 var _demo_derby_hits: int = 0
+var _training_power_mult: float = 1.0
+var _training_sweet_bonus_sec: float = 0.0
 
 # Hold-to-Charge Swing state (0.0..1.0, tiers 0..3)
 var charge_held: bool = false
@@ -636,7 +638,7 @@ func _grade_swing_hit_3d(
 	var rel_x: float = clampf((eval_pos.x - strike_center.x) / maxf(0.1, extents.x), -1.0, 1.0)
 	var rel_y: float = clampf((eval_pos.y - strike_center.y) / maxf(0.1, extents.y), -1.0, 1.0)
 	var radial_sq: float = rel_x * rel_x + rel_y * rel_y
-	var sweet_win: float = tempo.sweet_spot_window if tempo != null else config.sweet_spot_window
+	var sweet_win: float = (tempo.sweet_spot_window if tempo != null else config.sweet_spot_window) + _training_sweet_bonus_sec
 	var good_win: float = tempo.good_window if tempo != null else config.good_window
 	var grade: int = VoxelTypes.HitGrade.GOOD
 	if absf(t_err) <= sweet_win:
@@ -822,7 +824,7 @@ func _try_resolve_swing_hit_3d(
 		ball.pierce_charges += 2
 		ball.armor_pen_mult = maxf(ball.armor_pen_mult, 1.35)
 	var derby_dmg_m: float = 1.50 if is_demo_derby else 1.0
-	ball.dmg_mult = _swing_power_scale * maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult) * _leg_dmg_mult * derby_dmg_m)
+	ball.dmg_mult = _swing_power_scale * maxf(1.0, charge_dmg_mult * maxf(1.0, player_power_mult) * _leg_dmg_mult * derby_dmg_m * _training_power_mult)
 	ball.return_gravity = tempo.return_gravity if tempo != null else 13.0
 	ball.pos = Vector3(eval_pos.x, eval_pos.y, minf(eval_pos.z, strike_z - 0.05))
 	ball.speed = minf(out_speed, speed_cap)
@@ -874,6 +876,11 @@ func set_legendary_context(econ: Variant, combo_val: int = 0, active_balls: int 
 		show_m = 1.0 + clampf(float(maxi(0, combo_val)) * 0.008 + fev * 0.04 + float(frz) * 0.12, 0.0, 0.45)
 	var ud_m: float = 1.65 if (econ.has_legendary_effect("lone_ball_bonus") and active_balls == 1) else 1.0
 	_leg_dmg_mult = acc_m * show_m * ud_m
+
+
+func set_training_mastery_bonus(power_mult: float, sweet_bonus_sec: float) -> void:
+	_training_power_mult = clampf(power_mult, 1.0, 1.25)
+	_training_sweet_bonus_sec = clampf(sweet_bonus_sec, 0.0, 0.015)
 
 
 func _apply_archetype_and_element_effects(

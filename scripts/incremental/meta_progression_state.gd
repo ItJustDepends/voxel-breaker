@@ -18,6 +18,7 @@ const CollectionTrackerScript := preload("res://scripts/incremental/collection_t
 const CharacterSystemScript := preload("res://scripts/incremental/character_system.gd")
 const EconomyCatalogScript := preload("res://scripts/incremental/economy_catalog.gd")
 const CrewRosterSystemScript := preload("res://scripts/incremental/crew_roster_system.gd")
+const TrainingMasteryScript := preload("res://scripts/incremental/training_mastery.gd")
 
 const MAX_PINNED_UPGRADES: int = 2
 const MAX_BUILD_PRESETS: int = 3
@@ -77,10 +78,14 @@ var build_presets: Array[Dictionary] = []
 var crew_roster: CrewRosterSystemScript
 var ascension_history: Array[Dictionary] = []
 
+# M26: Permanent Optional Training Grounds Mastery (survives Ascensions)
+var training_mastery: TrainingMasteryScript
+
 
 func _init() -> void:
 	collection = CollectionTrackerScript.new()
 	crew_roster = CrewRosterSystemScript.new()
+	training_mastery = TrainingMasteryScript.new()
 
 
 func reset_all() -> void:
@@ -107,6 +112,8 @@ func reset_all() -> void:
 		collection.reset()
 	if crew_roster != null:
 		crew_roster.reset()
+	if training_mastery != null:
+		training_mastery.reset()
 
 
 # --- M4: Stage Personal Records & Cosmetic Trails ---
@@ -545,6 +552,7 @@ func write_to_dict(out: Dictionary) -> void:
 	out["build_presets"] = build_presets.duplicate(true)
 	out["crew_roster"] = crew_roster.to_dict() if crew_roster != null else {}
 	out["ascension_history"] = ascension_history.duplicate(true)
+	out["training_grounds"] = training_mastery.to_dict() if training_mastery != null else {}
 
 
 func load_from_dict(d: Dictionary) -> void:
@@ -601,6 +609,10 @@ func _load_m22_heart(d: Dictionary) -> void:
 				break
 			if item is Dictionary:
 				ascension_history.append(_sanitize_asc_run(item as Dictionary))
+	if training_mastery == null:
+		training_mastery = TrainingMasteryScript.new()
+	var tg_v: Variant = d.get("training_grounds", {})
+	training_mastery.from_dict(tg_v as Dictionary if tg_v is Dictionary else {})
 
 
 func toggle_pin_upgrade(id: String) -> bool:

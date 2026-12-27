@@ -11,6 +11,7 @@ const CinematicsScript := preload("res://scripts/view/destruction_cinematics.gd"
 const BalCfgScript := preload("res://scripts/config/balance_config.gd")
 const SalvageViewScript := preload("res://scripts/view/salvage_worker_view.gd")
 const TitleDioramaScript := preload("res://scripts/view/title_diorama_view.gd")
+const TrainingViewScript := preload("res://scripts/view/training_grounds_view.gd")
 
 var _built: bool = false
 var _tier: int = 0
@@ -24,6 +25,7 @@ var _radar_pivots: Array[Node3D] = []
 var _holo_mats: Array[StandardMaterial3D] = []
 var _salvage_view: SalvageViewScript = null
 var _title_diorama: TitleDioramaScript = null
+var _training_view: TrainingViewScript = null
 
 
 func _ready() -> void:
@@ -111,6 +113,8 @@ func sync_m17_frame(sim: GameSim, dt: float, vfx: DebrisVfx, aud: AudioManager) 
 	if _title_diorama != null:
 		var rm: bool = bool(vfx.get("_reduced_motion")) if vfx != null else false
 		_title_diorama.sync_for_phase(sim.phase, dt, rm)
+	if _training_view != null:
+		_training_view.sync_from_sim(sim, dt)
 
 
 func get_salvage_worker_view() -> SalvageViewScript:
@@ -121,6 +125,11 @@ func get_salvage_worker_view() -> SalvageViewScript:
 func get_title_diorama_view() -> TitleDioramaScript:
 	_ensure_built()
 	return _title_diorama
+
+
+func get_training_grounds_view() -> TrainingViewScript:
+	_ensure_built()
+	return _training_view
 
 
 func _ensure_built() -> void:
@@ -149,6 +158,9 @@ func _ensure_built() -> void:
 	_title_diorama = TitleDioramaScript.new()
 	_title_diorama.name = "TitleDioramaView"
 	add_child(_title_diorama)
+	_training_view = TrainingViewScript.new()
+	_training_view.name = "TrainingGroundsView"
+	add_child(_training_view)
 	set_tier(_tier)
 
 

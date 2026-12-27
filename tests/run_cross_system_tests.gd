@@ -68,6 +68,7 @@ func _run_all() -> void:
 	_test_10_clubhouse_3d_sandbox_isolation(bridge)
 	_test_11_stage_editor_test_isolation(bridge)
 	_test_12_batting_cage_career_isolation(bridge)
+	_test_13_training_grounds_mastery_merge_and_career_isolation(bridge)
 
 	bridge.clear_test_cloud_store()
 	bridge.queue_free()
@@ -825,4 +826,60 @@ func _test_12_batting_cage_career_isolation(bridge: SteamBridgeScript) -> void:
 		and is_equal_approx(sim_disk.economy.scrap, career_scrap)
 		and sim_disk.stage_number == career_stage,
 		"Scenario 12 (M20 Batting Cage Career Isolation): slow-mo/unlim/synergy/gear sandboxed; Career save, gear & synergies 100%% untouched"
+	)
+
+
+# ==============================================================================
+# Scenario 13: M26B Training Grounds Mastery Merge + 100% Career Isolation
+# ==============================================================================
+func _test_13_training_grounds_mastery_merge_and_career_isolation(bridge: Node) -> void:
+	SaveManagerScript.reset_save(null)
+	var sim := GameSimScript.new()
+	var mode_ctrl := GameModeControllerScript.new()
+	var persist := PersistenceCoordinatorScript.new()
+
+	sim.load_incremental_stage(2, 0, 1, false)
+	sim.economy.scrap = 5000.0
+	sim.economy.run_scrap = 5000.0
+	sim.economy.lifetime_scrap = 5000.0
+	sim.economy.levels["crew_rookie_batter"] = 2
+	sim.economy.recompute_stats()
+	var career_stage: int = sim.stage_number
+	var career_scrap: float = sim.economy.scrap
+	var career_crew: int = sim.economy.get_total_crew_count()
+
+	# 1) Pure Demolition Lab visit must leave TrainingMastery completely untouched
+	mode_ctrl.enter_batting_cage(sim, 0, 2)
+	sim.economy.scrap = 999999.0
+	mode_ctrl.exit_to_career(sim)
+	var lab_untouched_ok: bool = (
+		sim.economy.meta.training_mastery.mastery_rank == 0
+		and sim.economy.meta.training_mastery.bp_total_hits == 0
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+	)
+
+	# 2) Training Grounds Practice/Derby visit merges Mastery & unlocks "gold_bullion" while keeping Career 100% isolated
+	mode_ctrl.enter_batting_cage(sim, 0, 0)
+	sim.batting_cage.activities.bp_hits = 52
+	sim.batting_cage.activities.bp_sweet_spots = 20
+	sim.batting_cage.activities.bp_best_streak = 12
+	sim.batting_cage.activities.derby_best_medal = 3
+	sim.batting_cage.activities.derby_best_score = 12400
+	sim.economy.scrap = 777777.0
+	sim.economy.levels["crew_rookie_batter"] = 99
+	mode_ctrl.exit_to_career(sim)
+	var merge_info: Dictionary = mode_ctrl.get_last_training_merge()
+	persist.save_career(sim, bridge, true, false)
+
+	var tm := sim.economy.meta.training_mastery
+	_assert(
+		lab_untouched_ok
+		and mode_ctrl.is_career_mode()
+		and sim.stage_number == career_stage
+		and is_equal_approx(sim.economy.scrap, career_scrap)
+		and sim.economy.get_total_crew_count() == career_crew
+		and tm.mastery_rank == 3 and tm.bp_total_hits == 52 and tm.derby_best_medal == 3
+		and sim.economy.meta.unlocked_trails.has("gold_bullion")
+		and int(merge_info.get("new_rank", 0)) == 3,
+		"Scenario 13 (M26B Training Grounds Mastery Merge & Career Isolation): Lab untouched, BP/Derby merged Rank=3 + gold_bullion, Career Scrap/Stage/Crew 100%% isolated"
 	)

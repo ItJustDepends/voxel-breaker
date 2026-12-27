@@ -2388,6 +2388,55 @@ func _run_all() -> void:
 		"M25B BuildingMilestoneStrip: 5 pips, hidden on TITLE/modal, docked right<=-420, next label & toast OK (0 leaks)"
 	)
 
+	# ==========================================================================
+	# Milestone 26 — Release 26B: TrainingGroundsView (3D Facility, Pitching Machine & Scoreboard)
+	# ==========================================================================
+	var tg_view: Node3D = dugout23d.get_training_grounds_view() if dugout23d != null else null
+	var tg_ok: bool = (tg_view != null)
+	if tg_ok:
+		var saved_ph26: int = main.sim.phase
+		main.sim.phase = VoxelTypes.GamePhase.TITLE
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var hidden_title26: bool = not tg_view.is_facility_visible()
+		main.sim.phase = VoxelTypes.GamePhase.PLAYING
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var hidden_career26: bool = not tg_view.is_facility_visible()
+		# Demolition Lab must keep TrainingGroundsView hidden
+		main.mode_ctrl.enter_batting_cage(main.sim, 0, 2)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var hidden_lab26: bool = not tg_view.is_facility_visible()
+		# Batting Practice shows facility, ramps machine spin on pitch_windup_t, updates 4 scoreboard lines
+		main.sim.batting_cage.set_activity(main.sim, 0)
+		main.sim.batting_cage.activities.pitch_windup_t = 0.0
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var vis_bp26: bool = tg_view.is_facility_visible()
+		var spin_idle: float = tg_view.get_machine_wheel_spin()
+		main.sim.batting_cage.activities.pitch_windup_t = 1.0
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var spin_windup: float = tg_view.get_machine_wheel_spin()
+		var bp_lines: PackedStringArray = tg_view.get_scoreboard_lines()
+		# Home Run Derby keeps facility visible and updates scoreboard header
+		main.sim.batting_cage.set_activity(main.sim, 1)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var vis_derby26: bool = tg_view.is_facility_visible()
+		var db_lines: PackedStringArray = tg_view.get_scoreboard_lines()
+		main.mode_ctrl.exit_to_career(main.sim)
+		main.sim.phase = saved_ph26
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var hidden_after26: bool = not tg_view.is_facility_visible()
+		tg_ok = (
+			hidden_title26 and hidden_career26 and hidden_lab26
+			and vis_bp26 and vis_derby26 and hidden_after26
+			and spin_windup > spin_idle + 10.0
+			and bp_lines.size() == 4 and bp_lines[0].to_upper().contains("BATTING PRACTICE")
+			and db_lines.size() == 4 and db_lines[0].to_upper().contains("HOME RUN DERBY")
+		)
+	await process_frame
+	_check(
+		tg_ok,
+		"M26B TrainingGroundsView: hidden(Title/Career/Lab), visible(BP/Derby), wheelSpin ramp & 4-line Label3D scoreboard OK (0 leaks)"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

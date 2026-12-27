@@ -63,6 +63,9 @@ func step_legendary_equipment(sim: Variant, dt: float, out_events: Array[Diction
 	sim.player.set_move_speed_mult(sim.economy.cached_move_speed_mult)
 	if sim.weapon_solver != null:
 		sim.weapon_solver.set_legendary_context(sim.economy, sim.combo, sim.active_ball_count)
+		if sim.economy.meta != null and sim.economy.meta.training_mastery != null:
+			var tm: Variant = sim.economy.meta.training_mastery
+			sim.weapon_solver.set_training_mastery_bonus(tm.get_swing_power_mult(), tm.get_sweet_spot_bonus_sec())
 	if sim.economy.meta != null and sim.economy.meta.crew_roster != null:
 		for uid: int in range(mini(6, sim.economy.unit_counts.size())):
 			var cnt: int = sim.economy.unit_counts[uid]
