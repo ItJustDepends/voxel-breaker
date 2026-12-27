@@ -81,17 +81,19 @@ func sync_from_sim(sim: GameSim, dugout_docked: bool, suppressed: bool = false) 
 		if _toast_wrap != null:
 			_toast_wrap.offset_right = right_off
 
+	var in_cage: bool = sim != null and sim.batting_cage != null and sim.batting_cage.active
+	var hide_all: bool = suppressed or in_cage
 	var valid_phase: bool = sim != null and (
 		sim.phase == VoxelTypes.GamePhase.SERVE
 		or sim.phase == VoxelTypes.GamePhase.PLAYING
 		or sim.phase == VoxelTypes.GamePhase.EXPANDING
 	)
 	var has_sys: bool = valid_phase and sim._ingestor != null and sim._ingestor.demo_phases != null and sim._ingestor.demo_phases.milestones != null
-	var show_strip: bool = has_sys and not suppressed
+	var show_strip: bool = has_sys and not hide_all
 	if _strip_wrap.visible != show_strip:
 		_strip_wrap.visible = show_strip
 	if not show_strip:
-		if suppressed and _toast_active:
+		if hide_all and _toast_active:
 			_toast_timer = 0.0
 			_toast_active = false
 			if _toast_wrap != null:

@@ -141,6 +141,7 @@ func _init() -> void:
 	_test_milestone25d_slow_burn_e2e_integration()
 	_test_milestone26a_training_grounds_facility_and_activities()
 	_test_milestone26b_training_mastery_and_weapon_integration()
+	_test_milestone27a_training_grounds_polish_rebalance_and_title_entry()
 	_test_wave1_polish_and_architecture_hygiene()
 	_test_50_ball_storm_tier3_peak_benchmark()
 
@@ -6352,6 +6353,47 @@ func _test_milestone26b_training_mastery_and_weapon_integration() -> void:
 		r0_ok and r1_ok and r2_ok and r3_ok and r4_ok and r5_ok and ws_r0_ok and ws_r5_ok,
 		"M26B TrainingMastery & WeaponSolver: ranks(0..5)=%s/%s/%s/%s/%s/%s ws(R0/R5)=%s/%s"
 		% [str(r0_ok), str(r1_ok), str(r2_ok), str(r3_ok), str(r4_ok), str(r5_ok), str(ws_r0_ok), str(ws_r5_ok)]
+	)
+
+
+# ==============================================================================
+# 26v. Milestone 27 — Release 27A: Rebalanced Derby (9K/16K/22K), Pitch MPH & Title Entry
+# ==============================================================================
+func _test_milestone27a_training_grounds_polish_rebalance_and_title_entry() -> void:
+	print("--- Milestone 27A: Rebalanced Derby (9K/16K/22K), Pitch Radar MPH & Direct Title Entry ---")
+	var medals_ok: bool = (
+		TrainingGroundsActivitiesScript.MEDAL_BRONZE_SCORE == 9000
+		and TrainingGroundsActivitiesScript.MEDAL_SILVER_SCORE == 16000
+		and TrainingGroundsActivitiesScript.MEDAL_GOLD_SCORE == 22000
+		and TrainingGroundsActivitiesScript.compute_derby_medal(8999) == 0
+		and TrainingGroundsActivitiesScript.compute_derby_medal(9000) == 1
+		and TrainingGroundsActivitiesScript.compute_derby_medal(16000) == 2
+		and TrainingGroundsActivitiesScript.compute_derby_medal(22000) == 3
+	)
+	var pitch_mph_ok: bool = (TrainingGroundsActivitiesScript.PITCH_TYPES.size() == 4)
+	for pt: Dictionary in TrainingGroundsActivitiesScript.PITCH_TYPES:
+		if int(pt.get("mph", 0)) < 65:
+			pitch_mph_ok = false
+
+	# Direct entry from GamePhase.TITLE transitions immediately to PLAYING with emergence_timer == 0.0
+	var sim_t27 := GameSim.new()
+	sim_t27.load_incremental_stage(0, 0, 1, false)
+	sim_t27.phase = VoxelTypes.GamePhase.TITLE
+	sim_t27.emergence_timer = 1.5
+	var mc_t27 := GameModeControllerScript.new()
+	var ent_res: Dictionary = mc_t27.enter_batting_cage(sim_t27, 0, BattingCageStateScript.Activity.BATTING_PRACTICE)
+	var snap_bp: Dictionary = sim_t27.batting_cage.get_snapshot()
+	var title_entry_ok: bool = (
+		bool(ent_res.get("ok", false))
+		and sim_t27.phase == VoxelTypes.GamePhase.PLAYING
+		and is_equal_approx(sim_t27.emergence_timer, 0.0)
+		and int(snap_bp.get("pitch_speed_mph", 0)) >= 65
+	)
+	var exit_ok: bool = mc_t27.exit_to_career(sim_t27) and mc_t27.is_career_mode()
+	_assert(
+		medals_ok and pitch_mph_ok and title_entry_ok and exit_ok,
+		"M27A Derby Rebalance (9K/16K/22K), Pitch MPH & Direct Title Entry: medals=%s mph=%s titleEntry=%s exit=%s"
+		% [str(medals_ok), str(pitch_mph_ok), str(title_entry_ok), str(exit_ok)]
 	)
 
 

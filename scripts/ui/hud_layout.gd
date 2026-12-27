@@ -36,22 +36,25 @@ func sync(h, sim: GameSim, live: bool, events: Array[Dictionary]) -> void:
 	n.sync_priority()
 	var headline: bool = n.stage_message_active() or n._summary_active or n._unlock_active
 	var busy: bool = h._focus_blocked or h._photo_mode or docked or headline
-	var help: bool = not cinematic and not minimal and not busy
+	var in_baseball: bool = sim != null and sim.batting_cage != null and sim.batting_cage.active and sim.batting_cage.activity != 2
+	var help: bool = not cinematic and not minimal and not busy and not in_baseball
 	var c: Dictionary = h._c
-	h._shop_btn.visible = not docked
+	h._shop_btn.visible = not docked and not in_baseball
 	h._xh_root.visible = combat and live and not busy
-	h._top_bar.visible = not h._photo_mode and sim.phase != VoxelTypes.GamePhase.TITLE and (not cinematic or docked)
-	h._popups.visible = not cinematic and not h._photo_mode and not headline
-	h._contract_card.visible = not cinematic and not minimal and not h._photo_mode and not headline
-	h._onboarding.update_from_sim(sim, events, live, not help, false, h._mgr_mode)
+	h._top_bar.visible = not in_baseball and not h._photo_mode and sim.phase != VoxelTypes.GamePhase.TITLE and (not cinematic or docked)
+	h._popups.visible = not in_baseball and not cinematic and not h._photo_mode and not headline
+	h._contract_card.visible = not in_baseball and not cinematic and not minimal and not h._photo_mode and not headline
+	if in_baseball:
+		n.hide_stage_banner(true)
+	h._onboarding.update_from_sim(sim, events, live, in_baseball or not help, false, h._mgr_mode)
 	var guide: bool = h._onboarding.is_guide_visible()
 	n.set_guide_visible(guide)
 	var fighting := sim.phase == VoxelTypes.GamePhase.PLAYING and (sim.active_ball_count > 0 or sim.combo >= 2)
-	h._contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, live, docked, fighting or (docked and not detailed), guide)
-	h._overlays.sync_serve_hint(help and combat and not n._callout_active, guide)
+	h._contract_card.update_from_snapshot(sim.contracts.get_ui_snapshot() if sim.contracts != null else {}, live, docked, fighting or (docked and not detailed), guide or in_baseball)
+	h._overlays.sync_serve_hint(not in_baseball and help and combat and not n._callout_active, guide)
 	h._overlays._sweet_cue.visible = combat and not cinematic and not busy and h._overlays._last_sweet_cue == 1
-	Notifications.sync_pinned_tracker(h._pin_refs, sim.economy, live and help and not guide and not h._temp_mode)
-	h._overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), live, busy or cinematic)
+	Notifications.sync_pinned_tracker(h._pin_refs, sim.economy, not in_baseball and live and help and not guide and not h._temp_mode)
+	h._overlays.sync_boss_and_modifier(sim.get_boss_snapshot(), sim.get_active_modifier(), live, in_baseball or busy or cinematic)
 	scrap_header.visible = detailed and not docked
 	h._scrap_rate_val.visible = not minimal and (detailed or (sim.economy != null and sim.economy.ema_scrap_per_sec > 0.0))
 	stage_panel.visible = detailed and not docked and not headline

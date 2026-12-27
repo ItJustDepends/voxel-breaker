@@ -2502,6 +2502,74 @@ func _run_all() -> void:
 		"M26C 3-Tab THE TRAINING GROUNDS UI: default BP entry, grade/mastery, Derby summary/reset, Lab telemetry & Career exit OK (0 leaks)"
 	)
 
+	# ==========================================================================
+	# Milestone 27 — Release 27A: Title Direct Entry, Career/Baseball HUD Separation,
+	# Ballpark Character (10 Turf Strips, 8 Bleacher Rows, Radar MPH) & 9K/16K/22K Derby
+	# ==========================================================================
+	var m27a_ok: bool = (tg_panel != null and tg_view != null)
+	if m27a_ok:
+		var saved_ph27: int = main.sim.phase
+		main.sim.phase = VoxelTypes.GamePhase.TITLE
+		main.hud._overlays.training_grounds_requested.emit()
+		await process_frame
+		main.hud.update_from_sim(main.sim, [])
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		tg_view.sync_from_sim(main.sim, 0.05)
+
+		var title_launch_ok: bool = (
+			main.sim.phase == VoxelTypes.GamePhase.PLAYING
+			and tg_panel.is_cage_active()
+			and tg_panel.get_active_tab() == 0
+			and tg_view.is_facility_visible()
+		)
+		var ballpark_ok: bool = (
+			tg_view.get_turf_strip_count() == 10
+			and tg_view.get_bleacher_row_count() == 8
+			and tg_view.get_radar_text().to_upper().contains("MPH")
+		)
+		var hud_sep_bp_ok: bool = (
+			not main.hud._top_bar.visible
+			and not main.hud._contract_card.visible
+			and not main.hud._popups.visible
+			and not main.panel_deck.milestone_strip.is_strip_visible()
+			and not tg_panel.is_lab_telemetry_visible()
+			and tg_panel._bp_pitch_lbl != null and tg_panel._bp_pitch_lbl.text.to_upper().contains("MPH")
+		)
+		# Switch to Home Run Derby: Career HUD stays hidden & 9K/16K/22K targets appear
+		tg_panel.activity_selected.emit(1)
+		await process_frame
+		main.hud.update_from_sim(main.sim, [])
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var sb_lines27: PackedStringArray = tg_view.get_scoreboard_lines()
+		var hud_sep_derby_ok: bool = (
+			not main.hud._top_bar.visible
+			and not main.panel_deck.milestone_strip.is_strip_visible()
+			and not tg_panel.is_lab_telemetry_visible()
+			and sb_lines27.size() == 4 and sb_lines27[3].contains("9K") and sb_lines27[3].contains("22K")
+		)
+		# Switch to Demolition Lab: TrainingGroundsView hides & Lab DPS telemetry restores
+		tg_panel.activity_selected.emit(2)
+		await process_frame
+		main.hud.update_from_sim(main.sim, [])
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var lab_restore_ok: bool = (
+			not tg_view.is_facility_visible()
+			and tg_panel.is_lab_telemetry_visible()
+		)
+		# Exit cleanly back to Career
+		tg_panel.exit_cage_requested.emit()
+		await process_frame
+		main.sim.phase = saved_ph27
+		main.hud.update_from_sim(main.sim, [])
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		m27a_ok = (title_launch_ok and ballpark_ok and hud_sep_bp_ok and hud_sep_derby_ok and lab_restore_ok and main.mode_ctrl.is_career_mode())
+	_check(
+		m27a_ok,
+		"M27A Training Grounds Polish: Title launch, 10 turf/8 bleachers/MPH radar, 100%% Career HUD separation, 9K/16K/22K Derby & Lab restore OK (0 leaks)"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

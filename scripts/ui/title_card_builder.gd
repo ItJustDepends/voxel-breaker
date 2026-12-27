@@ -203,13 +203,29 @@ static func build(parent: Control, callbacks: Dictionary) -> Dictionary:
 	if settings_btn != null:
 		play_btn.focus_neighbor_bottom = settings_btn.get_path()
 
-	var daily_btn := Club.button(Club.daily_button_label(), Vector2(0, 40), 14)
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 10)
+	v.add_child(mode_row)
+
+	var training_btn := Club.button("TRAINING GROUNDS", Vector2(0, 42), 14)
+	training_btn.name = "TitleTrainingButton"
+	training_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	training_btn.icon = IconFactoryScript.get_icon("bat")
+	training_btn.expand_icon = true
+	training_btn.add_theme_constant_override("icon_max_width", 20)
+	training_btn.add_theme_color_override("font_color", Club.GOLD)
+	if callbacks.has("training_grounds"):
+		training_btn.pressed.connect(callbacks["training_grounds"] as Callable)
+	mode_row.add_child(training_btn)
+
+	var daily_btn := Club.button(Club.daily_button_label(), Vector2(0, 42), 14)
+	daily_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	daily_btn.icon = IconFactoryScript.get_icon("ball_meteor")
 	daily_btn.expand_icon = true
 	daily_btn.add_theme_constant_override("icon_max_width", 20)
 	if callbacks.has("daily"):
 		daily_btn.pressed.connect(callbacks["daily"] as Callable)
-	v.add_child(daily_btn)
+	mode_row.add_child(daily_btn)
 
 	Club.seam(v)
 
@@ -234,6 +250,7 @@ static func build(parent: Control, callbacks: Dictionary) -> Dictionary:
 		"card": card,
 		"logo_plate": logo_plate,
 		"play_btn": play_btn,
+		"training_btn": training_btn,
 		"daily_btn": daily_btn,
 		"steam_dot": dot,
 		"steam_label": status_lbl,

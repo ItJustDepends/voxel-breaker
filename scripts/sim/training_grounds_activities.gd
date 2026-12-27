@@ -22,16 +22,16 @@ const BATTED_TRACK_SEC: float = 2.40
 const IN_FLIGHT_TIMEOUT_SEC: float = 3.20
 
 const DERBY_TOTAL_PITCHES: int = 10
-const MEDAL_BRONZE_SCORE: int = 2500
-const MEDAL_SILVER_SCORE: int = 6000
-const MEDAL_GOLD_SCORE: int = 11000
+const MEDAL_BRONZE_SCORE: int = 9000
+const MEDAL_SILVER_SCORE: int = 16000
+const MEDAL_GOLD_SCORE: int = 22000
 const HOME_RUN_DISTANCE_FT: float = 350.0
 
 const PITCH_TYPES: Array[Dictionary] = [
-	{"id": "fastball", "name": "Fastball", "speed": 15.8, "target_y": 1.85, "target_x": 0.0, "curve_x": 0.0},
-	{"id": "curve", "name": "Breaking Curve", "speed": 12.4, "target_y": 1.75, "target_x": 0.35, "curve_x": -2.4},
-	{"id": "high_heater", "name": "High Heater", "speed": 16.6, "target_y": 2.15, "target_x": -0.20, "curve_x": 0.0},
-	{"id": "changeup", "name": "Changeup", "speed": 10.6, "target_y": 1.65, "target_x": 0.15, "curve_x": 0.6},
+	{"id": "fastball", "name": "Fastball", "mph": 88, "speed": 15.8, "target_y": 1.85, "target_x": 0.0, "curve_x": 0.0},
+	{"id": "curve", "name": "Breaking Curve", "mph": 76, "speed": 12.4, "target_y": 1.75, "target_x": 0.35, "curve_x": -2.4},
+	{"id": "high_heater", "name": "High Heater", "mph": 96, "speed": 16.6, "target_y": 2.15, "target_x": -0.20, "curve_x": 0.0},
+	{"id": "changeup", "name": "Changeup", "mph": 72, "speed": 10.6, "target_y": 1.65, "target_x": 0.15, "curve_x": 0.6},
 ]
 
 var pitch_state: int = PitchState.COOLDOWN
@@ -40,6 +40,7 @@ var _state_timer: float = 0.45
 var _pitch_cycle_idx: int = 0
 var _active_curve_x: float = 0.0
 var _active_pitch_name: String = "Fastball"
+var _active_pitch_mph: int = 88
 var _active_hit_distance_ft: float = 0.0
 var _active_hit_voxels: int = 0
 var _active_hit_hr_wall: bool = false
@@ -127,6 +128,7 @@ func _launch_mound_pitch(sim: Variant, is_derby: bool, out_events: Array[Diction
 	var pdef: Dictionary = PITCH_TYPES[_pitch_cycle_idx % PITCH_TYPES.size()]
 	_pitch_cycle_idx += 1
 	_active_pitch_name = str(pdef["name"])
+	_active_pitch_mph = int(pdef["mph"])
 	bp_last_pitch_name = _active_pitch_name
 	_active_curve_x = float(pdef["curve_x"])
 	var spd: float = float(pdef["speed"])
@@ -236,7 +238,12 @@ func _grade_bat_hit(ev: Dictionary, is_derby: bool, out_events: Array[Dictionary
 func _finalize_derby_pitch(is_miss: bool, out_events: Array[Dictionary]) -> void:
 	if not is_miss:
 		var is_hr: bool = (_active_hit_distance_ft >= HOME_RUN_DISTANCE_FT) or _active_hit_hr_wall
-		var pitch_pts: int = int(round(_active_hit_distance_ft * 3.0 + float(_active_hit_voxels) * 14.0)) + (600 if is_hr else 0)
+		var pitch_pts: int = int(round(
+			_active_hit_distance_ft * 1.45
+			+ float(mini(_active_hit_voxels, 120)) * 6.5
+			+ (450.0 if is_hr else 0.0)
+			+ (350.0 if _active_hit_distance_ft >= 430.0 else 0.0)
+		))
 		derby_score += pitch_pts
 		derby_total_voxels += _active_hit_voxels
 		derby_longest_ft = maxf(derby_longest_ft, _active_hit_distance_ft)
@@ -349,6 +356,7 @@ func get_activity_snapshot() -> Dictionary:
 	return {
 		"pitch_state": pitch_state,
 		"pitch_windup_t": pitch_windup_t,
+		"pitch_speed_mph": _active_pitch_mph,
 		"mound_pos": MOUND_POS,
 		"bp_pitches_faced": bp_pitches_faced,
 		"bp_hits": bp_hits,

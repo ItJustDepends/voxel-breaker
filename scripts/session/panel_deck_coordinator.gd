@@ -111,6 +111,8 @@ func connect_all_signals(
 		if notifications != null:
 			notifications.offline_visibility_changed.connect(Callable(main_node, "_update_mouse_capture"))
 		hud.play_requested.connect(Callable(main_node, "_on_play_requested"))
+		if hud._overlays != null:
+			hud._overlays.training_grounds_requested.connect(Callable(main_node, "_on_batting_cage_requested"))
 		hud.daily_challenge_requested.connect(Callable(main_node, "_start_daily_challenge"))
 		hud.exit_daily_requested.connect(Callable(main_node, "_exit_daily_challenge"))
 		hud.photo_screenshot_requested.connect(Callable(main_node, "_save_photo_screenshot"))

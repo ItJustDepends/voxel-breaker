@@ -1,9 +1,10 @@
 class_name BattingCagePanel
 extends CanvasLayer
 
-## Milestone 26C: 3-Tab "THE TRAINING GROUNDS" UI (Batting Practice, Home Run Derby,
-## Demolition Lab). Inline 5-color semantic palette (zero external UI theme dependency).
-## Strictly clear of center crosshair at 1280x800; zero per-frame allocs; 0 leaks.
+## Milestone 27A: 3-Tab "THE TRAINING GROUNDS" UI with Dedicated Ballpark Scoreboard HUD
+## (Batting Practice & Home Run Derby sit cleanly in the top ballpark band y=10..112 with
+## zero Career HUD clutter; Demolition Lab preserves all M20 sandbox controls at y=114).
+## Inline 5-color semantic palette (zero external UI theme dependency); 0 allocs; 0 leaks.
 
 const BigNumScript := preload("res://scripts/incremental/big_num.gd")
 
@@ -44,22 +45,29 @@ var _stage_pos: int = 0
 var _unlimited: bool = true
 var _forced_elem: int = -1
 var _slow_mo: float = 1.0
+var _derby_complete: bool = false
 
 var _root: Control
+var _nav_panel: PanelContainer
+var _scoreboard_panel: PanelContainer
+var _mastery_panel: PanelContainer
 var _tab_btns: Array[Button] = []
 var _bp_box: VBoxContainer
 var _derby_box: VBoxContainer
 var _lab_box: VBoxContainer
 var _lab_telemetry_panel: PanelContainer
 
-# Tab 0: Batting Practice
+# Tab 0: Batting Practice (Top-Center Scoreboard + Top-Right Mastery Pill)
 var _bp_pitch_lbl: Label
 var _bp_grade_lbl: Label
 var _bp_streak_lbl: Label
 var _bp_mastery_lbl: Label
+var _pitch_now_btn: Button
+var _new_round_btn: Button
 
-# Tab 1: Home Run Derby
+# Tab 1: Home Run Derby (Top-Center Scoreboard + Medal Summary Card)
 var _derby_status_lbl: Label
+var _derby_score_lbl: Label
 var _derby_medals_lbl: Label
 var _derby_summary_panel: PanelContainer
 var _derby_summary_lbl: Label
@@ -146,10 +154,32 @@ func _select_tab(tab_idx: int) -> void:
 
 
 func _apply_tab_visibility() -> void:
+	var in_ballpark: bool = (_active_tab != 2)
+	if _nav_panel != null:
+		if in_ballpark:
+			_nav_panel.offset_left = 14
+			_nav_panel.offset_top = 10
+			_nav_panel.offset_right = 398
+			_nav_panel.offset_bottom = 92
+		else:
+			_nav_panel.offset_left = 14
+			_nav_panel.offset_top = 114
+			_nav_panel.offset_right = 510
+			_nav_panel.offset_bottom = 264
+	if _scoreboard_panel != null:
+		_scoreboard_panel.visible = in_ballpark
+	if _mastery_panel != null:
+		_mastery_panel.visible = in_ballpark
 	if _bp_box != null:
 		_bp_box.visible = (_active_tab == 0)
 	if _derby_box != null:
 		_derby_box.visible = (_active_tab == 1)
+	if _derby_summary_panel != null:
+		_derby_summary_panel.visible = (_active_tab == 1 and _derby_complete)
+	if _pitch_now_btn != null:
+		_pitch_now_btn.visible = (_active_tab == 0)
+	if _new_round_btn != null:
+		_new_round_btn.visible = (_active_tab == 1)
 	if _lab_box != null:
 		_lab_box.visible = (_active_tab == 2)
 	if _lab_telemetry_panel != null:
@@ -162,19 +192,20 @@ func _apply_tab_visibility() -> void:
 
 func _sync_practice(snap: Dictionary, mastery: Dictionary) -> void:
 	var p_name: String = str(snap.get("bp_last_pitch_name", "FASTBALL")).to_upper()
+	var p_mph: int = maxi(40, int(snap.get("pitch_speed_mph", 88)))
 	var p_state: int = int(snap.get("pitch_state", 0))
 	var state_str: String = "WINDING UP!" if p_state == 1 else ("IN FLIGHT!" if p_state == 2 else ("CRUSHED!" if p_state == 3 else "READY"))
-	_bp_pitch_lbl.text = "%s  ·  %s" % [p_name, state_str]
+	_bp_pitch_lbl.text = "%s  ·  %d MPH  ·  %s" % [p_name, p_mph, state_str]
 	_bp_pitch_lbl.add_theme_color_override("font_color", COL_GOLD if p_state == 1 else (COL_GREEN if p_state == 2 else COL_INFO))
 
 	var grade: String = str(snap.get("bp_last_grade", "")).to_upper()
 	var mph: float = float(snap.get("bp_last_exit_mph", 0.0))
 	var dist_ft: float = float(snap.get("bp_last_distance_ft", 0.0))
 	if grade.is_empty():
-		_bp_grade_lbl.text = "STEP UP TO THE PLATE · SWING [LMB / SPACE]"
+		_bp_grade_lbl.text = "STEP UP TO THE PLATE  ·  SWING [LMB / SPACE]"
 		_bp_grade_lbl.add_theme_color_override("font_color", COL_INFO)
 	elif grade == "MISS":
-		_bp_grade_lbl.text = "MISS · TIMING RESET"
+		_bp_grade_lbl.text = "MISS  ·  TIMING RESET"
 		_bp_grade_lbl.add_theme_color_override("font_color", COL_RED)
 	else:
 		_bp_grade_lbl.text = "%s!  ·  %.0f MPH  ·  %.0f FT" % [grade, mph, dist_ft]
@@ -193,9 +224,9 @@ func _sync_practice(snap: Dictionary, mastery: Dictionary) -> void:
 	var sw_pct_b: int = int(roundf((float(mastery.get("swing_power_mult", 1.0)) - 1.0) * 100.0))
 	var sc_pct_b: int = int(roundf((float(mastery.get("manual_scrap_mult", 1.0)) - 1.0) * 100.0))
 	if hof:
-		_bp_mastery_lbl.text = "★ HALL OF FAME ★  ·  +%d%% SWING POWER  ·  +%d%% MANUAL SCRAP" % [sw_pct_b, sc_pct_b]
+		_bp_mastery_lbl.text = "★ HALL OF FAME ★  ·  +%d%% SWING  ·  +%d%% SCRAP" % [sw_pct_b, sc_pct_b]
 	else:
-		_bp_mastery_lbl.text = "MASTERY RANK %d/5  ·  +%d%% SWING POWER  ·  +%d%% MANUAL SCRAP" % [rk, sw_pct_b, sc_pct_b]
+		_bp_mastery_lbl.text = "MASTERY RANK %d/5  ·  +%d%% SWING  ·  +%d%% SCRAP" % [rk, sw_pct_b, sc_pct_b]
 
 
 func _sync_derby(snap: Dictionary) -> void:
@@ -206,17 +237,18 @@ func _sync_derby(snap: Dictionary) -> void:
 	var d_long: float = float(snap.get("derby_longest_ft", 0.0))
 	var d_vox: int = int(snap.get("derby_total_voxels", 0))
 	var d_medal: int = clampi(int(snap.get("derby_medal", 0)), 0, 3)
-	var d_done: bool = bool(snap.get("derby_round_complete", false))
+	_derby_complete = bool(snap.get("derby_round_complete", false))
 
-	_derby_status_lbl.text = "PITCH %d / %d  ·  SCORE %s  ·  HR %d  ·  LONG %.0f FT  ·  VOX %d" % [
-		p_num, p_tot, BigNumScript.fmt(float(d_score)), d_hr, d_long, d_vox
+	_derby_status_lbl.text = "HOME RUN DERBY  ·  PITCH %d / %d" % [p_num, p_tot]
+	_derby_score_lbl.text = "SCORE %s  ·  HR %d  ·  LONGEST %.0f FT  ·  VOX %d" % [
+		BigNumScript.fmt(float(d_score)), d_hr, d_long, d_vox
 	]
-	_derby_medals_lbl.text = "BRONZE 2.5K  ·  SILVER 6K  ·  GOLD 11K  (%s)" % MEDAL_LABELS[d_medal]
+	_derby_medals_lbl.text = "BRONZE 9K  ·  SILVER 16K  ·  GOLD 22K  (%s)" % MEDAL_LABELS[d_medal]
 	var m_col: Color = COL_GOLD if d_medal >= 3 else (COL_INFO if d_medal == 2 else (COL_GREEN if d_medal == 1 else COL_MUTED))
 	_derby_medals_lbl.add_theme_color_override("font_color", m_col)
 
-	_derby_summary_panel.visible = d_done
-	if d_done:
+	_derby_summary_panel.visible = (_active_tab == 1 and _derby_complete)
+	if _derby_complete:
 		var trail_note: String = "  ·  GOLD TRAIL UNLOCKED!" if d_medal >= 3 else ""
 		_derby_summary_lbl.text = "ROUND COMPLETE: %s  ·  SCORE %s  ·  LONG %.0f FT%s" % [
 			MEDAL_LABELS[d_medal], BigNumScript.fmt(float(d_score)), d_long, trail_note
@@ -294,18 +326,18 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	var pan := PanelContainer.new()
-	pan.name = "TrainingGroundsPanel"
-	pan.offset_left = 14
-	pan.offset_top = 114
-	pan.offset_right = 510
-	pan.offset_bottom = 290
-	pan.add_theme_stylebox_override("panel", _make_style(COL_BG, COL_GOLD, 10, 2, 10, 8))
-	_root.add_child(pan)
+	_nav_panel = PanelContainer.new()
+	_nav_panel.name = "TrainingGroundsPanel"
+	_nav_panel.offset_left = 14
+	_nav_panel.offset_top = 10
+	_nav_panel.offset_right = 398
+	_nav_panel.offset_bottom = 92
+	_nav_panel.add_theme_stylebox_override("panel", _make_style(COL_BG, COL_GOLD, 10, 2, 10, 7))
+	_root.add_child(_nav_panel)
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
-	pan.add_child(v)
+	_nav_panel.add_child(v)
 
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 6)
@@ -318,7 +350,7 @@ func _build_ui() -> void:
 	hdr.add_child(ext)
 
 	var tab_row := HBoxContainer.new()
-	tab_row.add_theme_constant_override("separation", 5)
+	tab_row.add_theme_constant_override("separation", 4)
 	v.add_child(tab_row)
 	_tab_btns.clear()
 	for i: int in range(TAB_NAMES.size()):
@@ -329,56 +361,111 @@ func _build_ui() -> void:
 		tab_row.add_child(tb)
 		_tab_btns.append(tb)
 
-	_build_practice_tab(v)
-	_build_derby_tab(v)
 	_build_lab_tab(v)
+	_build_ballpark_scoreboard()
+	_build_mastery_pill()
 	_build_right_telemetry()
 	_apply_tab_visibility()
 
 
-func _build_practice_tab(parent: VBoxContainer) -> void:
+func _build_ballpark_scoreboard() -> void:
+	_scoreboard_panel = PanelContainer.new()
+	_scoreboard_panel.name = "BallparkScoreboardPanel"
+	_scoreboard_panel.anchor_left = 0.5
+	_scoreboard_panel.anchor_right = 0.5
+	_scoreboard_panel.offset_left = -226
+	_scoreboard_panel.offset_top = 10
+	_scoreboard_panel.offset_right = 226
+	_scoreboard_panel.offset_bottom = 112
+	_scoreboard_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scoreboard_panel.add_theme_stylebox_override("panel", _make_style(COL_BG, COL_GOLD, 12, 2, 14, 8))
+	_root.add_child(_scoreboard_panel)
+
+	var sv := VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 4)
+	sv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scoreboard_panel.add_child(sv)
+
 	_bp_box = VBoxContainer.new()
-	_bp_box.add_theme_constant_override("separation", 4)
-	parent.add_child(_bp_box)
-	_bp_pitch_lbl = _make_label("FASTBALL  ·  READY", 11, COL_INFO)
+	_bp_box.add_theme_constant_override("separation", 3)
+	_bp_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sv.add_child(_bp_box)
+	_bp_pitch_lbl = _make_label("FASTBALL  ·  88 MPH  ·  READY", 12, COL_INFO)
+	_bp_pitch_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_bp_box.add_child(_bp_pitch_lbl)
-	_bp_grade_lbl = _make_label("STEP UP TO THE PLATE · SWING [LMB / SPACE]", 13, COL_GREEN)
+	_bp_grade_lbl = _make_label("STEP UP TO THE PLATE  ·  SWING [LMB / SPACE]", 16, COL_GREEN)
+	_bp_grade_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_bp_box.add_child(_bp_grade_lbl)
-	_bp_streak_lbl = _make_label("STREAK 0  ·  BEST 0  ·  SWEET 0%", 11, COL_TEXT)
+	_bp_streak_lbl = _make_label("STREAK 0  ·  BEST 0  ·  SWEET 0%", 12, COL_TEXT)
+	_bp_streak_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_bp_box.add_child(_bp_streak_lbl)
-	_bp_mastery_lbl = _make_label("MASTERY RANK 0/5  ·  +0% SWING POWER  ·  +0% MANUAL SCRAP", 11, COL_PURPLE)
-	_bp_box.add_child(_bp_mastery_lbl)
-	var brow := HBoxContainer.new()
-	brow.add_theme_constant_override("separation", 6)
-	_bp_box.add_child(brow)
-	var pbtn := _make_btn("PITCH NOW", 104, true)
-	pbtn.add_theme_stylebox_override("normal", _sb_gold_cta)
-	pbtn.pressed.connect(pitch_now_requested.emit)
-	brow.add_child(pbtn)
-	var rbtn := _make_btn("RESET RANGE", 104, false)
-	rbtn.pressed.connect(reset_structure_requested.emit)
-	brow.add_child(rbtn)
 
-
-func _build_derby_tab(parent: VBoxContainer) -> void:
 	_derby_box = VBoxContainer.new()
-	_derby_box.add_theme_constant_override("separation", 5)
-	parent.add_child(_derby_box)
-	_derby_status_lbl = _make_label("PITCH 0 / 10  ·  SCORE 0  ·  HR 0  ·  LONG 0 FT  ·  VOX 0", 12, COL_TEXT)
+	_derby_box.add_theme_constant_override("separation", 3)
+	_derby_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sv.add_child(_derby_box)
+	_derby_status_lbl = _make_label("HOME RUN DERBY  ·  PITCH 0 / 10", 12, COL_GOLD)
+	_derby_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_derby_box.add_child(_derby_status_lbl)
-	_derby_medals_lbl = _make_label("BRONZE 2.5K  ·  SILVER 6K  ·  GOLD 11K  (NO MEDAL)", 11, COL_MUTED)
+	_derby_score_lbl = _make_label("SCORE 0  ·  HR 0  ·  LONGEST 0 FT  ·  VOX 0", 15, COL_TEXT)
+	_derby_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_derby_box.add_child(_derby_score_lbl)
+	_derby_medals_lbl = _make_label("BRONZE 9K  ·  SILVER 16K  ·  GOLD 22K  (NO MEDAL)", 11, COL_MUTED)
+	_derby_medals_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_derby_box.add_child(_derby_medals_lbl)
+
 	_derby_summary_panel = PanelContainer.new()
+	_derby_summary_panel.name = "DerbyMedalSummaryCard"
+	_derby_summary_panel.anchor_left = 0.5
+	_derby_summary_panel.anchor_right = 0.5
+	_derby_summary_panel.offset_left = -226
+	_derby_summary_panel.offset_top = 118
+	_derby_summary_panel.offset_right = 226
+	_derby_summary_panel.offset_bottom = 172
 	_derby_summary_panel.visible = false
-	_derby_summary_panel.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_GOLD, 8, 2, 10, 6))
-	_derby_box.add_child(_derby_summary_panel)
-	_derby_summary_lbl = _make_label("ROUND COMPLETE!", 11, COL_GOLD)
+	_derby_summary_panel.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_GOLD, 10, 2, 14, 8))
+	_root.add_child(_derby_summary_panel)
+	_derby_summary_lbl = _make_label("ROUND COMPLETE!", 13, COL_GOLD)
+	_derby_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_derby_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_derby_summary_panel.add_child(_derby_summary_lbl)
-	var nr_btn := _make_btn("NEW 10-PITCH ROUND", 172, true)
-	nr_btn.add_theme_stylebox_override("normal", _sb_gold_cta)
-	nr_btn.pressed.connect(new_derby_round_requested.emit)
-	_derby_box.add_child(nr_btn)
+
+
+func _build_mastery_pill() -> void:
+	_mastery_panel = PanelContainer.new()
+	_mastery_panel.name = "TrainingMasteryPill"
+	_mastery_panel.anchor_left = 1.0
+	_mastery_panel.anchor_right = 1.0
+	_mastery_panel.offset_left = -398
+	_mastery_panel.offset_top = 10
+	_mastery_panel.offset_right = -14
+	_mastery_panel.offset_bottom = 96
+	_mastery_panel.add_theme_stylebox_override("panel", _make_style(COL_BG, COL_PURPLE, 10, 2, 10, 7))
+	_root.add_child(_mastery_panel)
+
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 6)
+	_mastery_panel.add_child(mv)
+
+	_bp_mastery_lbl = _make_label("MASTERY RANK 0/5  ·  +0% SWING  ·  +0% SCRAP", 11, COL_PURPLE)
+	_bp_mastery_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mv.add_child(_bp_mastery_lbl)
+
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 6)
+	brow.alignment = BoxContainer.ALIGNMENT_CENTER
+	mv.add_child(brow)
+	_pitch_now_btn = _make_btn("PITCH NOW", 124, true)
+	_pitch_now_btn.add_theme_stylebox_override("normal", _sb_gold_cta)
+	_pitch_now_btn.pressed.connect(pitch_now_requested.emit)
+	brow.add_child(_pitch_now_btn)
+	_new_round_btn = _make_btn("NEW 10-PITCH ROUND", 168, true)
+	_new_round_btn.add_theme_stylebox_override("normal", _sb_gold_cta)
+	_new_round_btn.pressed.connect(new_derby_round_requested.emit)
+	brow.add_child(_new_round_btn)
+	var rbtn := _make_btn("RESET", 76, false)
+	rbtn.pressed.connect(reset_structure_requested.emit)
+	brow.add_child(rbtn)
 
 
 func _build_lab_tab(parent: VBoxContainer) -> void:

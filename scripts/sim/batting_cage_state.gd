@@ -96,6 +96,7 @@ func set_activity(sim: Variant, new_activity: int) -> Dictionary:
 	sim.stage_voxels_destroyed = 0
 	sim.stage_max_collapse = 0
 	sim._clear_avalanche_timer = 0.0
+	sim.emergence_timer = 0.0
 	sim._clear_orbs_and_hazards()
 	for b: VoxelTypes.BallState in sim.balls:
 		b.active = false

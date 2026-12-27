@@ -18,6 +18,7 @@ const HudNotificationsScript := preload("res://scripts/ui/hud_notifications.gd")
 const TitleCardBuilderScript := preload("res://scripts/ui/title_card_builder.gd")
 
 signal play_requested
+signal training_grounds_requested
 signal daily_challenge_requested
 signal exit_daily_requested
 signal photo_screenshot_requested
@@ -50,6 +51,7 @@ var _pulse_time: float = 0.0
 var _title_refs: Dictionary = {}
 var _title_overlay: ColorRect
 var _title_play_btn: Button
+var _title_training_btn: Button
 var _title_daily_btn: Button
 var _steam_status_dot: Panel
 var _steam_status_label: Label
@@ -486,12 +488,14 @@ func _build_boss_and_modifier_bars() -> void:
 func _build_title_overlay() -> void:
 	_title_refs = TitleCardBuilderScript.build(self, {
 		"play": func() -> void: play_requested.emit(),
+		"training_grounds": func() -> void: training_grounds_requested.emit(),
 		"settings": func() -> void: settings_requested.emit(),
 		"guide": func(page: int) -> void: guide_requested.emit(page),
 		"daily": func() -> void: daily_challenge_requested.emit(),
 	})
 	_title_overlay = _title_refs["overlay"] as ColorRect
 	_title_play_btn = _title_refs["play_btn"] as Button
+	_title_training_btn = _title_refs.get("training_btn", null) as Button
 	_title_daily_btn = _title_refs["daily_btn"] as Button
 	_steam_status_dot = _title_refs["steam_dot"] as Panel
 	_steam_status_label = _title_refs["steam_label"] as Label

@@ -59,8 +59,8 @@ static func _build_ballpark_field(grid: VoxelGrid, seed_val: int) -> void:
 		"foul_z_cell": 61,
 	})
 
-	# Crisp alternating mowed ballpark grass stripes across the outfield (y = 3, z = 14..57)
-	for z: int in range(14, 58):
+	# Crisp alternating mowed ballpark grass stripes across the outfield (y = 3, z = 14..59)
+	for z: int in range(14, 60):
 		var stripe_dark: bool = ((z / 4) % 2) == 0
 		var turf_mat: int = P.MAT_FOLIAGE_PINE if stripe_dark else P.MAT_GRASS_TURF
 		for x: int in range(3, 61):
@@ -69,9 +69,10 @@ static func _build_ballpark_field(grid: VoxelGrid, seed_val: int) -> void:
 	# Outfield dirt warning track along the Monster Wall (z = 11..15)
 	_Kit.fill_noisy_box(grid, 3, 3, 11, 60, 3, 15, P.MAT_TOPSOIL, P.MAT_SANDSTONE, 22, seed_val + 11)
 
-	# Infield dirt diamond apron & flush pitcher's mound (z = 54..57, below pitching machine muzzle)
-	_Kit.fill_noisy_box(grid, 27, 3, 53, 36, 3, 57, P.MAT_TOPSOIL, P.MAT_SANDSTONE, 18, seed_val + 17)
+	# Classic terracotta/sandstone infield dirt diamond apron & pitcher's mound (z = 51..60)
+	_Kit.fill_noisy_box(grid, 24, 3, 51, 39, 3, 60, P.MAT_TOPSOIL, P.MAT_SANDSTONE, 20, seed_val + 17)
 	grid.fill_box(30, 3, 55, 33, 3, 55, P.MAT_PLASTER) # Pitcher's rubber
+	grid.fill_box(31, 3, 49, 32, 3, 50, P.MAT_PLASTER) # 2nd base inlay pad
 
 	# Crisp white/cream foul lines radiating from front infield corners to the twin foul poles
 	for z: int in range(11, 58):

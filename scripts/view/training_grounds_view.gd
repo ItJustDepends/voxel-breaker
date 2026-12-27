@@ -1,13 +1,15 @@
 class_name TrainingGroundsView
 extends Node3D
 
-## Milestone 26B: Dedicated 3D Voxel Baseball Training Facility View.
+## Milestone 26B / 27A: Dedicated 3D Voxel Baseball Training Facility View.
 ## Visible ONLY while sim.batting_cage.active and activity != DEMOLITION_LAB
 ## (immediately hides in Career, Title, and Demolition Lab).
-## Grounded on local y=0 (APRON_GROUND_Y), shadow-off, zero per-frame allocs, zero leaks.
+## Grounded on local y=0 (APRON_GROUND_Y), outfield turf at local y=+0.955 (above grid y=3),
+## shadow-off, zero per-frame allocs, zero leaks.
 
 const BattingCageScript := preload("res://scripts/sim/batting_cage_state.gd")
-const MEDAL_LABELS: Array[String] = ["NO MEDAL", "BRONZE MEDAL", "SILVER MEDAL", "GOLD MEDAL"]
+const MEDAL_LABELS: Array[String] = ["TARGET: 9K BRZ · 16K SLV · 22K GLD", "BRONZE MEDAL (9K+)", "SILVER MEDAL (16K+)", "GOLD MEDAL CHAMPION (22K+)"]
+const OUTFIELD_Y: float = 0.955
 
 var _built: bool = false
 var _time: float = 0.0
@@ -15,8 +17,12 @@ var _wheel_spin_speed: float = 0.0
 var _wheel_l: Node3D = null
 var _wheel_r: Node3D = null
 var _strobe_mat: StandardMaterial3D = null
+var _radar_label: Label3D = null
+var _last_radar_text: String = ""
 var _sb_labels: Array[Label3D] = []
 var _sb_lines: PackedStringArray = PackedStringArray(["", "", "", ""])
+var _bleacher_count: int = 0
+var _turf_strip_count: int = 0
 
 
 func _ready() -> void:
@@ -36,13 +42,31 @@ func get_machine_wheel_spin() -> float:
 	return _wheel_spin_speed
 
 
+func get_radar_text() -> String:
+	return _last_radar_text
+
+
+func get_turf_strip_count() -> int:
+	_ensure_built()
+	return _turf_strip_count
+
+
+func get_bleacher_row_count() -> int:
+	_ensure_built()
+	return _bleacher_count
+
+
 func _ensure_built() -> void:
 	if _built:
 		return
 	_built = true
 	_sb_labels.clear()
+	_bleacher_count = 0
+	_turf_strip_count = 0
 	var mats: Dictionary = _create_materials()
+	_build_ballpark_field_markings(mats)
 	_build_cage_fencing(mats)
+	_build_tiered_bleachers(mats)
 	_build_stadium_light_banks(mats)
 	_build_pitching_machine(mats)
 	_build_distance_markers_and_foul_poles(mats)
@@ -50,7 +74,7 @@ func _ensure_built() -> void:
 
 
 func _create_materials() -> Dictionary:
-	_strobe_mat = _glow_mat(Color(1.0, 0.56, 0.12), 1.6)
+	_strobe_mat = _glow_mat(Color(1.0, 0.56, 0.12), 1.8)
 	var mesh_mat := StandardMaterial3D.new()
 	mesh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mesh_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -69,13 +93,91 @@ func _create_materials() -> Dictionary:
 		"steel": _metal_mat(Color(0.36, 0.42, 0.50), 0.80, 0.38),
 		"navy": _matte_mat(Color(0.11, 0.17, 0.30), 0.82),
 		"gold": _metal_mat(Color(0.96, 0.76, 0.18), 0.84, 0.26),
+		"orange_wheel": _glow_mat(Color(1.0, 0.54, 0.10), 1.35),
 		"rubber": _matte_mat(Color(0.14, 0.15, 0.18), 0.92),
 		"ball": _matte_mat(Color(0.96, 0.94, 0.88), 0.62),
 		"lamp": _glow_mat(Color(1.0, 0.96, 0.84), 2.8),
 		"board_bg": _matte_mat(Color(0.08, 0.12, 0.20), 0.88),
+		"grass_light": _matte_mat(Color(0.24, 0.68, 0.24), 0.92),
+		"grass_dark": _matte_mat(Color(0.14, 0.48, 0.18), 0.94),
+		"dirt": _matte_mat(Color(0.68, 0.44, 0.26), 0.94),
+		"chalk": _matte_mat(Color(0.97, 0.97, 0.95), 0.76),
+		"wood": _matte_mat(Color(0.66, 0.46, 0.26), 0.84),
+		"fan_red": _matte_mat(Color(0.84, 0.24, 0.22), 0.78),
+		"fan_cyan": _matte_mat(Color(0.20, 0.68, 0.86), 0.78),
+		"fan_gold": _matte_mat(Color(0.94, 0.78, 0.22), 0.78),
 		"wire": mesh_mat,
 		"cone": cone_mat,
 	}
+
+
+func _build_ballpark_field_markings(mats: Dictionary) -> void:
+	var field := _subnode(self, "BallparkFieldMarkings")
+
+	# 1. Vibrant Two-Tone Mowed Striped Outfield Grass (local y = OUTFIELD_Y, z-fighting-free)
+	var strip_count: int = 10
+	var strip_depth: float = 2.25
+	for i: int in range(strip_count):
+		var sz: float = -13.2 - float(i) * strip_depth
+		var smat: Material = mats["grass_light"] if (i % 2 == 0) else mats["grass_dark"]
+		_box(field, Vector3(0.0, OUTFIELD_Y, sz), Vector3(27.8, 0.02, strip_depth - 0.02), smat)
+		_turf_strip_count += 1
+
+	# 2. Classic Infield Dirt Diamond, Batter's Circle & Pitcher's Dirt Mound
+	_box(field, Vector3(0.0, 0.015, -4.8), Vector3(13.2, 0.02, 12.2), mats["dirt"])
+	_box(field, Vector3(0.0, 0.018, 0.8), Vector3(4.6, 0.02, 4.0), mats["dirt"])
+	_box(field, Vector3(0.0, OUTFIELD_Y + 0.08, -13.5), Vector3(4.6, 0.18, 4.2), mats["dirt"])
+	_box(field, Vector3(0.0, OUTFIELD_Y + 0.18, -13.5), Vector3(3.2, 0.10, 3.0), mats["dirt"])
+
+	# 3. Home Plate Pentagon (white voxel home plate + angled point) & Left/Right Chalk Batter's Boxes
+	_box(field, Vector3(0.0, 0.030, 0.72), Vector3(0.76, 0.024, 0.44), mats["chalk"])
+	var hp_tip := _box(field, Vector3(0.0, 0.030, 1.02), Vector3(0.54, 0.024, 0.54), mats["chalk"])
+	hp_tip.rotation.y = deg_to_rad(45.0)
+	for sx: float in [-1.25, 1.25]:
+		_box(field, Vector3(sx, 0.026, -0.35), Vector3(1.18, 0.018, 0.10), mats["chalk"])
+		_box(field, Vector3(sx, 0.026, 1.95), Vector3(1.18, 0.018, 0.10), mats["chalk"])
+		_box(field, Vector3(sx - 0.56, 0.026, 0.80), Vector3(0.10, 0.018, 2.38), mats["chalk"])
+		_box(field, Vector3(sx + 0.56, 0.026, 0.80), Vector3(0.10, 0.018, 2.38), mats["chalk"])
+
+	# 4. Crisp White 1st, 2nd & 3rd Canvas Base Pads
+	var base_pts: Array[Vector3] = [
+		Vector3(8.6, 0.038, -7.8),
+		Vector3(0.0, OUTFIELD_Y + 0.038, -17.6),
+		Vector3(-8.6, 0.038, -7.8),
+	]
+	for bp: Vector3 in base_pts:
+		var pad := _box(field, bp, Vector3(0.72, 0.05, 0.72), mats["chalk"])
+		pad.rotation.y = deg_to_rad(45.0)
+
+	# 5. Bright Painted Chalk Foul Lines from Home Plate to Twin Golden Foul Poles
+	for side: float in [-1.0, 1.0]:
+		var p_home := Vector3(side * 0.42, 0.028, 0.78)
+		var p_edge := Vector3(side * 5.2, 0.028, -11.4)
+		_place_line_strip(field, p_home, p_edge, 0.14, mats["chalk"])
+		var p_out0 := Vector3(side * 5.5, OUTFIELD_Y + 0.024, -12.1)
+		var p_pole := Vector3(side * 14.3, OUTFIELD_Y + 0.024, -35.6)
+		_place_line_strip(field, p_out0, p_pole, 0.16, mats["chalk"])
+
+
+func _build_tiered_bleachers(mats: Dictionary) -> void:
+	var stands := _subnode(self, "TieredBleachers")
+	var fan_mats: Array[Material] = [mats["fan_red"], mats["fan_cyan"], mats["fan_gold"], mats["navy"]]
+	for side: float in [-1.0, 1.0]:
+		var stand_root := _subnode(stands, "Bleacher_%s" % ("L" if side < 0.0 else "R"))
+		for row: int in range(4):
+			var rx: float = side * (16.8 + float(row) * 1.25)
+			var ry: float = 0.65 + float(row) * 0.85
+			_box(stand_root, Vector3(rx, ry * 0.5, -14.0), Vector3(1.15, ry, 28.0), mats["navy"])
+			_box(stand_root, Vector3(rx, ry + 0.08, -14.0), Vector3(0.95, 0.14, 27.6), mats["wood"])
+			_bleacher_count += 1
+			for s_i: int in range(7):
+				if ((row * 3 + s_i + (1 if side > 0.0 else 0)) % 2) == 0:
+					var fz: float = -25.0 + float(s_i) * 3.8 + float(row) * 0.45
+					var fm: Material = fan_mats[(row + s_i) % fan_mats.size()]
+					_box(stand_root, Vector3(rx, ry + 0.48, fz), Vector3(0.46, 0.64, 0.50), fm)
+		# Front & back steel safety guardrails
+		_box(stand_root, Vector3(side * 16.2, 1.35, -14.0), Vector3(0.12, 0.12, 28.0), mats["steel"])
+		_box(stand_root, Vector3(side * 21.3, 4.15, -14.0), Vector3(0.14, 0.90, 28.0), mats["steel"])
 
 
 func _build_cage_fencing(mats: Dictionary) -> void:
@@ -135,21 +237,30 @@ func _build_stadium_light_banks(mats: Dictionary) -> void:
 
 
 func _build_pitching_machine(mats: Dictionary) -> void:
+	# 2.2x prominent mound pitching machine mounted atop the raised pitcher's dirt mound
 	var mach := _subnode(self, "MoundPitchingMachine")
-	mach.position = Vector3(0.0, 0.0, -13.5)
-	# Grounded tripod base + navy/gold chassis
-	_box(mach, Vector3(0.0, 0.14, 0.0), Vector3(1.75, 0.28, 1.55), mats["steel"])
-	_box(mach, Vector3(0.0, 0.86, 0.0), Vector3(1.18, 1.15, 1.05), mats["navy"])
-	_box(mach, Vector3(0.0, 0.88, 0.54), Vector3(0.86, 0.22, 0.08), mats["gold"])
-	# Raised ball hopper with visible baseballs
-	_box(mach, Vector3(0.0, 1.72, -0.22), Vector3(0.84, 0.62, 0.72), mats["steel"])
-	for bx: float in [-0.18, 0.0, 0.18]:
-		_box(mach, Vector3(bx, 2.06, -0.22), Vector3(0.18, 0.18, 0.18), mats["ball"])
-	# Twin spinning rubber feed wheels flanking the pitch chute
-	_wheel_l = _box(mach, Vector3(-0.32, 1.24, 0.64), Vector3(0.22, 0.56, 0.56), mats["rubber"])
-	_wheel_r = _box(mach, Vector3(0.32, 1.24, 0.64), Vector3(0.22, 0.56, 0.56), mats["rubber"])
-	# Ready-to-pitch strobe beacon on top of chute
-	_box(mach, Vector3(0.0, 1.66, 0.52), Vector3(0.30, 0.24, 0.30), _strobe_mat)
+	mach.position = Vector3(0.0, OUTFIELD_Y + 0.22, -13.5)
+	# Heavy steel tripod chassis & gold trim plate
+	_box(mach, Vector3(0.0, 0.22, 0.0), Vector3(2.8, 0.44, 2.4), mats["steel"])
+	_box(mach, Vector3(0.0, 1.35, 0.0), Vector3(2.05, 1.85, 1.75), mats["navy"])
+	_box(mach, Vector3(0.0, 1.35, 0.92), Vector3(1.65, 0.34, 0.14), mats["gold"])
+	# Tall stacked white baseball feeder hopper
+	_box(mach, Vector3(0.0, 2.85, -0.35), Vector3(1.28, 1.30, 1.15), mats["steel"])
+	for row: int in range(2):
+		for bx: float in [-0.30, 0.0, 0.30]:
+			_box(mach, Vector3(bx, 3.55 + float(row) * 0.24, -0.35), Vector3(0.24, 0.24, 0.24), mats["ball"])
+	# Oversized spinning bright-orange/gold dual launch wheels
+	_wheel_l = _box(mach, Vector3(-0.62, 1.95, 1.08), Vector3(0.38, 1.10, 1.10), mats["orange_wheel"])
+	_wheel_r = _box(mach, Vector3(0.62, 1.95, 1.08), Vector3(0.38, 1.10, 1.10), mats["orange_wheel"])
+	# Flashing amber->gold strobe mast
+	_box(mach, Vector3(0.0, 2.72, 0.85), Vector3(0.22, 0.92, 0.22), mats["steel"])
+	_box(mach, Vector3(0.0, 3.28, 0.85), Vector3(0.52, 0.42, 0.52), _strobe_mat)
+	# Glowing Label3D radar speed sign facing the batter
+	_box(mach, Vector3(0.0, 0.62, 0.96), Vector3(1.90, 0.68, 0.16), mats["board_bg"])
+	_radar_label = _make_label3d("88 MPH", 64, Color(1.0, 0.88, 0.22))
+	_radar_label.position = Vector3(0.0, 0.62, 1.08)
+	mach.add_child(_radar_label)
+	_last_radar_text = "88 MPH"
 
 
 func _build_distance_markers_and_foul_poles(mats: Dictionary) -> void:
@@ -165,7 +276,7 @@ func _build_distance_markers_and_foul_poles(mats: Dictionary) -> void:
 		var mz: float = float(entry[1])
 		for sx: float in [-13.6, 13.6]:
 			var post := _subnode(markers, "Dist_%s_%s" % [txt.replace(" ", ""), "L" if sx < 0.0 else "R"])
-			post.position = Vector3(sx, 0.0, mz)
+			post.position = Vector3(sx, OUTFIELD_Y, mz)
 			_box(post, Vector3(0.0, 1.4, 0.0), Vector3(0.18, 2.8, 0.18), mats["steel"])
 			_box(post, Vector3(0.0, 2.85, 0.0), Vector3(2.1, 0.85, 0.18), mats["navy"])
 			var lbl := _make_label3d(txt, 72, Color(1.0, 0.88, 0.26))
@@ -175,7 +286,7 @@ func _build_distance_markers_and_foul_poles(mats: Dictionary) -> void:
 	# Twin Golden Foul Poles + Banners
 	for sx: float in [-14.4, 14.4]:
 		var fp := _subnode(markers, "FoulPole_%s" % ("L" if sx < 0.0 else "R"))
-		fp.position = Vector3(sx, 0.0, -35.8)
+		fp.position = Vector3(sx, OUTFIELD_Y, -35.8)
 		_box(fp, Vector3(0.0, 6.2, 0.0), Vector3(0.30, 12.4, 0.30), mats["gold"])
 		var dir_in: float = 1.0 if sx < 0.0 else -1.0
 		_box(fp, Vector3(dir_in * 0.52, 8.2, 0.0), Vector3(0.85, 4.6, 0.08), mats["gold"])
@@ -184,10 +295,8 @@ func _build_distance_markers_and_foul_poles(mats: Dictionary) -> void:
 func _build_outfield_scoreboard(mats: Dictionary) -> void:
 	var sb := _subnode(self, "OutfieldScoreboard")
 	sb.position = Vector3(0.0, 11.5, -36.8)
-	# Support pylons grounded to y=0 (local -11.5)
 	_box(sb, Vector3(-6.2, -5.75, -0.35), Vector3(0.62, 11.5, 0.62), mats["steel"])
 	_box(sb, Vector3(6.2, -5.75, -0.35), Vector3(0.62, 11.5, 0.62), mats["steel"])
-	# Scoreboard housing & gold header rail
 	_box(sb, Vector3(0.0, 0.0, -0.25), Vector3(14.8, 5.4, 0.60), mats["steel"])
 	_box(sb, Vector3(0.0, 0.0, 0.08), Vector3(14.0, 4.6, 0.10), mats["board_bg"])
 	_box(sb, Vector3(0.0, 2.52, 0.10), Vector3(14.4, 0.32, 0.16), mats["gold"])
@@ -196,7 +305,7 @@ func _build_outfield_scoreboard(mats: Dictionary) -> void:
 		[1.55, 118, Color(1.0, 0.86, 0.24)],
 		[0.48, 92, Color(0.95, 0.97, 1.0)],
 		[-0.55, 86, Color(0.32, 0.94, 1.0)],
-		[-1.58, 82, Color(0.42, 0.96, 0.58)],
+		[-1.58, 76, Color(0.42, 0.96, 0.58)],
 	]
 	for i: int in range(specs.size()):
 		var sp: Array = specs[i]
@@ -226,7 +335,6 @@ func sync_from_sim(sim: GameSim, dt: float) -> void:
 	var act_id: int = int((cage as Object).get("activity"))
 	var windup_t: float = clampf(float((act_v as Object).get("pitch_windup_t")), 0.0, 1.0) if act_v is Object else 0.0
 
-	# Spin pitching machine feed wheels & strobe ready light
 	_wheel_spin_speed = lerpf(5.0, 32.0, windup_t)
 	if _wheel_l != null and _wheel_r != null:
 		_wheel_l.rotation.x += _wheel_spin_speed * step_dt
@@ -237,6 +345,14 @@ func sync_from_sim(sim: GameSim, dt: float) -> void:
 		_strobe_mat.albedo_color = strobe_col
 		_strobe_mat.emission = strobe_col
 		_strobe_mat.emission_energy_multiplier = lerpf(1.2, 3.8, maxf(windup_t, pulse * 0.4))
+
+	if _radar_label != null and act_v is Object:
+		var snap: Dictionary = (act_v as Object).get_activity_snapshot()
+		var mph_val: int = int(snap.get("pitch_speed_mph", 88))
+		var r_txt: String = "%d MPH" % mph_val
+		if _last_radar_text != r_txt:
+			_last_radar_text = r_txt
+			_radar_label.text = r_txt
 
 	_sync_scoreboard_text(sim, act_id, act_v)
 
@@ -270,7 +386,6 @@ func _sync_scoreboard_text(sim: GameSim, act_id: int, act_v: Variant) -> void:
 		if not grade.is_empty() and mph > 0:
 			l2 = "%s! %d MPH · %d FT" % [grade.to_upper(), mph, dist_ft]
 
-	# Read optional permanent TrainingMastery rank / Hall of Fame badge cleanly
 	if sim != null and sim.economy != null and sim.economy.meta != null:
 		var tm_v: Variant = sim.economy.meta.get("training_mastery")
 		if tm_v is Object:
@@ -285,6 +400,15 @@ func _sync_scoreboard_text(sim: GameSim, act_id: int, act_v: Variant) -> void:
 		if _sb_lines[i] != next_lines[i]:
 			_sb_lines[i] = next_lines[i]
 			_sb_labels[i].text = next_lines[i]
+
+
+static func _place_line_strip(parent: Node3D, a: Vector3, b: Vector3, width: float, mat: Material) -> void:
+	var diff: Vector3 = b - a
+	var seg_len: float = diff.length()
+	if seg_len < 0.05:
+		return
+	var mi := _box(parent, (a + b) * 0.5, Vector3(width, 0.018, seg_len), mat)
+	mi.rotation.y = atan2(diff.x, diff.z)
 
 
 static func _make_label3d(txt: String, font_sz: int, col: Color) -> Label3D:
