@@ -614,7 +614,7 @@ func _on_trial_exit_requested() -> void:
 func _on_clubhouse_3d_requested() -> void: _set_clubhouse_3d_mode(true)
 func _on_batting_cage_requested() -> void:
 	if sim == null or mode_ctrl == null: return
-	_set_paused(false); _cancel_charge_input(); panel_deck.close_all_panels_silent(sim, _paused); mode_ctrl.enter_batting_cage(sim, 0); _reset_view_from_sim(false)
+	_set_paused(false); _cancel_charge_input(); panel_deck.close_all_panels_silent(sim, _paused); mode_ctrl.enter_batting_cage(sim, 0, 0); _reset_view_from_sim(false)
 func _on_open_stage_editor_requested() -> void:
 	_cancel_charge_input(); panel_deck.open_stage_editor(sim, arena, hud, _paused); _update_mouse_capture()
 func _on_ed_test() -> void:

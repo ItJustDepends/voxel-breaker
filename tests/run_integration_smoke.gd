@@ -2437,6 +2437,71 @@ func _run_all() -> void:
 		"M26B TrainingGroundsView: hidden(Title/Career/Lab), visible(BP/Derby), wheelSpin ramp & 4-line Label3D scoreboard OK (0 leaks)"
 	)
 
+	# ==========================================================================
+	# Milestone 26 — Release 26C: 3-Tab "THE TRAINING GROUNDS" UI & Wiring (0 Leaks)
+	# ==========================================================================
+	var tg_panel := main.panel_deck.batting_cage_panel
+	var tg_ui_ok: bool = (tg_panel != null and tg_view != null)
+	if tg_ui_ok:
+		main.museum_panel.batting_cage_requested.emit()
+		await process_frame
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var entry_bp_ok: bool = (
+			tg_panel.is_cage_active()
+			and tg_panel.get_active_tab() == 0
+			and tg_view.is_facility_visible()
+			and not tg_panel.is_lab_telemetry_visible()
+		)
+		# Live BP grade & Mastery readout
+		main.sim.batting_cage.activities.bp_last_grade = "PERFECT"
+		main.sim.batting_cage.activities.bp_last_exit_mph = 114.0
+		main.sim.batting_cage.activities.bp_last_distance_ft = 468.0
+		main.sim.economy.meta.training_mastery.merge_session_records({"bp_hits": 25})
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		var bp_ui_ok: bool = (
+			tg_panel.get_grade_label_text().to_upper().contains("PERFECT")
+			and tg_panel.get_mastery_label_text().to_upper().contains("RANK 2/5")
+		)
+		# Tab 1: Home Run Derby + end-of-round Medal Summary + reset
+		tg_panel.activity_selected.emit(1)
+		await process_frame
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		var derby_tab_ok: bool = (
+			tg_panel.get_active_tab() == 1
+			and tg_panel.get_derby_status_text().to_upper().contains("PITCH")
+			and not tg_panel.is_derby_summary_visible()
+		)
+		main.sim.batting_cage.activities.derby_round_complete = true
+		main.sim.batting_cage.activities.derby_score = 12000
+		main.sim.batting_cage.activities.derby_medal = 3
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		var derby_sum_ok: bool = tg_panel.is_derby_summary_visible()
+		tg_panel.new_derby_round_requested.emit()
+		await process_frame
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		var derby_rst_ok: bool = not tg_panel.is_derby_summary_visible()
+		# Tab 2: Demolition Lab hides TrainingGroundsView & shows DPS/A-vs-B telemetry
+		tg_panel.activity_selected.emit(2)
+		await process_frame
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		tg_view.sync_from_sim(main.sim, 0.05)
+		var lab_tab_ok: bool = (
+			tg_panel.get_active_tab() == 2
+			and not tg_view.is_facility_visible()
+			and tg_panel.is_lab_telemetry_visible()
+		)
+		# Exit cleanly back to Career
+		tg_panel.exit_cage_requested.emit()
+		await process_frame
+		main.panel_deck.sync_batting_cage(main.sim, main.mode_ctrl)
+		var exit_career_ok: bool = (main.mode_ctrl.is_career_mode() and not tg_panel.is_cage_active())
+		tg_ui_ok = (entry_bp_ok and bp_ui_ok and derby_tab_ok and derby_sum_ok and derby_rst_ok and lab_tab_ok and exit_career_ok)
+	_check(
+		tg_ui_ok,
+		"M26C 3-Tab THE TRAINING GROUNDS UI: default BP entry, grade/mastery, Derby summary/reset, Lab telemetry & Career exit OK (0 leaks)"
+	)
+
 	# HUD toasts (achievement + offline welcome back + currency unlocked + contract payout)
 	main.hud.show_achievement_toast("ACH_FIRST_ASCENSION")
 	main.hud.show_offline_banner(3600.0, 250000.0)

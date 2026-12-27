@@ -280,6 +280,15 @@ func _connect_m20_signals(main_node: Node, sim: GameSim, settings_node: Settings
 		batting_cage_panel.clear_baseline_requested.connect(func() -> void:
 			if sim != null and sim.batting_cage != null: sim.batting_cage.clear_baseline_a()
 		)
+		batting_cage_panel.activity_selected.connect(func(act: int) -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.set_activity(sim, act); main_node.call("_reset_view_from_sim", false)
+		)
+		batting_cage_panel.pitch_now_requested.connect(func() -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.request_pitch_now()
+		)
+		batting_cage_panel.new_derby_round_requested.connect(func() -> void:
+			if sim != null and sim.batting_cage != null: sim.batting_cage.start_new_derby_round(sim); main_node.call("_reset_view_from_sim", false)
+		)
 
 
 func _apply_preset_live(sim: GameSim, slot_idx: int) -> bool:
@@ -461,7 +470,8 @@ func sync_batting_cage(sim: GameSim, mode_ctrl: GameModeControllerScript) -> voi
 			stages = sim.batting_cage.get_available_stages(sim.economy)
 		batting_cage_panel.set_cage_active(in_cage, stages)
 	if in_cage:
-		batting_cage_panel.sync_from_snapshot(sim.batting_cage.get_snapshot(), sim.batting_cage.get_comparison())
+		var mast: Dictionary = sim.economy.meta.training_mastery.get_rank_summary() if sim.economy != null and sim.economy.meta != null and sim.economy.meta.training_mastery != null else {}
+		batting_cage_panel.sync_from_snapshot(sim.batting_cage.get_snapshot(), sim.batting_cage.get_comparison(), mast)
 
 
 func is_shop_open() -> bool: return shop_drawer != null and shop_drawer.is_open()
@@ -1130,6 +1140,10 @@ static func _dispatch_spectacle_event(ev: Dictionary, steam: SteamBridgeScript, 
 		"building_milestone_reached":
 			if aud != null: aud.play_contract_progress()
 			if steam != null: steam.trigger_rumble(0.30, 0.52, 0.12, 2)
+			return true
+		"training_derby_complete":
+			if aud != null: aud.play_organ_riff()
+			if steam != null: steam.trigger_blast_rumble(0.85)
 			return true
 		"combo_tier_reached":
 			if steam != null:
